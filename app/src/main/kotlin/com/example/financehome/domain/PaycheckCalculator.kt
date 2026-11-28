@@ -3,6 +3,7 @@ package com.example.financehome.domain
 import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.Debt
 import java.text.NumberFormat
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -46,8 +47,10 @@ object PaycheckCalculator {
 
         // Anchor payday & upcoming pay dates
         val anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay)
-        val currentPayDate = calculateNextPayDate(anchorPayDate, config.frequency, currentDate)
-        val followingPayDate = calculateFollowingPayDate(currentPayDate, config.frequency)
+        val nominalCurrentPayDate = calculateNextPayDate(anchorPayDate, config.frequency, currentDate)
+        val currentPayDate = BankHolidayUtil.adjustPayDateForBankHoliday(nominalCurrentPayDate)
+        val nominalFollowingPayDate = calculateFollowingPayDate(nominalCurrentPayDate, config.frequency)
+        val followingPayDate = BankHolidayUtil.adjustPayDateForBankHoliday(nominalFollowingPayDate)
         val daysUntilPay = ChronoUnit.DAYS.between(currentDate, currentPayDate).coerceAtLeast(0)
 
         // Obligations (bills + debts) due in this exact pay window [currentPayDate, followingPayDate)
@@ -76,7 +79,7 @@ object PaycheckCalculator {
         val upcomingPayPeriods = projectUpcomingPayPeriods(
             bills = bills,
             debts = debts,
-            firstPayDate = currentPayDate,
+            firstPayDate = nominalCurrentPayDate,
             frequency = config.frequency,
             currentTakeHomePay = currentTakeHomePay,
             baselineTakeHomePay = baselineTakeHomePay,
@@ -550,48 +553,66 @@ object PaycheckCalculator {
     ): List<PayPeriodSchedule> {
         val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)
 
-        // Phase 1: Compute window obligations and raw safe-to-spend for each period
+        // Phase 1: Compute window obligations and raw take-home for each period with bank holiday shifts
         data class RawPeriod(
             val periodIndex: Int,
             val payDate: LocalDate,
             val nextPayDate: LocalDate,
             val obligations: List<UpcomingObligationItem>,
             val totalObligations: Double,
+            val unpaidTotalObligations: Double,
             val takeHome: Double,
-            val rawSafe: Double,
             val isCurrent: Boolean
         )
 
         val rawPeriods = mutableListOf<RawPeriod>()
-        var start = firstPayDate
+        var nominalStart = firstPayDate
+        val isAnchorWeekend = firstPayDate.dayOfWeek == DayOfWeek.SATURDAY || firstPayDate.dayOfWeek == DayOfWeek.SUNDAY
 
         for (i in 0 until periodCount) {
             val isCurrent = (i == 0)
             val takeHome = if (isCurrent) currentTakeHomePay else baselineTakeHomePay
-            val next = calculateFollowingPayDate(start, frequency)
-            val windowObligations = getScheduledObligationsInWindow(bills, debts, start, next)
+            val nominalNext = calculateFollowingPayDate(nominalStart, frequency)
+            val effectiveStart = if (isAnchorWeekend) {
+                if (BankHolidayUtil.isBankHoliday(nominalStart)) {
+                    var d = nominalStart.minusDays(1)
+                    while (!BankHolidayUtil.isBankingBusinessDay(d)) d = d.minusDays(1)
+                    d
+                } else nominalStart
+            } else {
+                BankHolidayUtil.adjustPayDateForBankHoliday(nominalStart)
+            }
+            val effectiveNext = if (isAnchorWeekend) {
+                if (BankHolidayUtil.isBankHoliday(nominalNext)) {
+                    var d = nominalNext.minusDays(1)
+                    while (!BankHolidayUtil.isBankingBusinessDay(d)) d = d.minusDays(1)
+                    d
+                } else nominalNext
+            } else {
+                BankHolidayUtil.adjustPayDateForBankHoliday(nominalNext)
+            }
+
+            val windowObligations = getScheduledObligationsInWindow(bills, debts, effectiveStart, effectiveNext)
             val totalObligations = windowObligations.sumOf { it.amount }
             val unpaidTotalObligations = windowObligations.filter { !it.isPaid }.sumOf { it.amount }
-            val rawSafe = takeHome - unpaidTotalObligations
 
             rawPeriods.add(
                 RawPeriod(
                     periodIndex = i + 1,
-                    payDate = start,
-                    nextPayDate = next,
+                    payDate = effectiveStart,
+                    nextPayDate = effectiveNext,
                     obligations = windowObligations,
                     totalObligations = totalObligations,
+                    unpaidTotalObligations = unpaidTotalObligations,
                     takeHome = takeHome,
-                    rawSafe = rawSafe,
                     isCurrent = isCurrent
                 )
             )
-            start = next
+            nominalStart = nominalNext
         }
 
         // Phase 2: Backward Deficit Smoothing
-        // If a future paycheck (e.g. Pay #3) has rawSafe < 0, earlier paychecks (closest preceding check first)
-        // reserve funds to pre-fund that deficit so the user does not overspend and be left with unpaid bills.
+        // Pre-reserve surplus from earlier paychecks to cover future paychecks that have deficits.
         class DeficitRequirement(val targetPeriodIndex: Int, var amountNeeded: Double)
 
         val pendingDeficits = mutableListOf<DeficitRequirement>()
@@ -600,20 +621,21 @@ object PaycheckCalculator {
         val fundingBreakdown = Array(periodCount) { mutableListOf<Pair<Int, Double>>() }
         val fundedByBreakdown = Array(periodCount) { mutableListOf<Pair<Int, Double>>() }
 
-        // Find deficits in chronological order from future to present
+        // Find raw net for each period
+        val rawNet = DoubleArray(periodCount) { i ->
+            rawPeriods[i].takeHome - rawPeriods[i].unpaidTotalObligations
+        }
+
         for (i in periodCount - 1 downTo 0) {
-            val raw = rawPeriods[i].rawSafe
-            if (raw < 0.0) {
-                pendingDeficits.add(DeficitRequirement(rawPeriods[i].periodIndex, -raw))
+            if (rawNet[i] < 0.0) {
+                pendingDeficits.add(DeficitRequirement(rawPeriods[i].periodIndex, -rawNet[i]))
             }
         }
 
-        // Iterate backwards from period N-1 down to 0, absorbing pending deficits with available surplus
+        // Backward smoothing from preceding periods with surplus
         for (i in periodCount - 1 downTo 0) {
-            val raw = rawPeriods[i].rawSafe
-            if (raw > 0.0) {
-                var availableSurplus = raw
-                // Fund pending deficits for periods strictly AFTER period i (earliest future period first)
+            if (rawNet[i] > 0.0) {
+                var availableSurplus = rawNet[i]
                 val relevantDeficits = pendingDeficits
                     .filter { it.targetPeriodIndex > rawPeriods[i].periodIndex && it.amountNeeded > 0.001 }
                     .sortedBy { it.targetPeriodIndex }
@@ -632,21 +654,53 @@ object PaycheckCalculator {
             }
         }
 
-        // Phase 3: Construct adjusted PayPeriodSchedules with notes
-        val result = mutableListOf<PayPeriodSchedule>()
+        // Phase 3: Sequential Forward Pass — Deficit Carry-Forward & Zero Safe-to-Spend enforcement
+        // Any unfunded deficit from period i carries forward into period i+1.
+        val adjustedSafeArray = DoubleArray(periodCount) { 0.0 }
+        val unfundedDeficitArray = DoubleArray(periodCount) { 0.0 }
+        val carriedOverDeficitArray = DoubleArray(periodCount) { 0.0 }
+        var carriedForward = 0.0
+
         for (i in 0 until periodCount) {
             val p = rawPeriods[i]
             val reserveHeld = reserveHeldForFuture[i]
             val coveredDeficit = coveredDeficitByPrior[i]
 
-            val adjustedSafe = if (p.rawSafe >= 0.0) {
-                p.rawSafe - reserveHeld
-            } else {
-                p.rawSafe + coveredDeficit
-            }
+            carriedOverDeficitArray[i] = carriedForward
 
-            // Generate clear, user-friendly deficit notes
+            // Starting available cash for this period
+            val startingCash = p.takeHome + coveredDeficit - carriedForward
+            val cashAfterObligations = startingCash - p.unpaidTotalObligations
+
+            if (cashAfterObligations < 0.0) {
+                // Deficit! Total available cannot cover obligations.
+                // Enforce zero safe-to-spend: all remaining cash goes toward bills.
+                adjustedSafeArray[i] = 0.0
+                unfundedDeficitArray[i] = cashAfterObligations // e.g. -400.0
+                carriedForward = -cashAfterObligations // carry forward 400.0 to next check
+            } else {
+                // Surplus! Deduct reserve held for future periods
+                val safeRemaining = (cashAfterObligations - reserveHeld).coerceAtLeast(0.0)
+                adjustedSafeArray[i] = safeRemaining
+                unfundedDeficitArray[i] = 0.0
+                carriedForward = 0.0
+            }
+        }
+
+        // Phase 4: Construct PayPeriodSchedule objects with formatted user notes
+        val result = mutableListOf<PayPeriodSchedule>()
+        for (i in 0 until periodCount) {
+            val p = rawPeriods[i]
+            val reserveHeld = reserveHeldForFuture[i]
+            val coveredDeficit = coveredDeficitByPrior[i]
+            val unfunded = unfundedDeficitArray[i]
+            val carriedOver = carriedOverDeficitArray[i]
+            val safe = adjustedSafeArray[i]
+
             val note = when {
+                unfunded < -0.001 -> {
+                    "(Unfunded deficit ${currencyFormat.format(unfunded)})"
+                }
                 reserveHeld > 0.001 -> {
                     val targets = fundingBreakdown[i]
                     if (targets.size == 1) {
@@ -657,18 +711,14 @@ object PaycheckCalculator {
                 }
                 coveredDeficit > 0.001 -> {
                     val sources = fundedByBreakdown[i]
-                    if (adjustedSafe >= -0.001) {
-                        if (sources.size == 1) {
-                            "(+${currencyFormat.format(coveredDeficit)} from Pay #${sources[0].first})"
-                        } else {
-                            "(+${currencyFormat.format(coveredDeficit)} from prior checks)"
-                        }
+                    if (sources.size == 1) {
+                        "(+${currencyFormat.format(coveredDeficit)} from Pay #${sources[0].first})"
                     } else {
-                        "(${currencyFormat.format(adjustedSafe)} remaining deficit)"
+                        "(+${currencyFormat.format(coveredDeficit)} from prior checks)"
                     }
                 }
-                adjustedSafe < -0.001 -> {
-                    "(Unfunded deficit ${currencyFormat.format(adjustedSafe)})"
+                carriedOver > 0.001 -> {
+                    "(-${currencyFormat.format(carriedOver)} carried from Pay #${i})"
                 }
                 else -> null
             }
@@ -680,13 +730,15 @@ object PaycheckCalculator {
                     nextPayDate = p.nextPayDate,
                     obligations = p.obligations,
                     totalObligations = p.totalObligations,
-                    safeToSpend = adjustedSafe,
+                    safeToSpend = safe,
                     projectedTakeHomePay = p.takeHome,
                     isCurrentPeriod = p.isCurrent,
-                    rawSafeToSpend = p.rawSafe,
+                    rawSafeToSpend = p.takeHome - p.unpaidTotalObligations,
                     reserveHeldForFutureChecks = reserveHeld,
                     coveredDeficitByPriorChecks = coveredDeficit,
-                    deficitNote = note
+                    deficitNote = note,
+                    unfundedDeficit = unfunded,
+                    carriedOverDeficit = carriedOver
                 )
             )
         }
@@ -970,9 +1022,73 @@ object PaycheckCalculator {
                 }
 
                 val allEvents = (payEvents + obligationEvents).sortedBy { it.date }
-                val immediateNext = allEvents.firstOrNull { !it.isPaid && !it.date.isBefore(currentDate) }
-                    ?: allEvents.firstOrNull { !it.isPaid }
-                    ?: allEvents.firstOrNull()
+                var immediateNext = allEvents.firstOrNull { !it.isPaid && !it.date.isBefore(currentDate) }
+                if (immediateNext == null) {
+                    // Look ahead to next month (offset + 1) to find the first upcoming unpaid event
+                    val nextYm = ym.plusMonths(1)
+                    val nextYear = nextYm.year
+                    val nextMonth = nextYm.monthValue
+                    val nextDaysInMonth = nextYm.lengthOfMonth()
+                    val nextPayDates = getEffectivePayDatesForMonth(nextYear, nextMonth, anchorPayDate, config.frequency)
+                    val nextPayEvents = nextPayDates.map { date ->
+                        MonthlyEventItem(
+                            id = "payday_${date}",
+                            title = "Paycheck",
+                            subtitle = "Scheduled Income",
+                            date = date,
+                            amount = takeHomePay,
+                            isIncome = true,
+                            isPaid = false,
+                            originalBill = null,
+                            originalDebt = null
+                        )
+                    }
+                    val nextObligationEvents = mutableListOf<MonthlyEventItem>()
+                    for (bill in bills) {
+                        val dueDay = minOf(bill.dueDayOfMonth, nextDaysInMonth)
+                        val dueDate = LocalDate.of(nextYear, nextMonth, dueDay)
+                        val isPaid = if (paidOccurrenceEpochDays.isNotEmpty()) {
+                            paidOccurrenceEpochDays.contains(dueDate.toEpochDay())
+                        } else {
+                            false
+                        }
+                        nextObligationEvents.add(
+                            MonthlyEventItem(
+                                id = "bill_${bill.id}_${dueDate}",
+                                title = bill.name,
+                                subtitle = bill.category,
+                                date = dueDate,
+                                amount = bill.amount,
+                                isIncome = false,
+                                isPaid = isPaid,
+                                originalBill = bill,
+                                originalDebt = null
+                            )
+                        )
+                    }
+                    for (debt in debts) {
+                        if (debt.currentBalance <= 0.0 || debt.minimumPayment <= 0.0) continue
+                        val dueDay = minOf(debt.dueDayOfMonth, nextDaysInMonth)
+                        val dueDate = LocalDate.of(nextYear, nextMonth, dueDay)
+                        val debtTypeName = debt.type.name.replace('_', ' ').lowercase()
+                            .replaceFirstChar { it.uppercase() }
+                        nextObligationEvents.add(
+                            MonthlyEventItem(
+                                id = "debt_${debt.id}_${dueDate}",
+                                title = debt.name,
+                                subtitle = "$debtTypeName • Min Payment",
+                                date = dueDate,
+                                amount = debt.minimumPayment,
+                                isIncome = false,
+                                isPaid = false,
+                                originalBill = null,
+                                originalDebt = debt
+                            )
+                        )
+                    }
+                    val nextMonthAllEvents = (nextPayEvents + nextObligationEvents).sortedBy { it.date }
+                    immediateNext = nextMonthAllEvents.firstOrNull { !it.isPaid && !it.date.isBefore(currentDate) }
+                }
 
                 result = MultiMonthOutlookResult(
                     targetYearMonth = ym,

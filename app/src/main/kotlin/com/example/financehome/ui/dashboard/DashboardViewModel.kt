@@ -35,6 +35,7 @@ import com.example.financehome.data.repository.WageRepository
 import com.example.financehome.domain.*
 import com.example.financehome.service.SpendingAlertManager
 import com.example.financehome.service.ParsedReceipt
+import java.time.YearMonth
 import java.time.ZoneId
 import java.io.File
 import javax.inject.Inject
@@ -57,6 +58,12 @@ class DashboardViewModel @Inject constructor(
     val showUpdateDialog = MutableStateFlow(false)
 
     val spendingAlertConfig = spendingAlertRepo.config
+
+    val currentCashBalance: StateFlow<Double> = billRepo.currentCashBalance
+
+    fun updateCurrentCashBalance(balance: Double) {
+        billRepo.updateCurrentCashBalance(balance)
+    }
 
     val bills: StateFlow<List<Bill>> =
         billRepo.getAllBills()
@@ -155,15 +162,15 @@ class DashboardViewModel @Inject constructor(
 
     private data class OutlookInput(
         val monthOffset: Int,
-        val status: SafeToSpendStatus,
+        val cashBalance: Double,
         val billsList: List<Bill>,
         val debtsList: List<Debt>
     )
 
     val monthlyOutlook: StateFlow<DashboardMonthlyOutlook> =
         combine(
-            combine(selectedMonthOffset, safeToSpendStatus, bills, debts) { offset, status, b, d ->
-                OutlookInput(offset, status, b, d)
+            combine(selectedMonthOffset, billRepo.currentCashBalance, bills, debts) { offset, cashBalance, b, d ->
+                OutlookInput(offset, cashBalance, b, d)
             },
             billRepo.paycheckConfig,
             wageRepo.wageConfig,
@@ -176,7 +183,7 @@ class DashboardViewModel @Inject constructor(
             val paidEpochDays = occurrences.filter { it.isPaid }.map { it.dueDateEpochDay }.toSet()
 
             val outlookResult = PaycheckCalculator.calculateMultiMonthOutlook(
-                currentBalance = input.status.remainingSafeToSpend,
+                currentBalance = input.cashBalance,
                 bills = input.billsList,
                 debts = input.debtsList,
                 config = pConfig,
@@ -372,12 +379,42 @@ class DashboardViewModel @Inject constructor(
     private val now = LocalDate.now()
 
     val monthlySpendTotal: StateFlow<Double> =
-        transactionRepo.getMonthlySpendingTotal(now.year, now.monthValue)
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = 0.0
-            )
+        combine(
+            transactionRepo.getAllTransactions(),
+            billRepo.allOccurrences,
+            billRepo.getAllBills()
+        ) { allTxs, occurrences, billsList ->
+            val now = LocalDate.now()
+            val startYm = YearMonth.of(now.year, now.monthValue)
+            val startMs = startYm.atDay(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val endMs = startYm.atEndOfMonth().atTime(23, 59, 59).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+            val monthTxs = allTxs.filter { it.type == TransactionType.DEBIT && it.timestampMillis in startMs..endMs }
+            val txSpend = monthTxs.sumOf { it.amount }
+
+            val monthStartEpoch = startYm.atDay(1).toEpochDay()
+            val monthEndEpoch = startYm.atEndOfMonth().toEpochDay()
+            val txIds = monthTxs.map { it.id }.toSet()
+            val linkedBillIds = monthTxs.mapNotNull { it.linkedBillId }.toSet()
+            val billsMap = billsList.associateBy { it.id }
+
+            // Deduplicate: sum paid bill occurrences that are NOT already accounted for in transactions
+            val unlinkedPaidBillSpend = occurrences.filter {
+                it.isPaid && it.dueDateEpochDay in monthStartEpoch..monthEndEpoch
+            }.filter { occ ->
+                val hasMatchingTx = occ.matchedTransactionId != null && txIds.contains(occ.matchedTransactionId)
+                val isLinkedViaTx = linkedBillIds.contains(occ.billId)
+                !hasMatchingTx && !isLinkedViaTx
+            }.sumOf { occ ->
+                if (occ.amount > 0.0) occ.amount else (billsMap[occ.billId]?.amount ?: 0.0)
+            }
+
+            txSpend + unlinkedPaidBillSpend
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = 0.0
+        )
 
     val totalDebt: StateFlow<Double> =
         debtRepo.getAllDebts()

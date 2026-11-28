@@ -44,7 +44,9 @@ import com.example.financehome.ui.transactions.TransactionDetailSheet
 import com.example.financehome.ui.update.UpdateDialog
 import android.content.Intent
 import android.provider.Settings
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.core.app.NotificationManagerCompat
 import java.text.NumberFormat
 import java.time.Instant
@@ -72,10 +74,12 @@ fun DashboardScreen(
     var selectedDashboardTab by remember { mutableStateOf(DashboardTab.OVERVIEW) }
     var selectedTransactionForDetail by remember { mutableStateOf<Transaction?>(null) }
     var showSpendingThresholdDialog by remember { mutableStateOf(false) }
+    var showReconcileDialog by remember { mutableStateOf(false) }
 
     val safeToSpendStatus by viewModel.safeToSpendStatus.collectAsState()
     val monthlyOutlook by viewModel.monthlyOutlook.collectAsState()
     val spendingAlertConfig by viewModel.spendingAlertConfig.collectAsState()
+    val currentCashBalance by viewModel.currentCashBalance.collectAsState()
 
     val searchQuery by viewModel.searchQuery.collectAsState()
     val selectedCategory by viewModel.selectedCategory.collectAsState()
@@ -316,6 +320,7 @@ fun DashboardScreen(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 16.dp),
+                        contentPadding = PaddingValues(bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
                         // Unified Top Hero Card with Upgraded Monthly Financial Outlook UI
@@ -333,7 +338,8 @@ fun DashboardScreen(
                                 },
                                 onToggleBillPaid = { bill, date -> viewModel.toggleBillPaid(bill, date) },
                                 onToggleDebtPaid = { debt, date -> viewModel.toggleDebtPaid(debt, date) },
-                                onNavigateToCashFlow = { onNavigateToCashFlow(false) }
+                                onNavigateToCashFlow = { onNavigateToCashFlow(false) },
+                                onReconcileCashBalance = { showReconcileDialog = true }
                             )
                         }
 
@@ -801,6 +807,17 @@ fun DashboardScreen(
             }
         )
     }
+
+    if (showReconcileDialog) {
+        ReconcileCashBalanceDialog(
+            currentBalance = currentCashBalance,
+            onDismiss = { showReconcileDialog = false },
+            onSave = { newBal ->
+                viewModel.updateCurrentCashBalance(newBal)
+                showReconcileDialog = false
+            }
+        )
+    }
 }
 
 @Composable
@@ -812,6 +829,7 @@ fun UnifiedMonthlyHeroCard(
     onToggleBillPaid: (Bill, LocalDate) -> Unit,
     onToggleDebtPaid: (Debt, LocalDate) -> Unit = { _, _ -> },
     onNavigateToCashFlow: () -> Unit,
+    onReconcileCashBalance: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var isExpanded by remember { mutableStateOf(false) }
@@ -941,7 +959,9 @@ fun UnifiedMonthlyHeroCard(
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.clickable { onNavigateToCashFlow() }
+                modifier = Modifier.clickable {
+                    if (outlook.monthOffset == 0) onReconcileCashBalance() else onNavigateToCashFlow()
+                }
             ) {
                 Icon(
                     imageVector = Icons.Default.AccountBalanceWallet,
@@ -949,17 +969,26 @@ fun UnifiedMonthlyHeroCard(
                     tint = MaterialTheme.colorScheme.primary,
                     modifier = Modifier.size(15.dp)
                 )
-                val bufferLabel = if (outlook.monthOffset == 0) "Current Available Buffer" else "Rollover from Prior Month"
+                val bufferLabel = if (outlook.monthOffset == 0) "Current Available Balance" else "Rollover from Prior Month"
                 Text(
                     text = "$bufferLabel: ${currencyFormat.format(outlook.currentAvailableBalance)}",
                     style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                Text(
-                    text = "→",
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.primary
-                )
+                if (outlook.monthOffset == 0) {
+                    Icon(
+                        imageVector = Icons.Default.Edit,
+                        contentDescription = "Edit balance",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(13.dp)
+                    )
+                } else {
+                    Text(
+                        text = "→",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(16.dp))
@@ -969,33 +998,53 @@ fun UnifiedMonthlyHeroCard(
             val billsAmount = outlook.remainingBills.coerceAtLeast(0.0)
             val totalRunway = bufferAmount + billsAmount
 
-            val bufferWeight = if (totalRunway > 0.0) (bufferAmount / totalRunway).toFloat().coerceIn(0.05f, 0.95f) else 0.5f
-            val billsWeight = 1f - bufferWeight
-
             // Segmented Horizontal Runway Bar
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(10.dp)
-                        .clip(RoundedCornerShape(5.dp))
-                ) {
+                if (totalRunway <= 0.0) {
                     Box(
                         modifier = Modifier
-                            .weight(bufferWeight)
-                            .fillMaxHeight()
-                            .background(ColorIncome)
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                            .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                     )
-                    Spacer(modifier = Modifier.width(2.dp))
-                    Box(
+                } else {
+                    val bufferWeight = when {
+                        bufferAmount <= 0.0 -> 0f
+                        billsAmount <= 0.0 -> 1f
+                        else -> (bufferAmount / totalRunway).toFloat().coerceIn(0.05f, 0.95f)
+                    }
+                    val billsWeight = 1f - bufferWeight
+
+                    Row(
                         modifier = Modifier
-                            .weight(billsWeight)
-                            .fillMaxHeight()
-                            .background(
-                                if (bufferAmount >= billsAmount) MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
-                                else ColorExpense
+                            .fillMaxWidth()
+                            .height(10.dp)
+                            .clip(RoundedCornerShape(5.dp))
+                    ) {
+                        if (bufferWeight > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(bufferWeight)
+                                    .fillMaxHeight()
+                                    .background(ColorIncome)
                             )
-                    )
+                        }
+                        if (bufferWeight > 0f && billsWeight > 0f) {
+                            Spacer(modifier = Modifier.width(2.dp))
+                        }
+                        if (billsWeight > 0f) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(billsWeight)
+                                    .fillMaxHeight()
+                                    .background(
+                                        if (bufferAmount >= billsAmount) MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+                                        else ColorExpense
+                                    )
+                            )
+                        }
+                    }
                 }
 
                 Row(
@@ -1117,9 +1166,10 @@ fun UnifiedMonthlyHeroCard(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(2.dp))
-                        val isNetPositive = outlook.projectedEndOfMonthBalance >= 0
+                        val projectedNet = outlook.expectedInflows - outlook.remainingBills
+                        val isNetPositive = projectedNet >= 0
                         Text(
-                            text = "${if (isNetPositive) "+" else ""}${currencyFormat.format(outlook.projectedEndOfMonthBalance)}",
+                            text = "${if (isNetPositive) "+" else ""}${currencyFormat.format(projectedNet)}",
                             style = MaterialTheme.typography.titleSmall.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = "tnum"
@@ -1258,9 +1308,9 @@ fun UnifiedMonthlyHeroCard(
                     ) {
                         Text("🎉", fontSize = 16.sp)
                         Text(
-                            text = "No more scheduled events for this month",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            text = "All obligations caught up!",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -1558,4 +1608,57 @@ fun formatTimestamp(millis: Long): String {
     } else {
         dateTime.format(DateTimeFormatter.ofPattern("MMM d"))
     }
+}
+
+@Composable
+fun ReconcileCashBalanceDialog(
+    currentBalance: Double,
+    onDismiss: () -> Unit,
+    onSave: (Double) -> Unit
+) {
+    var balanceText by remember { mutableStateOf(if (currentBalance == 0.0) "" else "%.2f".format(Locale.US, currentBalance)) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Text(
+                text = "Reconcile Cash Balance",
+                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+            )
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Enter your current checking or bank cash balance to track your real-time cash runway and end-of-month financial outlook.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = balanceText,
+                    onValueChange = { balanceText = it },
+                    label = { Text("Available Cash Balance") },
+                    placeholder = { Text("0.00") },
+                    prefix = { Text("$") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.fillMaxWidth()
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val parsed = balanceText.toDoubleOrNull() ?: 0.0
+                    onSave(parsed)
+                }
+            ) {
+                Text("Save Balance")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
 }

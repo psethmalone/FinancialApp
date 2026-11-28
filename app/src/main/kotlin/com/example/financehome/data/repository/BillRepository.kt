@@ -14,6 +14,7 @@ import com.example.financehome.domain.PaycheckConfig
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.time.LocalDate
 import java.time.YearMonth
@@ -37,10 +38,14 @@ class BillRepository @Inject constructor(
         private const val KEY_FREQUENCY = "pay_frequency"
         private const val KEY_TAKE_HOME = "pay_take_home"
         private const val KEY_NEXT_PAY_DATE = "pay_next_date"
+        private const val KEY_CURRENT_CASH_BALANCE = "current_cash_balance"
     }
 
     private val _paycheckConfig = MutableStateFlow(loadPaycheckConfig())
     val paycheckConfig = _paycheckConfig.asStateFlow()
+
+    private val _currentCashBalance = MutableStateFlow(prefs.getFloat(KEY_CURRENT_CASH_BALANCE, 0f).toDouble())
+    val currentCashBalance: StateFlow<Double> = _currentCashBalance.asStateFlow()
 
     fun getAllBills(): Flow<List<Bill>> = billDao.getAllBills()
 
@@ -234,6 +239,13 @@ class BillRepository @Inject constructor(
             .putLong(KEY_NEXT_PAY_DATE, config.anchorPayDateEpochDay)
             .apply()
         _paycheckConfig.value = config
+    }
+
+    fun updateCurrentCashBalance(balance: Double) {
+        prefs.edit()
+            .putFloat(KEY_CURRENT_CASH_BALANCE, balance.toFloat())
+            .apply()
+        _currentCashBalance.value = balance
     }
 
     private fun loadPaycheckConfig(): PaycheckConfig {

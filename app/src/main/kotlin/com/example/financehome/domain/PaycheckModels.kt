@@ -81,7 +81,9 @@ data class PayPeriodSchedule(
     val rawSafeToSpend: Double = 0.0,
     val reserveHeldForFutureChecks: Double = 0.0,
     val coveredDeficitByPriorChecks: Double = 0.0,
-    val deficitNote: String? = null
+    val deficitNote: String? = null,
+    val unfundedDeficit: Double = 0.0,
+    val carriedOverDeficit: Double = 0.0
 ) {
     // Backwards compatibility properties
     val bills: List<UpcomingBillScheduleItem>

@@ -1352,11 +1352,20 @@ fun ForwardPaycheckScheduleSection(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         Spacer(modifier = Modifier.height(4.dp))
-                        val displaySafe = if (period.isCurrentPeriod) safeToSpendStatus.remainingSafeToSpend else period.safeToSpend
+                        val hasDeficit = period.unfundedDeficit < -0.001 || period.safeToSpend <= 0.001
+                        val displaySafe = if (hasDeficit) {
+                            0.0
+                        } else {
+                            if (period.isCurrentPeriod) {
+                                minOf(safeToSpendStatus.remainingSafeToSpend, period.safeToSpend).coerceAtLeast(0.0)
+                            } else {
+                                period.safeToSpend.coerceAtLeast(0.0)
+                            }
+                        }
                         val safeColor = when {
+                            period.unfundedDeficit < -0.001 -> ColorExpense
                             displaySafe > 0.001 -> ColorIncome
-                            displaySafe >= -0.001 -> MaterialTheme.colorScheme.primary
-                            else -> ColorExpense
+                            else -> MaterialTheme.colorScheme.primary
                         }
                         Text(
                             text = "Pay: ${currencyFormat.format(period.projectedTakeHomePay)}",
@@ -1389,13 +1398,19 @@ fun ForwardPaycheckScheduleSection(
                         )
                         if (!period.deficitNote.isNullOrBlank()) {
                             Spacer(modifier = Modifier.height(2.dp))
+                            val noteColor = when {
+                                period.unfundedDeficit < -0.001 || period.deficitNote.contains("deficit", ignoreCase = true) -> ColorExpense
+                                period.reserveHeldForFutureChecks > 0.001 || period.carriedOverDeficit > 0.001 -> ColorWarning
+                                period.coveredDeficitByPriorChecks > 0.001 -> ColorIncome
+                                else -> MaterialTheme.colorScheme.onSurfaceVariant
+                            }
                             Text(
                                 text = period.deficitNote,
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.SemiBold
                                 ),
-                                color = if (period.reserveHeldForFutureChecks > 0.001) ColorWarning else if (displaySafe >= -0.001) ColorIncome else ColorExpense,
+                                color = noteColor,
                                 maxLines = 2,
                                 softWrap = true
                             )

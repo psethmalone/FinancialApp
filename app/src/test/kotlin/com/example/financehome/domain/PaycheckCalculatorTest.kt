@@ -181,14 +181,20 @@ class PaycheckCalculatorTest {
         assertEquals(1350.0, p1.totalBills, 0.01)
         assertEquals(450.0, p1.safeToSpend, 0.01)
 
-        // Period 2 (Dec 11 - Dec 25): Internet ($75) + Credit Card ($175) + Auto Loan ($300) = $550 total obligations
+        // Period 2 (Dec 11 - Dec 24, shifted from Dec 25 Christmas): Internet ($75) + Credit Card ($175) + Auto Loan ($300) = $550 total obligations
         val p2 = breakdown.upcomingPayPeriods[1]
         assertEquals(2, p2.periodIndex)
         assertEquals(LocalDate.of(2026, 12, 11), p2.payDate)
-        assertEquals(LocalDate.of(2026, 12, 25), p2.nextPayDate)
+        assertEquals(LocalDate.of(2026, 12, 24), p2.nextPayDate)
         assertEquals(550.0, p2.totalBills, 0.01)
         assertEquals(550.0, p2.totalObligations, 0.01)
         assertEquals(1250.0, p2.safeToSpend, 0.01)
+
+        // Period 3 (Dec 24 - Jan 8)
+        val p3 = breakdown.upcomingPayPeriods[2]
+        assertEquals(3, p3.periodIndex)
+        assertEquals(LocalDate.of(2026, 12, 24), p3.payDate)
+        assertEquals(LocalDate.of(2027, 1, 8), p3.nextPayDate)
     }
 
     @Test
@@ -420,8 +426,9 @@ class PaycheckCalculatorTest {
 
         // P3 gets 150 covered, still has -350 deficit
         assertEquals(150.0, p3.coveredDeficitByPriorChecks, 0.01)
-        assertEquals(-350.0, p3.safeToSpend, 0.01)
-        assertTrue(p3.deficitNote!!.contains("remaining deficit"))
+        assertEquals(0.0, p3.safeToSpend, 0.01)
+        assertEquals(-350.0, p3.unfundedDeficit, 0.01)
+        assertTrue(p3.deficitNote!!.contains("remaining deficit") || p3.deficitNote!!.contains("Unfunded deficit"))
     }
 
     @Test
@@ -746,6 +753,135 @@ class PaycheckCalculatorTest {
         assertEquals(4000.0, month1Outlook.expectedInflows, 0.01)
         assertEquals(1450.0, month1Outlook.remainingBills, 0.01)
         assertEquals(5950.0, month1Outlook.projectedEndOfMonthBuffer, 0.01)
+    }
+
+    @Test
+    fun testForwardScheduleZeroSafeOnDeficit() {
+        // Pay #1 take-home is $1000, but bills due in window are $1400 (Rent $1200 + Electric $200)
+        // Must enforce: safeToSpend = 0.00 and unfundedDeficit = -400.00
+        val bills = listOf(
+            Bill("1", "Rent", 1200.0, 1, "Housing"),
+            Bill("2", "Electric", 200.0, 5, "Utilities")
+        )
+        val schedule = PaycheckCalculator.projectUpcomingPayPeriods(
+            bills = bills,
+            debts = emptyList(),
+            firstPayDate = LocalDate.of(2026, 5, 1),
+            frequency = PayFrequency.BI_WEEKLY,
+            currentTakeHomePay = 1000.0,
+            baselineTakeHomePay = 1800.0,
+            periodCount = 2
+        )
+
+        val p1 = schedule[0]
+        assertEquals(1, p1.periodIndex)
+        assertEquals(1400.0, p1.totalObligations, 0.01)
+        assertEquals(0.0, p1.safeToSpend, 0.001)
+        assertEquals(-400.0, p1.unfundedDeficit, 0.01)
+        assertNotNull(p1.deficitNote)
+        assertTrue("Note should state unfunded deficit", p1.deficitNote!!.contains("Unfunded deficit"))
+    }
+
+    @Test
+    fun testDeficitCarryForwardAcrossPaychecks() {
+        // Pay #1: Take-home $1000, bills $1400 -> Unfunded deficit -$400 carried forward
+        // Pay #2: Take-home $1800, carried deficit -$400 -> starting cash is $1400.
+        // Pay #2 bills: $600 -> safe-to-spend = $1400 - $600 = $800.00!
+        val bills = listOf(
+            Bill("1", "Rent", 1400.0, 1, "Housing"),
+            Bill("2", "Electric", 600.0, 16, "Utilities")
+        )
+        val schedule = PaycheckCalculator.projectUpcomingPayPeriods(
+            bills = bills,
+            debts = emptyList(),
+            firstPayDate = LocalDate.of(2026, 5, 1),
+            frequency = PayFrequency.BI_WEEKLY,
+            currentTakeHomePay = 1000.0,
+            baselineTakeHomePay = 1800.0,
+            periodCount = 2
+        )
+
+        val p1 = schedule[0]
+        assertEquals(0.0, p1.safeToSpend, 0.001)
+        assertEquals(-400.0, p1.unfundedDeficit, 0.01)
+
+        val p2 = schedule[1]
+        assertEquals(400.0, p2.carriedOverDeficit, 0.01)
+        assertEquals(0.0, p2.unfundedDeficit, 0.01)
+        assertEquals(800.0, p2.safeToSpend, 0.01)
+        assertNotNull(p2.deficitNote)
+        assertTrue("Note should reflect carried deficit", p2.deficitNote!!.contains("carried from Pay #1"))
+    }
+
+    @Test
+    fun testBankHolidayShiftInForwardSchedule() {
+        // Pay schedule starting Dec 11, 2026.
+        // Pay 1: Dec 11, 2026 to Dec 24, 2026 (Dec 25 Christmas holiday shifts to Dec 24!)
+        // Pay 2: Dec 24, 2026 to Jan 8, 2027
+        val schedule = PaycheckCalculator.projectUpcomingPayPeriods(
+            bills = emptyList(),
+            debts = emptyList(),
+            firstPayDate = LocalDate.of(2026, 12, 11),
+            frequency = PayFrequency.BI_WEEKLY,
+            currentTakeHomePay = 1800.0,
+            baselineTakeHomePay = 1800.0,
+            periodCount = 2
+        )
+
+        val p1 = schedule[0]
+        assertEquals(LocalDate.of(2026, 12, 11), p1.payDate)
+        assertEquals(LocalDate.of(2026, 12, 24), p1.nextPayDate)
+
+        val p2 = schedule[1]
+        assertEquals(LocalDate.of(2026, 12, 24), p2.payDate)
+        assertEquals(LocalDate.of(2027, 1, 8), p2.nextPayDate)
+    }
+
+    @Test
+    fun testMultiMonthOutlookNextUpUpcomingOnly() {
+        // Today is Nov 20, 2026.
+        // Rent (Nov 1: $1200) was marked PAID.
+        // Electric (Nov 10: $150) was marked PAID.
+        // Today is Nov 28, 2026.
+        // Rent (Nov 1: $1200) was marked PAID.
+        // Electric (Nov 10: $150) was marked PAID.
+        // Payday (Nov 27: $2000) occurred yesterday.
+        // No upcoming events remain in November!
+        // Next month (December): Rent due Dec 1 ($1200) is unpaid.
+        // immediateNextEvent must look ahead and find Dec 1 Rent, NOT Rent PAID (Nov 1)!
+        val today = LocalDate.of(2026, 11, 28)
+        val bills = listOf(
+            Bill("1", "Rent", 1200.0, 1, "Housing", isPaidThisMonth = true),
+            Bill("2", "Electric", 150.0, 10, "Utilities", isPaidThisMonth = true)
+        )
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            typicalTakeHomePay = 2000.0,
+            anchorPayDateEpochDay = LocalDate.of(2026, 11, 13).toEpochDay()
+        )
+        // Mark Nov occurrences as paid
+        val paidEpochs = setOf(
+            LocalDate.of(2026, 11, 1).toEpochDay(),
+            LocalDate.of(2026, 11, 10).toEpochDay()
+        )
+
+        val outlook = PaycheckCalculator.calculateMultiMonthOutlook(
+            currentBalance = 1500.0,
+            bills = bills,
+            debts = emptyList(),
+            config = config,
+            takeHomePay = 2000.0,
+            targetMonthOffset = 0,
+            currentDate = today,
+            paidOccurrenceEpochDays = paidEpochs
+        )
+
+        assertNotNull(outlook.immediateNextEvent)
+        val next = outlook.immediateNextEvent!!
+        assertFalse("Immediate next event must NOT be paid", next.isPaid)
+        assertTrue("Immediate next event must be upcoming (>= today)", !next.date.isBefore(today))
+        assertEquals(LocalDate.of(2026, 12, 1), next.date)
+        assertEquals("Rent", next.title)
     }
 }
 
