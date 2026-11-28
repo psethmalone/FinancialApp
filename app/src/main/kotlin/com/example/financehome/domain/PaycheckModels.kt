@@ -69,6 +69,11 @@ data class UpcomingBillScheduleItem(
     val isPaid: Boolean = false
 )
 
+data class PayCycleWindow(
+    val startDate: LocalDate,
+    val endDate: LocalDate
+)
+
 data class PayPeriodSchedule(
     val periodIndex: Int,
     val payDate: LocalDate,

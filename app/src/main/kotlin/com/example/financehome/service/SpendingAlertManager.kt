@@ -124,6 +124,7 @@ class SpendingAlertManager @Inject constructor(
         val alertConfig = spendingAlertRepo.config.value
         val bills = billDao.getAllBills().first()
         val debts = debtDao.getAllDebts().first()
+        val occurrences = billRepo.allOccurrences.first()
         val wageConfig = wageRepo.wageConfig.value
 
         val wageEstimate = WageCalculator.calculateEstimate(wageConfig, paycheckConfig.frequency)
@@ -152,22 +153,44 @@ class SpendingAlertManager @Inject constructor(
         )
 
         val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
-        val cycleStart = PaycheckCalculator.calculateCurrentCycleStartDate(
+        val activeCycle = PaycheckCalculator.getActivePayCycle(
             anchorPayDate = anchorPayDate,
             frequency = paycheckConfig.frequency,
             currentDate = currentDate
         )
 
-        val startMs = cycleStart.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-        val nowMs = System.currentTimeMillis()
-        val spentThisCycle = transactionDao.getSpendingBetweenSync(startMs, nowMs)
+        val startMs = activeCycle.startDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+        val endMs = activeCycle.endDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+
+        val allTxs = transactionDao.getAllTransactions().first()
+        val paidOccurrenceTxIds = occurrences.mapNotNull { it.matchedTransactionId }.toSet()
+
+        // Strictly bounded to the active pay cycle window [startMs, endMs)
+        val cycleTxs = allTxs.filter { it.timestampMillis in startMs until endMs }
+
+        // Cleanly filter out fixed obligations (bills, rent, debts, non-discretionary)
+        val discretionaryTxs = cycleTxs.filter { tx ->
+            !PaycheckCalculator.isFixedObligationTransaction(
+                transaction = tx,
+                bills = bills,
+                debts = debts,
+                paidOccurrenceTxIds = paidOccurrenceTxIds
+            )
+        }
+
+        // Net discretionary debits against discretionary credits/refunds
+        val debits = discretionaryTxs.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
+        val credits = discretionaryTxs.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+        val spentThisCycle = maxOf(0.0, debits - credits)
 
         return PaycheckCalculator.calculateSafeToSpendStatus(
             breakdown = breakdown,
             config = paycheckConfig,
             spentThisCycle = spentThisCycle,
             alertConfig = alertConfig,
-            currentDate = currentDate
+            currentDate = currentDate,
+            cycleStartDate = activeCycle.startDate,
+            nextPayDate = activeCycle.endDate
         )
     }
 

@@ -3,6 +3,7 @@ package com.example.financehome.ui.debts
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.financehome.data.model.Bill
+import com.example.financehome.data.model.BillOccurrenceEntity
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.DebtType
 import com.example.financehome.data.repository.BillRepository
@@ -454,30 +455,61 @@ class DebtsViewModel @Inject constructor(
             paycheckBreakdown,
             paycheckConfig,
             transactionRepo.getAllTransactions(),
-            spendingAlertConfig
-        ) { breakdown, config, allTxs, alertConfig ->
+            spendingAlertConfig,
+            bills,
+            debts,
+            occurrences
+        ) { args ->
+            val breakdown = args[0] as PaycheckBreakdown
+            val config = args[1] as PaycheckConfig
+            @Suppress("UNCHECKED_CAST")
+            val allTxs = args[2] as List<Transaction>
+            val alertConfig = args[3] as SpendingAlertConfig
+            @Suppress("UNCHECKED_CAST")
+            val billList = args[4] as List<Bill>
+            @Suppress("UNCHECKED_CAST")
+            val debtList = args[5] as List<Debt>
+            @Suppress("UNCHECKED_CAST")
+            val occList = args[6] as List<BillOccurrenceEntity>
+
             val currentDate = LocalDate.now()
             val anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay)
-            val cycleStart = PaycheckCalculator.calculateCurrentCycleStartDate(
+            val activeCycle = PaycheckCalculator.getActivePayCycle(
                 anchorPayDate = anchorPayDate,
                 frequency = config.frequency,
                 currentDate = currentDate
             )
-            val startMs = cycleStart.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val startMs = activeCycle.startDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val endMs = activeCycle.endDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
-            val spentThisCycle = allTxs.filter {
-                it.type == TransactionType.DEBIT &&
-                it.timestampMillis >= startMs &&
-                it.linkedBillId == null &&
-                it.linkedDebtId == null
-            }.sumOf { it.amount }
+            val paidOccurrenceTxIds = occList.mapNotNull { it.matchedTransactionId }.toSet()
+
+            // Strictly bounded to the active pay cycle window [startMs, endMs)
+            val cycleTxs = allTxs.filter { it.timestampMillis in startMs until endMs }
+
+            // Cleanly filter out fixed obligations (bills, rent, debts, non-discretionary)
+            val discretionaryTxs = cycleTxs.filter { tx ->
+                !PaycheckCalculator.isFixedObligationTransaction(
+                    transaction = tx,
+                    bills = billList,
+                    debts = debtList,
+                    paidOccurrenceTxIds = paidOccurrenceTxIds
+                )
+            }
+
+            // Net discretionary debits against discretionary credits/refunds
+            val debits = discretionaryTxs.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
+            val credits = discretionaryTxs.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+            val spentThisCycle = maxOf(0.0, debits - credits)
 
             PaycheckCalculator.calculateSafeToSpendStatus(
                 breakdown = breakdown,
                 config = config,
                 spentThisCycle = spentThisCycle,
                 alertConfig = alertConfig,
-                currentDate = currentDate
+                currentDate = currentDate,
+                cycleStartDate = activeCycle.startDate,
+                nextPayDate = activeCycle.endDate
             )
         }.stateIn(
             scope = viewModelScope,

@@ -2,6 +2,8 @@ package com.example.financehome.domain
 
 import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.Debt
+import com.example.financehome.data.model.Transaction
+import com.example.financehome.data.model.TransactionType
 import java.text.NumberFormat
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -230,6 +232,8 @@ object PaycheckCalculator {
                 if (day > 15) {
                     val first = (day - 15).coerceAtLeast(1)
                     payDate.withDayOfMonth(first)
+                } else if (day == 15) {
+                    payDate.withDayOfMonth(1)
                 } else {
                     val prevMonth = payDate.minusMonths(1)
                     val second = (day + 15).coerceAtMost(prevMonth.lengthOfMonth())
@@ -244,6 +248,40 @@ object PaycheckCalculator {
     }
 
     /**
+     * Determines the exact active pay cycle window [startDate, endDate) for [currentDate],
+     * accounting for pay frequency and bank holiday adjustments.
+     */
+    fun getActivePayCycle(
+        anchorPayDate: LocalDate,
+        frequency: PayFrequency,
+        currentDate: LocalDate = LocalDate.now()
+    ): PayCycleWindow {
+        val ym = YearMonth.from(currentDate)
+        val searchMonths = listOf(
+            ym.minusMonths(2),
+            ym.minusMonths(1),
+            ym,
+            ym.plusMonths(1),
+            ym.plusMonths(2)
+        )
+        val allEffectivePayDates = searchMonths.flatMap {
+            getEffectivePayDatesForMonth(it.year, it.monthValue, anchorPayDate, frequency)
+        }.distinct().sorted()
+
+        val onPayday = allEffectivePayDates.contains(currentDate)
+        val startDate = if (onPayday) {
+            currentDate
+        } else {
+            allEffectivePayDates.filter { it.isBefore(currentDate) }.maxOrNull()
+                ?: calculatePreviousPayDate(currentDate, frequency)
+        }
+        val endDate = allEffectivePayDates.firstOrNull { it.isAfter(startDate) }
+            ?: calculateFollowingPayDate(startDate, frequency)
+
+        return PayCycleWindow(startDate, endDate)
+    }
+
+    /**
      * Calculates the start date of the pay cycle that includes `currentDate`.
      * If today IS payday, the new cycle starts today.
      * Otherwise, the current cycle started on the payday immediately preceding the upcoming payday.
@@ -253,12 +291,70 @@ object PaycheckCalculator {
         frequency: PayFrequency,
         currentDate: LocalDate = LocalDate.now()
     ): LocalDate {
-        val nextPayDate = calculateNextPayDate(anchorPayDate, frequency, currentDate)
-        return if (nextPayDate == currentDate) {
-            currentDate
-        } else {
-            calculatePreviousPayDate(nextPayDate, frequency)
+        return getActivePayCycle(anchorPayDate, frequency, currentDate).startDate
+    }
+
+    /**
+     * Determines whether a given transaction represents a fixed obligation (recurring bill,
+     * debt minimum payment, rent, loan, or non-discretionary fixed cost).
+     * Fixed obligations are covered by the per-paycheck bills reserve and must NOT be
+     * subtracted again from the discretionary safe-to-spend cushion.
+     */
+    fun isFixedObligationTransaction(
+        transaction: Transaction,
+        bills: List<Bill> = emptyList(),
+        debts: List<Debt> = emptyList(),
+        paidOccurrenceTxIds: Set<String> = emptySet()
+    ): Boolean {
+        // 1. Explicitly linked to a Bill or Debt
+        if (!transaction.linkedBillId.isNullOrBlank() || !transaction.linkedDebtId.isNullOrBlank()) {
+            return true
         }
+
+        // 2. Explicitly marked as non-discretionary
+        if (!transaction.isDiscretionary) {
+            return true
+        }
+
+        // 3. Matched to a BillOccurrence entity
+        if (paidOccurrenceTxIds.contains(transaction.id)) {
+            return true
+        }
+
+        // 4. Fixed obligation categories (case-insensitive)
+        val fixedCategories = setOf(
+            "bills", "debts", "housing", "rent", "utilities", "loan", "loans",
+            "mortgage", "insurance", "auto loan", "car payment", "credit card payment"
+        )
+        if (fixedCategories.contains(transaction.category.trim().lowercase(Locale.US))) {
+            return true
+        }
+
+        // 5. Merchant name or notes matching known Bill or Debt names
+        val merchantNorm = transaction.merchant.trim().lowercase(Locale.US)
+        val notesNorm = transaction.notes?.trim()?.lowercase(Locale.US) ?: ""
+
+        val matchesBill = bills.any { bill ->
+            val billNameNorm = bill.name.trim().lowercase(Locale.US)
+            billNameNorm.isNotEmpty() && (
+                merchantNorm.contains(billNameNorm) ||
+                billNameNorm.contains(merchantNorm) ||
+                notesNorm.contains(billNameNorm)
+            )
+        }
+        if (matchesBill) return true
+
+        val matchesDebt = debts.any { debt ->
+            val debtNameNorm = debt.name.trim().lowercase(Locale.US)
+            debtNameNorm.isNotEmpty() && (
+                merchantNorm.contains(debtNameNorm) ||
+                debtNameNorm.contains(merchantNorm) ||
+                notesNorm.contains(debtNameNorm)
+            )
+        }
+        if (matchesDebt) return true
+
+        return false
     }
 
     /**
@@ -270,8 +366,19 @@ object PaycheckCalculator {
         config: PaycheckConfig,
         spentThisCycle: Double,
         alertConfig: SpendingAlertConfig,
-        currentDate: LocalDate = LocalDate.now()
+        currentDate: LocalDate = LocalDate.now(),
+        cycleStartDate: LocalDate? = null,
+        nextPayDate: LocalDate? = null
     ): SafeToSpendStatus {
+        val anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay)
+        val cycle = if (cycleStartDate != null && nextPayDate != null) {
+            PayCycleWindow(cycleStartDate, nextPayDate)
+        } else {
+            getActivePayCycle(anchorPayDate, config.frequency, currentDate)
+        }
+        val effectiveCycleStart = cycle.startDate
+        val effectiveNextPayDate = cycle.endDate
+
         val initialCushion = breakdown.currentSafeToSpend
         val remaining = initialCushion - spentThisCycle
         val isDeficit = remaining < 0.0
@@ -288,16 +395,12 @@ object PaycheckCalculator {
             if (spentThisCycle > 0.0) 1f else 0f
         }
 
-        val daysUntilPay = breakdown.daysUntilPay
+        val daysUntilPay = ChronoUnit.DAYS.between(currentDate, effectiveNextPayDate).coerceAtLeast(0)
         val dailyPaceRemaining = if (daysUntilPay > 0) {
             maxOf(0.0, remaining / daysUntilPay)
         } else {
             0.0
         }
-
-        val anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay)
-        val cycleStartDate = calculateCurrentCycleStartDate(anchorPayDate, config.frequency, currentDate)
-        val nextPayDate = calculateNextPayDate(anchorPayDate, config.frequency, currentDate)
 
         return SafeToSpendStatus(
             initialCushion = initialCushion,
@@ -306,8 +409,8 @@ object PaycheckCalculator {
             spentPercentage = spentPercentage,
             daysUntilPay = daysUntilPay,
             dailyPaceRemaining = dailyPaceRemaining,
-            cycleStartDate = cycleStartDate,
-            nextPayDate = nextPayDate,
+            cycleStartDate = effectiveCycleStart,
+            nextPayDate = effectiveNextPayDate,
             isDeficit = isDeficit,
             isLowWarning = isLowWarning,
             warningThreshold = alertConfig.lowCushionThreshold,

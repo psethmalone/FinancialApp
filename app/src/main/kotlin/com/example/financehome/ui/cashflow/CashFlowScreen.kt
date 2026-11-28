@@ -1356,7 +1356,7 @@ fun ForwardPaycheckScheduleSection(
                         val displaySafe = if (hasDeficit) {
                             0.0
                         } else {
-                            if (period.isCurrentPeriod) {
+                            if (period.isCurrentPeriod && !period.payDate.isAfter(LocalDate.now())) {
                                 minOf(safeToSpendStatus.remainingSafeToSpend, period.safeToSpend).coerceAtLeast(0.0)
                             } else {
                                 period.safeToSpend.coerceAtLeast(0.0)
