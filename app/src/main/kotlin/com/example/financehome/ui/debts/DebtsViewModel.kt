@@ -28,7 +28,13 @@ import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.domain.SpendingAlertConfig
 import com.example.financehome.service.SpendingAlertManager
+import com.example.financehome.data.model.UnrecognizedNotification
+import com.example.financehome.data.repository.UnrecognizedNotificationRepository
+import com.example.financehome.domain.CycleFilterMode
+import com.example.financehome.domain.CycleFilterState
+import com.example.financehome.domain.CycleFinancialSummary
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
 import kotlinx.coroutines.launch
 import java.time.LocalDate
@@ -85,7 +91,8 @@ class DebtsViewModel @Inject constructor(
     private val wageRepo: WageRepository,
     private val transactionRepo: TransactionRepository,
     private val spendingAlertRepo: SpendingAlertRepository,
-    private val spendingAlertManager: SpendingAlertManager
+    private val spendingAlertManager: SpendingAlertManager,
+    private val unrecognizedNotificationRepo: UnrecognizedNotificationRepository
 ) : ViewModel() {
 
     // ── Debts ──────────────────────────────────────────────────────────────────
@@ -224,7 +231,8 @@ class DebtsViewModel @Inject constructor(
                 isCurrentPeriodOvertime = wageEst.overtimeHours > 0.0,
                 currentPeriodOvertimeHours = wageEst.overtimeHours
             )
-        }.stateIn(
+        }.flowOn(Dispatchers.Default)
+        .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = PaycheckCalculator.calculateBreakdown(emptyList(), emptyList(), PaycheckConfig())
@@ -511,11 +519,147 @@ class DebtsViewModel @Inject constructor(
                 cycleStartDate = activeCycle.startDate,
                 nextPayDate = activeCycle.endDate
             )
-        }.stateIn(
+        }.flowOn(Dispatchers.Default)
+        .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = SafeToSpendStatus.empty()
         )
+
+    // ── Granular Cycle Filtering & Financial Summary ───────────────────────────
+
+    val cycleFilterState = MutableStateFlow(CycleFilterState())
+
+    fun setCycleFilterMode(mode: CycleFilterMode) {
+        cycleFilterState.value = cycleFilterState.value.copy(mode = mode)
+    }
+
+    fun setCustomRange(start: LocalDate, end: LocalDate) {
+        cycleFilterState.value = cycleFilterState.value.copy(
+            mode = CycleFilterMode.CUSTOM_RANGE,
+            customStartDate = start,
+            customEndDate = end
+        )
+    }
+
+    val cycleFinancialSummary: StateFlow<CycleFinancialSummary> =
+        combine(
+            cycleFilterState,
+            paycheckConfig,
+            paycheckBreakdown,
+            spendingAlertConfig,
+            bills,
+            debts,
+            transactionRepo.getAllTransactions(),
+            occurrences,
+            wageEstimate
+        ) { args ->
+            val filterState = args[0] as CycleFilterState
+            val config = args[1] as PaycheckConfig
+            val breakdown = args[2] as PaycheckBreakdown
+            val alertConfig = args[3] as SpendingAlertConfig
+            @Suppress("UNCHECKED_CAST")
+            val billList = args[4] as List<Bill>
+            @Suppress("UNCHECKED_CAST")
+            val debtList = args[5] as List<Debt>
+            @Suppress("UNCHECKED_CAST")
+            val allTxs = args[6] as List<Transaction>
+            @Suppress("UNCHECKED_CAST")
+            val occList = args[7] as List<BillOccurrenceEntity>
+            val wageEst = args[8] as WageEstimate
+
+            val paidOccurrenceTxIds = occList.mapNotNull { it.matchedTransactionId }.toSet()
+
+            PaycheckCalculator.calculateCycleFinancialSummary(
+                filterState = filterState,
+                paycheckConfig = config,
+                breakdown = breakdown,
+                alertConfig = alertConfig,
+                bills = billList,
+                debts = debtList,
+                transactions = allTxs,
+                paidOccurrenceTxIds = paidOccurrenceTxIds,
+                currentDate = LocalDate.now(),
+                wageEstimate = wageEst
+            )
+        }.flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = CycleFinancialSummary.empty()
+        )
+
+    // ── Unrecognized Notifications Fallback Queue ──────────────────────────────
+
+    val unrecognizedNotifications: StateFlow<List<UnrecognizedNotification>> =
+        unrecognizedNotificationRepo.unresolvedNotifications
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList()
+            )
+
+    val unresolvedNotificationCount: StateFlow<Int> =
+        unrecognizedNotificationRepo.unresolvedCount
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = 0
+            )
+
+    fun resolveUnrecognizedNotification(id: String) {
+        viewModelScope.launch {
+            unrecognizedNotificationRepo.markResolved(id)
+        }
+    }
+
+    fun deleteUnrecognizedNotification(id: String) {
+        viewModelScope.launch {
+            unrecognizedNotificationRepo.delete(id)
+        }
+    }
+
+    fun logUnrecognizedAsTransaction(
+        notificationId: String,
+        amount: Double,
+        merchant: String,
+        category: String,
+        isDiscretionary: Boolean,
+        notes: String? = null
+    ) {
+        viewModelScope.launch {
+            transactionRepo.addManualTransaction(
+                amount = amount,
+                merchant = merchant,
+                category = category,
+                type = TransactionType.DEBIT,
+                notes = notes,
+                isDiscretionary = isDiscretionary
+            )
+            unrecognizedNotificationRepo.markResolved(notificationId)
+        }
+    }
+
+    fun createRuleFromUnrecognized(
+        merchantKeyword: String,
+        category: String,
+        isDiscretionary: Boolean,
+        notificationId: String? = null
+    ) {
+        viewModelScope.launch {
+            transactionRepo.insertRule(
+                com.example.financehome.data.model.CategoryRule(
+                    id = UUID.randomUUID().toString(),
+                    keyword = merchantKeyword.trim(),
+                    category = category.trim(),
+                    isDiscretionary = isDiscretionary
+                )
+            )
+            if (notificationId != null) {
+                unrecognizedNotificationRepo.markResolved(notificationId)
+            }
+        }
+    }
 
     fun updateSpendingAlertConfig(config: SpendingAlertConfig) {
         spendingAlertRepo.updateConfig(config)

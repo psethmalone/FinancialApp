@@ -14,12 +14,14 @@ import com.example.financehome.domain.AnalyticsEngine
 import com.example.financehome.domain.AnalyticsPeriod
 import com.example.financehome.domain.AnalyticsReport
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -168,7 +170,8 @@ class DashboardViewModel @Inject constructor(
                 cycleStartDate = activeCycle.startDate,
                 nextPayDate = activeCycle.endDate
             )
-        }.stateIn(
+        }.flowOn(Dispatchers.Default)
+        .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = SafeToSpendStatus.empty()
@@ -225,7 +228,8 @@ class DashboardViewModel @Inject constructor(
                 chronologicalEvents = outlookResult.chronologicalEvents,
                 immediateNextEvent = outlookResult.immediateNextEvent
             )
-        }.stateIn(
+        }.flowOn(Dispatchers.Default)
+        .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = DashboardMonthlyOutlook(
@@ -267,7 +271,8 @@ class DashboardViewModel @Inject constructor(
     val analyticsReport: StateFlow<AnalyticsReport> =
         combine(transactionRepo.getAllTransactions(), _selectedPeriod) { transactions, period ->
             AnalyticsEngine.generateReport(transactions, period)
-        }.stateIn(
+        }.flowOn(Dispatchers.Default)
+        .stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = AnalyticsEngine.generateReport(emptyList(), AnalyticsPeriod.THIS_MONTH)

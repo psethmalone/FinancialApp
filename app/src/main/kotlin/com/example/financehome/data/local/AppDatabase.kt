@@ -22,9 +22,10 @@ import com.example.financehome.data.model.Transaction
         com.example.financehome.data.model.PortfolioTrade::class,
         com.example.financehome.data.model.ReceiptItem::class,
         com.example.financehome.data.model.BillOccurrenceEntity::class,
-        com.example.financehome.data.model.MerchantBillRuleEntity::class
+        com.example.financehome.data.model.MerchantBillRuleEntity::class,
+        com.example.financehome.data.model.UnrecognizedNotification::class
     ],
-    version = 11,
+    version = 12,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -39,9 +40,47 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun receiptDao(): ReceiptDao
     abstract fun billOccurrenceDao(): BillOccurrenceDao
     abstract fun merchantBillRuleDao(): MerchantBillRuleDao
+    abstract fun unrecognizedNotificationDao(): UnrecognizedNotificationDao
 
     companion object {
         const val DATABASE_NAME = "financehome.db"
+
+        val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `category_rules` (
+                        `id` TEXT NOT NULL,
+                        `keyword` TEXT NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `isDiscretionary` INTEGER NOT NULL,
+                        `notes` TEXT,
+                        PRIMARY KEY(`id`)
+                    )
+                """.trimIndent())
+            }
+        }
+
+        val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `bills` (
+                        `id` TEXT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `amount` REAL NOT NULL,
+                        `dueDayOfMonth` INTEGER NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `isPaidThisMonth` INTEGER NOT NULL DEFAULT 0,
+                        `lastPaidTimestampMillis` INTEGER,
+                        `notes` TEXT,
+                        `isSynced` INTEGER NOT NULL DEFAULT 0,
+                        `recurrence` TEXT NOT NULL DEFAULT 'MONTHLY',
+                        `nextDueDateEpochDay` INTEGER NOT NULL DEFAULT 0,
+                        `lastSettledDateEpochDay` INTEGER,
+                        PRIMARY KEY(`id`)
+                    )
+                """.trimIndent())
+            }
+        }
 
         val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
@@ -160,6 +199,26 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_11_12 = object : androidx.room.migration.Migration(11, 12) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `unrecognized_notifications` (
+                        `id` TEXT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `title` TEXT,
+                        `text` TEXT,
+                        `bigText` TEXT,
+                        `rawText` TEXT NOT NULL,
+                        `timestampMillis` INTEGER NOT NULL,
+                        `isResolved` INTEGER NOT NULL DEFAULT 0,
+                        PRIMARY KEY(`id`)
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_unrecognized_notifications_isResolved` ON `unrecognized_notifications` (`isResolved`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_unrecognized_notifications_timestampMillis` ON `unrecognized_notifications` (`timestampMillis`)")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -170,8 +229,19 @@ abstract class AppDatabase : RoomDatabase() {
                     AppDatabase::class.java,
                     DATABASE_NAME
                 )
-                    .addMigrations(MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6, MIGRATION_6_7, MIGRATION_7_8, MIGRATION_8_9, MIGRATION_9_10, MIGRATION_10_11)
-                    .fallbackToDestructiveMigration()
+                    .addMigrations(
+                        MIGRATION_1_2,
+                        MIGRATION_2_3,
+                        MIGRATION_3_4,
+                        MIGRATION_4_5,
+                        MIGRATION_5_6,
+                        MIGRATION_6_7,
+                        MIGRATION_7_8,
+                        MIGRATION_8_9,
+                        MIGRATION_9_10,
+                        MIGRATION_10_11,
+                        MIGRATION_11_12
+                    )
                     .build()
                 INSTANCE = instance
                 instance

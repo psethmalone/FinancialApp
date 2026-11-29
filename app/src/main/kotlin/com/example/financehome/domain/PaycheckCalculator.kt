@@ -4,6 +4,7 @@ import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.util.DateTimeUtils
 import java.text.NumberFormat
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -1221,6 +1222,135 @@ object PaycheckCalculator {
             bufferCoverageRatio = 1.0f,
             chronologicalEvents = emptyList(),
             immediateNextEvent = null
+        )
+    }
+
+    /**
+     * Calculates the full financial summary (fixed vs discretionary spending,
+     * cushion, expected deposits, safe-to-spend, upcoming obligations) for the selected cycle filter mode.
+     */
+    fun calculateCycleFinancialSummary(
+        filterState: CycleFilterState,
+        paycheckConfig: PaycheckConfig,
+        breakdown: PaycheckBreakdown,
+        alertConfig: SpendingAlertConfig,
+        bills: List<Bill>,
+        debts: List<Debt>,
+        transactions: List<Transaction>,
+        paidOccurrenceTxIds: Set<String>,
+        currentDate: LocalDate = LocalDate.now(),
+        wageEstimate: WageEstimate? = null
+    ): CycleFinancialSummary {
+        val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
+        val (windowStart, windowEnd, windowLabel) = when (filterState.mode) {
+            CycleFilterMode.PAY_PERIOD -> {
+                val cycle = getActivePayCycle(anchorPayDate, paycheckConfig.frequency, currentDate)
+                val dtf = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+                Triple(cycle.startDate, cycle.endDate, "${cycle.startDate.format(dtf)} – ${cycle.endDate.format(dtf)} (Pay Period)")
+            }
+            CycleFilterMode.CALENDAR_MONTH -> {
+                val start = LocalDate.of(currentDate.year, currentDate.month, 1)
+                val end = java.time.YearMonth.of(currentDate.year, currentDate.month).atEndOfMonth()
+                val dtf = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
+                Triple(start, end, "${currentDate.format(dtf)} (Calendar Month)")
+            }
+            CycleFilterMode.CUSTOM_RANGE -> {
+                val start = filterState.customStartDate
+                val end = filterState.customEndDate
+                val dtf = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+                Triple(start, end, "${start.format(dtf)} – ${end.format(dtf)} (Custom Range)")
+            }
+        }
+
+        val startMs = DateTimeUtils.toStartOfDayMillis(windowStart)
+        val endMs = if (filterState.mode == CycleFilterMode.PAY_PERIOD) {
+            DateTimeUtils.toStartOfDayMillis(windowEnd) // Exclusive of next payday
+        } else {
+            DateTimeUtils.toEndOfDayMillis(windowEnd) // Inclusive of end date
+        }
+
+        // Filter transactions strictly within the window
+        val cycleTxs = if (filterState.mode == CycleFilterMode.PAY_PERIOD) {
+            transactions.filter { it.timestampMillis in startMs until endMs }
+        } else {
+            transactions.filter { it.timestampMillis in startMs..endMs }
+        }
+
+        // Partition into fixed vs discretionary
+        val fixedTxs = cycleTxs.filter { tx ->
+            isFixedObligationTransaction(tx, bills, debts, paidOccurrenceTxIds)
+        }
+        val discretionaryTxs = cycleTxs.filter { tx ->
+            !isFixedObligationTransaction(tx, bills, debts, paidOccurrenceTxIds)
+        }
+
+        val fixedDebits = fixedTxs.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
+        val fixedCredits = fixedTxs.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+        val fixedSpent = maxOf(0.0, fixedDebits - fixedCredits)
+
+        val discDebits = discretionaryTxs.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
+        val discCredits = discretionaryTxs.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+        val discretionarySpent = maxOf(0.0, discDebits - discCredits)
+
+        val totalSpent = fixedSpent + discretionarySpent
+
+        // Upcoming obligations due within the window
+        val obligationsEndDate = if (filterState.mode == CycleFilterMode.PAY_PERIOD) windowEnd else windowEnd.plusDays(1)
+        val upcomingInWindow = getScheduledObligationsInWindow(bills, debts, windowStart, obligationsEndDate, currentDate)
+        val fixedObligationsTotal = upcomingInWindow.sumOf { it.amount }
+
+        val effectiveTakeHome = if (breakdown.currentTakeHomePay > 0.0) breakdown.currentTakeHomePay else paycheckConfig.typicalTakeHomePay
+        val annualTakeHome = effectiveTakeHome * paycheckConfig.frequency.paychecksPerYear
+
+        // Calculate Cushion & Expected Income for window
+        val (initialCushion, expectedDeposit) = when (filterState.mode) {
+            CycleFilterMode.PAY_PERIOD -> {
+                Pair(breakdown.perPaycheckSafeToSpend, breakdown.currentTakeHomePay)
+            }
+            CycleFilterMode.CALENDAR_MONTH -> {
+                val monthlyTakeHome = annualTakeHome / 12.0
+                val monthlyFixedNut = breakdown.totalMonthlyFixedNut
+                val monthlyCushion = maxOf(0.0, monthlyTakeHome - monthlyFixedNut)
+                Pair(monthlyCushion, monthlyTakeHome)
+            }
+            CycleFilterMode.CUSTOM_RANGE -> {
+                val daysInWindow = maxOf(1L, ChronoUnit.DAYS.between(windowStart, windowEnd))
+                val dailyIncome = annualTakeHome / 365.0
+                val dailyFixedNut = breakdown.annualFixedNut / 365.0
+                val proratedIncome = dailyIncome * daysInWindow
+                val proratedCushion = maxOf(0.0, (dailyIncome - dailyFixedNut) * daysInWindow)
+                Pair(proratedCushion, proratedIncome)
+            }
+        }
+
+        val remainingSafeToSpend = initialCushion - discretionarySpent
+        val daysRemaining = maxOf(1L, ChronoUnit.DAYS.between(currentDate, windowEnd))
+        val dailyPace = if (remainingSafeToSpend > 0) remainingSafeToSpend / daysRemaining else 0.0
+
+        val alertLevel = when {
+            remainingSafeToSpend <= 0.0 -> SafeToSpendAlertLevel.DEFICIT_STOP
+            remainingSafeToSpend <= alertConfig.lowCushionThreshold -> SafeToSpendAlertLevel.LOW_WARNING
+            else -> SafeToSpendAlertLevel.HEALTHY
+        }
+
+        return CycleFinancialSummary(
+            mode = filterState.mode,
+            windowStartDate = windowStart,
+            windowEndDate = windowEnd,
+            windowLabel = windowLabel,
+            initialCushion = initialCushion,
+            expectedDeposit = expectedDeposit,
+            fixedObligationsTotal = fixedObligationsTotal,
+            fixedSpent = fixedSpent,
+            discretionarySpent = discretionarySpent,
+            totalSpent = totalSpent,
+            remainingSafeToSpend = remainingSafeToSpend,
+            dailyPace = dailyPace,
+            daysRemaining = daysRemaining,
+            alertLevel = alertLevel,
+            fixedTransactions = fixedTxs,
+            discretionaryTransactions = discretionaryTxs,
+            upcomingObligationsInWindow = upcomingInWindow
         )
     }
 }

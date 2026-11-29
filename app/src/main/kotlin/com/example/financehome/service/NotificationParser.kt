@@ -534,4 +534,29 @@ class NotificationParser {
 
         return null
     }
+
+    /**
+     * Extracts a probable dollar amount from unparsed notification text (e.g. "$45.20" -> 45.20).
+     */
+    fun extractProbableAmount(text: String): Double? {
+        val regex = Regex("""(?:\$|USD\s*)([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?)""", RegexOption.IGNORE_CASE)
+        val match = regex.find(text) ?: return null
+        return parseAmount(match.groupValues[1])
+    }
+
+    /**
+     * Extracts a probable merchant candidate or keywords from text.
+     */
+    fun extractProbableMerchant(text: String): String {
+        // Look for patterns like "at MERCHANT", "to MERCHANT", "from MERCHANT"
+        val atRegex = Regex("""(?:at|to|from)\s+([A-Za-z0-9&'’\s\.\-]+?)(?:\s*[:\.,]|\s+on|\s+for|\s+\$|\s+with|$)""", RegexOption.IGNORE_CASE)
+        val match = atRegex.find(text)
+        if (match != null) {
+            val candidate = match.groupValues[1].trim().trimEnd(':', '.', ',')
+            if (candidate.length in 2..40 && !candidate.equals("your", ignoreCase = true) && !candidate.equals("an", ignoreCase = true)) {
+                return candidate
+            }
+        }
+        return text.take(30)
+    }
 }

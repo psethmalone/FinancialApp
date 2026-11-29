@@ -51,4 +51,7 @@ object DatabaseModule {
 
     @Provides
     fun provideMerchantBillRuleDao(db: AppDatabase): com.example.financehome.data.local.MerchantBillRuleDao = db.merchantBillRuleDao()
+
+    @Provides
+    fun provideUnrecognizedNotificationDao(db: AppDatabase): com.example.financehome.data.local.UnrecognizedNotificationDao = db.unrecognizedNotificationDao()
 }

@@ -4,6 +4,10 @@ import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.BillOccurrenceEntity
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.DebtType
+import com.example.financehome.data.model.Transaction
+import com.example.financehome.data.model.TransactionSource
+import com.example.financehome.data.model.TransactionType
+import com.example.financehome.util.DateTimeUtils
 import org.junit.Assert.*
 import org.junit.Test
 import java.time.LocalDate
@@ -882,6 +886,175 @@ class PaycheckCalculatorTest {
         assertTrue("Immediate next event must be upcoming (>= today)", !next.date.isBefore(today))
         assertEquals(LocalDate.of(2026, 12, 1), next.date)
         assertEquals("Rent", next.title)
+    }
+
+    @Test
+    fun testCalculateCycleFinancialSummary_payPeriodMode_separatesFixedAndDiscretionary() {
+        val anchorDate = LocalDate.of(2026, 11, 13) // Payday 1
+        val nextPayDate = LocalDate.of(2026, 11, 27) // Payday 2
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            typicalTakeHomePay = 2000.0,
+            anchorPayDateEpochDay = anchorDate.toEpochDay()
+        )
+        val today = LocalDate.of(2026, 11, 18)
+        val bills = listOf(
+            Bill("b1", "Internet", 75.0, 16, "Utilities") // due Nov 16 (in window)
+        )
+        val debts = listOf(
+            Debt("d1", "Card", 1000.0, 1000.0, 0.20, 50.0, DebtType.CREDIT_CARD, 0L, dueDayOfMonth = 20) // due Nov 20 (in window)
+        )
+        val breakdown = PaycheckCalculator.calculateBreakdown(bills, debts, config, currentDate = today)
+
+        // Transactions:
+        // 1. Outside window (Nov 10)
+        // 2. Fixed Bill linked (Nov 16, $75)
+        // 3. Discretionary debit (Nov 17, $50)
+        // 4. Discretionary debit (Nov 18, $25)
+        val outsideTx = Transaction(
+            id = "tx_out",
+            amount = 999.0,
+            merchant = "Old Expense",
+            category = "Shopping",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = DateTimeUtils.toStartOfDayMillis(LocalDate.of(2026, 11, 10)),
+            rawNotificationText = null,
+            notes = null,
+            isDiscretionary = true
+        )
+        val billTx = Transaction(
+            id = "tx_bill",
+            amount = 75.0,
+            merchant = "Internet Payment",
+            category = "Utilities",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = DateTimeUtils.toStartOfDayMillis(LocalDate.of(2026, 11, 16)),
+            rawNotificationText = null,
+            notes = null,
+            isDiscretionary = false,
+            linkedBillId = "b1"
+        )
+        val discTx1 = Transaction(
+            id = "tx_disc1",
+            amount = 50.0,
+            merchant = "Coffee",
+            category = "Dining",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = DateTimeUtils.toStartOfDayMillis(LocalDate.of(2026, 11, 17)),
+            rawNotificationText = null,
+            notes = null,
+            isDiscretionary = true
+        )
+        val discTx2 = Transaction(
+            id = "tx_disc2",
+            amount = 25.0,
+            merchant = "Snacks",
+            category = "Groceries",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = DateTimeUtils.toStartOfDayMillis(LocalDate.of(2026, 11, 18)),
+            rawNotificationText = null,
+            notes = null,
+            isDiscretionary = true
+        )
+
+        val summary = PaycheckCalculator.calculateCycleFinancialSummary(
+            filterState = CycleFilterState(mode = CycleFilterMode.PAY_PERIOD),
+            paycheckConfig = config,
+            breakdown = breakdown,
+            alertConfig = SpendingAlertConfig(),
+            bills = bills,
+            debts = debts,
+            transactions = listOf(outsideTx, billTx, discTx1, discTx2),
+            paidOccurrenceTxIds = emptySet(),
+            currentDate = today
+        )
+
+        assertEquals(CycleFilterMode.PAY_PERIOD, summary.mode)
+        assertEquals(anchorDate, summary.windowStartDate)
+        assertEquals(nextPayDate, summary.windowEndDate)
+
+        // Outside transaction must NOT bleed in
+        assertEquals(150.0, summary.totalSpent, 0.001) // 75 + 50 + 25
+        assertEquals(75.0, summary.fixedSpent, 0.001)
+        assertEquals(75.0, summary.discretionarySpent, 0.001)
+        assertEquals(1, summary.fixedTransactions.size)
+        assertEquals(2, summary.discretionaryTransactions.size)
+    }
+
+    @Test
+    fun testCalculateCycleFinancialSummary_customRangeMode() {
+        val customStart = LocalDate.of(2026, 11, 15)
+        val customEnd = LocalDate.of(2026, 11, 17)
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            typicalTakeHomePay = 2000.0,
+            anchorPayDateEpochDay = LocalDate.of(2026, 11, 13).toEpochDay()
+        )
+        val today = LocalDate.of(2026, 11, 18)
+        val breakdown = PaycheckCalculator.calculateBreakdown(emptyList(), emptyList(), config, currentDate = today)
+
+        val tx1 = Transaction(
+            id = "t1",
+            amount = 40.0,
+            merchant = "Store A",
+            category = "Shopping",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = DateTimeUtils.toStartOfDayMillis(LocalDate.of(2026, 11, 15)),
+            rawNotificationText = null,
+            notes = null,
+            isDiscretionary = true
+        )
+        val tx2 = Transaction(
+            id = "t2",
+            amount = 60.0,
+            merchant = "Store B",
+            category = "Shopping",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = DateTimeUtils.toStartOfDayMillis(LocalDate.of(2026, 11, 17)),
+            rawNotificationText = null,
+            notes = null,
+            isDiscretionary = true
+        )
+        val txOutside = Transaction(
+            id = "t3",
+            amount = 100.0,
+            merchant = "Store C",
+            category = "Shopping",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = DateTimeUtils.toStartOfDayMillis(LocalDate.of(2026, 11, 18)),
+            rawNotificationText = null,
+            notes = null,
+            isDiscretionary = true
+        )
+
+        val summary = PaycheckCalculator.calculateCycleFinancialSummary(
+            filterState = CycleFilterState(
+                mode = CycleFilterMode.CUSTOM_RANGE,
+                customStartDate = customStart,
+                customEndDate = customEnd
+            ),
+            paycheckConfig = config,
+            breakdown = breakdown,
+            alertConfig = SpendingAlertConfig(),
+            bills = emptyList(),
+            debts = emptyList(),
+            transactions = listOf(tx1, tx2, txOutside),
+            paidOccurrenceTxIds = emptySet(),
+            currentDate = today
+        )
+
+        assertEquals(CycleFilterMode.CUSTOM_RANGE, summary.mode)
+        assertEquals(customStart, summary.windowStartDate)
+        assertEquals(customEnd, summary.windowEndDate)
+        assertEquals(100.0, summary.totalSpent, 0.001) // 40 + 60
+        assertEquals(2, summary.discretionaryTransactions.size)
     }
 }
 

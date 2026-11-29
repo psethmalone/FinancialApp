@@ -50,6 +50,7 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         fun portfolioRepository(): com.example.financehome.data.repository.PortfolioRepository
         fun filterRepository(): com.example.financehome.data.repository.NotificationFilterRepository
         fun spendingAlertManager(): SpendingAlertManager
+        fun unrecognizedNotificationRepository(): com.example.financehome.data.repository.UnrecognizedNotificationRepository
     }
 
     private val serviceJob = SupervisorJob()
@@ -232,21 +233,40 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         val combinedSummary = listOfNotNull(title, text, bigText).filter { it.isNotBlank() }.joinToString(" - ")
 
         if (parsed == null) {
-            // Only log if it might be a financial, brokerage, or banking app
-            if (packageName.contains("cash", ignoreCase = true) ||
+            val isFinancialApp = packageName.contains("cash", ignoreCase = true) ||
                 packageName.contains("ally", ignoreCase = true) ||
                 packageName.contains("bank", ignoreCase = true) ||
                 packageName.contains("pay", ignoreCase = true) ||
                 packageName.contains("chase", ignoreCase = true) ||
                 packageName.contains("fidelity", ignoreCase = true) ||
+                packageName.contains("capitalone", ignoreCase = true) ||
+                packageName.contains("citi", ignoreCase = true) ||
+                packageName.contains("wells", ignoreCase = true) ||
                 combinedSummary.contains("$")
-            ) {
+
+            if (isFinancialApp) {
                 logRepo?.logEvent(
                     packageName = packageName,
                     summaryText = combinedSummary.take(120),
-                    status = "Ignored (non-transaction alert)",
+                    status = "Unrecognized Notification Queued",
                     isSuccess = false
                 )
+                serviceScope.launch {
+                    try {
+                        val entry = getEntryPoint()
+                        entry?.unrecognizedNotificationRepository()?.saveUnrecognized(
+                            com.example.financehome.data.model.UnrecognizedNotification(
+                                packageName = packageName,
+                                title = title,
+                                text = text,
+                                bigText = bigText,
+                                rawText = combinedSummary.ifBlank { "Notification from $packageName" }
+                            )
+                        )
+                    } catch (e: Exception) {
+                        Log.e(TAG, "Failed to save unrecognized notification", e)
+                    }
+                }
             }
             return
         }

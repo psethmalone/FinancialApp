@@ -83,4 +83,17 @@ class Converters {
         } catch (_: Exception) {
             com.example.financehome.data.model.BillRecurrence.MONTHLY
         }
+
+    // ── LocalDate (ISO-8601 YYYY-MM-DD) ──────────────────────────────────────
+
+    @TypeConverter
+    fun fromLocalDate(date: java.time.LocalDate?): String? = date?.toString()
+
+    @TypeConverter
+    fun toLocalDate(value: String?): java.time.LocalDate? =
+        try {
+            value?.let { java.time.LocalDate.parse(it) }
+        } catch (_: Exception) {
+            null
+        }
 }

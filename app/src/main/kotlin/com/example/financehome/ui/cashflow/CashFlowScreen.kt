@@ -37,6 +37,7 @@ import com.example.financehome.ui.theme.ColorWarning
 import com.example.financehome.ui.transactions.TransactionDetailSheetHost
 import com.example.financehome.ui.transactions.TransactionsContent
 import com.example.financehome.ui.transactions.TransactionsViewModel
+import com.example.financehome.util.DateTimeUtils
 import androidx.compose.ui.graphics.Color
 import java.text.NumberFormat
 import java.time.LocalDate
@@ -74,11 +75,18 @@ fun CashFlowScreen(
     val baselineWageEstimate by viewModel.baselineWageEstimate.collectAsState()
     val safeToSpendStatus by viewModel.safeToSpendStatus.collectAsState()
     val spendingAlertConfig by viewModel.spendingAlertConfig.collectAsState()
+    val cycleFilterState by viewModel.cycleFilterState.collectAsState()
+    val cycleFinancialSummary by viewModel.cycleFinancialSummary.collectAsState()
+    val unrecognizedNotifications by viewModel.unrecognizedNotifications.collectAsState()
+    val unresolvedNotificationCount by viewModel.unresolvedNotificationCount.collectAsState()
 
     var showEditPaycheckDialog by remember { mutableStateOf(false) }
     var showEditWageDialog by remember { mutableStateOf(false) }
     var showVerifyPaydayDialog by remember { mutableStateOf(false) }
     var showSpendingThresholdDialog by remember { mutableStateOf(false) }
+    var showSafeToSpendBreakdown by remember { mutableStateOf(false) }
+    var showUnrecognizedSheet by remember { mutableStateOf(false) }
+    var showCustomDateRangePicker by remember { mutableStateOf(false) }
 
     val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)
 
@@ -93,6 +101,22 @@ fun CashFlowScreen(
                 },
                 actions = {
                     if (selectedScreenTab == CashFlowScreenTab.CASH_FLOW) {
+                        if (unresolvedNotificationCount > 0) {
+                            IconButton(onClick = { showUnrecognizedSheet = true }) {
+                                BadgedBox(
+                                    badge = {
+                                        Badge {
+                                            Text(unresolvedNotificationCount.toString())
+                                        }
+                                    }
+                                ) {
+                                    Icon(
+                                        Icons.Default.NotificationsNone,
+                                        contentDescription = "Unrecognized Notifications ($unresolvedNotificationCount)"
+                                    )
+                                }
+                            }
+                        }
                         IconButton(onClick = { showSpendingThresholdDialog = true }) {
                             Icon(Icons.Default.NotificationsActive, contentDescription = "Spending Alert Thresholds")
                         }
@@ -155,6 +179,102 @@ fun CashFlowScreen(
 
             when (selectedScreenTab) {
                 CashFlowScreenTab.CASH_FLOW -> {
+                    // 1. Cycle Filter Mode Segmented Selector (Pay Period vs Month vs Custom)
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 4.dp)
+                    ) {
+                        SegmentedButton(
+                            selected = cycleFilterState.mode == CycleFilterMode.PAY_PERIOD,
+                            onClick = { viewModel.setCycleFilterMode(CycleFilterMode.PAY_PERIOD) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
+                            label = { Text("Pay Period", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                        )
+                        SegmentedButton(
+                            selected = cycleFilterState.mode == CycleFilterMode.CALENDAR_MONTH,
+                            onClick = { viewModel.setCycleFilterMode(CycleFilterMode.CALENDAR_MONTH) },
+                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
+                            label = { Text("Month", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                        )
+                        SegmentedButton(
+                            selected = cycleFilterState.mode == CycleFilterMode.CUSTOM_RANGE,
+                            onClick = {
+                                viewModel.setCycleFilterMode(CycleFilterMode.CUSTOM_RANGE)
+                                showCustomDateRangePicker = true
+                            },
+                            shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
+                            label = { Text("Custom", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+
+                    // Active Custom Range Indicator
+                    if (cycleFilterState.mode == CycleFilterMode.CUSTOM_RANGE) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 2.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Custom: ${cycleFilterState.customStartDate ?: LocalDate.now()} → ${cycleFilterState.customEndDate ?: LocalDate.now()}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                            TextButton(onClick = { showCustomDateRangePicker = true }) {
+                                Icon(Icons.Default.DateRange, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("Select Dates", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    // Unrecognized Notifications Alert Banner
+                    AnimatedVisibility(visible = unresolvedNotificationCount > 0) {
+                        Card(
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 4.dp)
+                                .clickable { showUnrecognizedSheet = true },
+                            shape = RoundedCornerShape(12.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.NotificationsActive,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.size(24.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "$unresolvedNotificationCount Unparsed Bank Notification${if (unresolvedNotificationCount > 1) "s" else ""}",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onErrorContainer
+                                    )
+                                    Text(
+                                        text = "Tap to review, quickly log expense, or teach merchant rules",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
+                                    )
+                                }
+                                Icon(
+                                    Icons.Default.ChevronRight,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onErrorContainer
+                                )
+                            }
+                        }
+                    }
+
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
@@ -172,7 +292,16 @@ fun CashFlowScreen(
                                 safeToSpendStatus = safeToSpendStatus,
                                 currencyFormat = currencyFormat,
                                 onEditPaycheck = { showEditPaycheckDialog = true },
-                                onConfigureThreshold = { showSpendingThresholdDialog = true }
+                                onConfigureThreshold = { showSpendingThresholdDialog = true },
+                                onSafeToSpendClick = { showSafeToSpendBreakdown = true }
+                            )
+                        }
+
+                        // 2. Cycle Spending Summary Card (Window Spending: Fixed vs Discretionary)
+                        item {
+                            CycleSpendingSummaryCard(
+                                summary = cycleFinancialSummary,
+                                currencyFormat = currencyFormat
                             )
                         }
 
@@ -310,6 +439,89 @@ fun CashFlowScreen(
             }
         )
     }
+
+    if (showSafeToSpendBreakdown) {
+        SafeToSpendBreakdownSheet(
+            summary = cycleFinancialSummary,
+            status = safeToSpendStatus,
+            currencyFormat = currencyFormat,
+            onDismiss = { showSafeToSpendBreakdown = false }
+        )
+    }
+
+    if (showUnrecognizedSheet) {
+        UnrecognizedNotificationsSheet(
+            notifications = unrecognizedNotifications,
+            currencyFormat = currencyFormat,
+            onDismiss = { showUnrecognizedSheet = false },
+            onLogTransaction = { id, amount, merchant, category, isDiscretionary ->
+                viewModel.logUnrecognizedAsTransaction(id, amount, merchant, category, isDiscretionary)
+            },
+            onCreateRule = { pattern, category, isDiscretionary, id ->
+                viewModel.createRuleFromUnrecognized(pattern, category, isDiscretionary, id)
+            },
+            onDismissNotification = { id ->
+                viewModel.resolveUnrecognizedNotification(id)
+            }
+        )
+    }
+
+    if (showCustomDateRangePicker) {
+        val initialStartMillis = cycleFilterState.customStartDate?.let {
+            DateTimeUtils.toStartOfDayMillis(it, java.time.ZoneId.of("UTC"))
+        }
+        val initialEndMillis = cycleFilterState.customEndDate?.let {
+            DateTimeUtils.toStartOfDayMillis(it, java.time.ZoneId.of("UTC"))
+        }
+        val dateRangePickerState = rememberDateRangePickerState(
+            initialSelectedStartDateMillis = initialStartMillis,
+            initialSelectedEndDateMillis = initialEndMillis
+        )
+        DatePickerDialog(
+            onDismissRequest = { showCustomDateRangePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val startMillis = dateRangePickerState.selectedStartDateMillis
+                        val endMillis = dateRangePickerState.selectedEndDateMillis
+                        if (startMillis != null && endMillis != null) {
+                            val start = DateTimeUtils.toLocalDate(startMillis, java.time.ZoneId.of("UTC"))
+                            val end = DateTimeUtils.toLocalDate(endMillis, java.time.ZoneId.of("UTC"))
+                            viewModel.setCustomRange(start, end)
+                        }
+                        showCustomDateRangePicker = false
+                    },
+                    enabled = dateRangePickerState.selectedStartDateMillis != null && dateRangePickerState.selectedEndDateMillis != null
+                ) {
+                    Text("Apply")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showCustomDateRangePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DateRangePicker(
+                state = dateRangePickerState,
+                title = {
+                    Text(
+                        text = "Select Date Range",
+                        modifier = Modifier.padding(start = 24.dp, top = 16.dp),
+                        style = MaterialTheme.typography.titleMedium
+                    )
+                },
+                headline = {
+                    Text(
+                        text = "Filter Transactions & Obligations",
+                        modifier = Modifier.padding(start = 24.dp, bottom = 12.dp),
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                },
+                modifier = Modifier.weight(1f)
+            )
+        }
+    }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
@@ -326,6 +538,7 @@ fun NextPaydayHeroCard(
     currencyFormat: NumberFormat,
     onEditPaycheck: () -> Unit,
     onConfigureThreshold: () -> Unit,
+    onSafeToSpendClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val dtf = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
@@ -417,7 +630,14 @@ fun NextPaydayHeroCard(
             HorizontalDivider(color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.15f))
 
             // Real-Time Safe-to-Spend Live Burn & Balance
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .clickable { onSafeToSpendClick() }
+                    .padding(vertical = 4.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -431,6 +651,12 @@ fun NextPaydayHeroCard(
                             text = "Remaining Safe-to-Spend:",
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Icon(
+                            Icons.Default.Info,
+                            contentDescription = "Safe-to-Spend formula breakdown",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
                         )
                         IconButton(
                             onClick = onConfigureThreshold,
@@ -492,11 +718,22 @@ fun NextPaydayHeroCard(
                     }
                 }
 
-                Text(
-                    text = "Initial Cushion: ${currencyFormat.format(safeToSpendStatus.initialSafeToSpend)} • Spent this cycle: ${currencyFormat.format(safeToSpendStatus.spentThisCycle)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Initial Cushion: ${currencyFormat.format(safeToSpendStatus.initialSafeToSpend)} • Spent this cycle: ${currencyFormat.format(safeToSpendStatus.spentThisCycle)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                    )
+                    Text(
+                        text = "Breakdown ›",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
         }
     }

@@ -59,6 +59,31 @@ class TransactionRepository @Inject constructor(
 
     suspend fun insertTransaction(t: Transaction) = transactionDao.insertTransaction(t)
 
+    suspend fun addManualTransaction(
+        amount: Double,
+        merchant: String,
+        category: String,
+        type: TransactionType = TransactionType.DEBIT,
+        notes: String? = null,
+        isDiscretionary: Boolean = true
+    ): Transaction {
+        val transaction = Transaction(
+            id = java.util.UUID.randomUUID().toString(),
+            amount = amount,
+            merchant = merchant.trim(),
+            category = category.trim().ifEmpty { "Uncategorized" },
+            type = type,
+            source = com.example.financehome.data.model.TransactionSource.MANUAL,
+            timestampMillis = System.currentTimeMillis(),
+            rawNotificationText = null,
+            notes = notes?.trim()?.ifEmpty { null },
+            isDiscretionary = isDiscretionary,
+            isSynced = false
+        )
+        transactionDao.insertTransaction(transaction)
+        return transaction
+    }
+
     suspend fun insertTransactions(list: List<Transaction>) = transactionDao.insertTransactions(list)
 
     suspend fun updateTransaction(t: Transaction) = transactionDao.updateTransaction(t)

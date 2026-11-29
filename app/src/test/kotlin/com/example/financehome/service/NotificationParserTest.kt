@@ -258,4 +258,20 @@ class NotificationParserTest {
         assertEquals("WALMART", result.merchant)
         assertEquals(TransactionType.DEBIT, result.type)
     }
+
+    @Test
+    fun testExtractProbableAmount_parsesVariousFormats() {
+        assertEquals(45.50, parser.extractProbableAmount("Notification: Paid $45.50 to Coffee Shop") ?: 0.0, 0.001)
+        assertEquals(1250.00, parser.extractProbableAmount("Your payment of $1,250.00 was received") ?: 0.0, 0.001)
+        assertEquals(9.99, parser.extractProbableAmount("Charge of USD 9.99 at Spotify") ?: 0.0, 0.001)
+        assertNull(parser.extractProbableAmount("No amount here, just text"))
+    }
+
+    @Test
+    fun testExtractProbableMerchant_parsesVariousFormats() {
+        assertEquals("Target", parser.extractProbableMerchant("Card was used at Target for $24.99"))
+        assertEquals("Home Depot", parser.extractProbableMerchant("Payment sent to Home Depot"))
+        assertEquals("Chevron", parser.extractProbableMerchant("Transaction at Chevron: $40.00"))
+        assertEquals("Your password was updated", parser.extractProbableMerchant("Your password was updated"))
+    }
 }
