@@ -102,9 +102,32 @@ class BillRepository @Inject constructor(
         )
         billOccurrenceDao.upsertOccurrence(occurrence)
 
-        // Keep bill.isPaidThisMonth in sync if targetDate falls in current month
-        if (targetDate.year == currentDate.year && targetDate.monthValue == currentDate.monthValue) {
-            billDao.markPaid(bill.id, willBePaid, if (willBePaid) System.currentTimeMillis() else null)
+        val currentMonthDue = try {
+            currentDate.withDayOfMonth(minOf(bill.dueDayOfMonth, currentDate.lengthOfMonth()))
+        } catch (_: Exception) {
+            currentDate
+        }
+
+        if (willBePaid) {
+            val nextDue = bill.advanceDueDate(targetDate)
+            val isPaidThisMonth = (targetDate.year == currentDate.year && targetDate.monthValue == currentDate.monthValue)
+                    || !nextDue.isBefore(currentMonthDue)
+            billDao.updateSettlement(
+                id = bill.id,
+                nextDueDateEpochDay = nextDue.toEpochDay(),
+                lastSettledDateEpochDay = targetDate.toEpochDay(),
+                isPaid = isPaidThisMonth,
+                timestamp = System.currentTimeMillis()
+            )
+        } else {
+            val isPaidThisMonth = if (targetDate.year == currentDate.year && targetDate.monthValue == currentDate.monthValue) false else bill.isPaidThisMonth
+            billDao.updateSettlement(
+                id = bill.id,
+                nextDueDateEpochDay = targetDate.toEpochDay(),
+                lastSettledDateEpochDay = null,
+                isPaid = isPaidThisMonth,
+                timestamp = null
+            )
         }
     }
 
@@ -183,7 +206,8 @@ class BillRepository @Inject constructor(
     suspend fun markBillPaidForCycle(
         bill: Bill,
         dueToSettle: LocalDate = bill.getEffectiveNextDueDate(),
-        currentDate: LocalDate = LocalDate.now()
+        currentDate: LocalDate = LocalDate.now(),
+        matchedTxId: String? = null
     ) {
         val nextDue = bill.advanceDueDate(dueToSettle)
         val timestamp = System.currentTimeMillis()
@@ -201,6 +225,17 @@ class BillRepository @Inject constructor(
             isPaid = isPaidThisMonth,
             timestamp = timestamp
         )
+
+        // Keep occurrence table in atomic sync
+        val occurrence = BillOccurrenceEntity(
+            billId = bill.id,
+            dueDateEpochDay = dueToSettle.toEpochDay(),
+            isPaid = true,
+            paidDateEpochDay = currentDate.toEpochDay(),
+            matchedTransactionId = matchedTxId,
+            amount = bill.amount
+        )
+        billOccurrenceDao.upsertOccurrence(occurrence)
     }
 
     suspend fun unmarkBillPaid(
@@ -221,6 +256,17 @@ class BillRepository @Inject constructor(
             isPaid = isStillPaidThisMonth,
             timestamp = null
         )
+
+        // Keep occurrence table in atomic sync
+        val occurrence = BillOccurrenceEntity(
+            billId = bill.id,
+            dueDateEpochDay = restoredDue.toEpochDay(),
+            isPaid = false,
+            paidDateEpochDay = null,
+            matchedTransactionId = null,
+            amount = bill.amount
+        )
+        billOccurrenceDao.upsertOccurrence(occurrence)
     }
 
     suspend fun markBillPaid(billId: String, isPaid: Boolean = true, targetDate: LocalDate? = null, currentDate: LocalDate = LocalDate.now()) {

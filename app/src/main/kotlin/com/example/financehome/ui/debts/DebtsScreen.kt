@@ -567,13 +567,21 @@ fun BillCardItem(
     onTogglePaid: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val today = LocalDate.now()
+    val thisMonthDue = try {
+        today.withDayOfMonth(minOf(bill.dueDayOfMonth, today.lengthOfMonth()))
+    } catch (_: Exception) {
+        today
+    }
+    val isPaid = bill.isPaidForDate(thisMonthDue, today) || bill.isPaidThisMonth
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (bill.isPaidThisMonth) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surface
+            containerColor = if (isPaid) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f) else MaterialTheme.colorScheme.surface
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (bill.isPaidThisMonth) 0.dp else 2.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isPaid) 0.dp else 2.dp)
     ) {
         Row(
             modifier = Modifier
@@ -585,9 +593,9 @@ fun BillCardItem(
             // Checkbox to mark paid
             IconButton(onClick = onTogglePaid) {
                 Icon(
-                    imageVector = if (bill.isPaidThisMonth) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                    contentDescription = if (bill.isPaidThisMonth) "Mark Unpaid" else "Mark Paid",
-                    tint = if (bill.isPaidThisMonth) ColorIncome else MaterialTheme.colorScheme.outline
+                    imageVector = if (isPaid) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                    contentDescription = if (isPaid) "Mark Unpaid" else "Mark Paid",
+                    tint = if (isPaid) ColorIncome else MaterialTheme.colorScheme.outline
                 )
             }
 
@@ -605,9 +613,9 @@ fun BillCardItem(
                         text = bill.name,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold,
-                            textDecoration = if (bill.isPaidThisMonth) TextDecoration.LineThrough else TextDecoration.None
+                            textDecoration = if (isPaid) TextDecoration.LineThrough else TextDecoration.None
                         ),
-                        color = if (bill.isPaidThisMonth) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                        color = if (isPaid) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
@@ -661,7 +669,7 @@ fun BillCardItem(
                     text = currencyFormat.format(bill.amount),
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
-                        color = if (bill.isPaidThisMonth) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface
+                        color = if (isPaid) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface
                     ),
                     maxLines = 1,
                     softWrap = false,

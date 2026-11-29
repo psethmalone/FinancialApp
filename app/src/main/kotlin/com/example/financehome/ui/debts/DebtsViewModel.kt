@@ -33,6 +33,9 @@ import com.example.financehome.data.repository.UnrecognizedNotificationRepositor
 import com.example.financehome.domain.CycleFilterMode
 import com.example.financehome.domain.CycleFilterState
 import com.example.financehome.domain.CycleFinancialSummary
+import com.example.financehome.domain.DateRangeHelper
+import com.example.financehome.domain.isQualifiedSpending
+import com.example.financehome.domain.isInternalTransfer
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.*
@@ -83,6 +86,8 @@ data class ProjectedSummary(
     val totalItemsCount: Int,
     val isCustomized: Boolean
 )
+
+typealias CashFlowViewModel = DebtsViewModel
 
 @HiltViewModel
 class DebtsViewModel @Inject constructor(
@@ -400,9 +405,11 @@ class DebtsViewModel @Inject constructor(
 
     fun payBill(bill: Bill, targetDate: LocalDate? = null) {
         viewModelScope.launch {
-            billRepo.markBillPaidForCycle(bill, dueToSettle = targetDate ?: bill.getEffectiveNextDueDate())
+            val txId = UUID.randomUUID().toString()
+            val dueToSettle = targetDate ?: bill.getEffectiveNextDueDate()
+            billRepo.markBillPaidForCycle(bill, dueToSettle = dueToSettle, matchedTxId = txId)
             val tx = Transaction(
-                id = UUID.randomUUID().toString(),
+                id = txId,
                 amount = bill.amount,
                 merchant = bill.name,
                 category = bill.category.ifEmpty { "Bills" },
@@ -482,18 +489,16 @@ class DebtsViewModel @Inject constructor(
 
             val currentDate = LocalDate.now()
             val anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay)
-            val activeCycle = PaycheckCalculator.getActivePayCycle(
+            val payPeriodRange = DateRangeHelper.getPayPeriodRange(
                 anchorPayDate = anchorPayDate,
                 frequency = config.frequency,
                 currentDate = currentDate
             )
-            val startMs = activeCycle.startDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            val endMs = activeCycle.endDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
             val paidOccurrenceTxIds = occList.mapNotNull { it.matchedTransactionId }.toSet()
 
-            // Strictly bounded to the active pay cycle window [startMs, endMs)
-            val cycleTxs = allTxs.filter { it.timestampMillis in startMs until endMs }
+            // Strictly bounded to the active pay cycle window using DateRangeHelper
+            val cycleTxs = allTxs.filter { payPeriodRange.containsMillis(it.timestampMillis) }
 
             // Cleanly filter out fixed obligations (bills, rent, debts, non-discretionary)
             val discretionaryTxs = cycleTxs.filter { tx ->
@@ -505,9 +510,9 @@ class DebtsViewModel @Inject constructor(
                 )
             }
 
-            // Net discretionary debits against discretionary credits/refunds
-            val debits = discretionaryTxs.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
-            val credits = discretionaryTxs.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+            // Net discretionary debits against discretionary credits/refunds using isQualifiedSpending()
+            val debits = discretionaryTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
+            val credits = discretionaryTxs.filter { it.type == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
             val spentThisCycle = maxOf(0.0, debits - credits)
 
             PaycheckCalculator.calculateSafeToSpendStatus(
@@ -516,8 +521,8 @@ class DebtsViewModel @Inject constructor(
                 spentThisCycle = spentThisCycle,
                 alertConfig = alertConfig,
                 currentDate = currentDate,
-                cycleStartDate = activeCycle.startDate,
-                nextPayDate = activeCycle.endDate
+                cycleStartDate = payPeriodRange.startDate,
+                nextPayDate = payPeriodRange.endDate
             )
         }.flowOn(Dispatchers.Default)
         .stateIn(
@@ -691,7 +696,10 @@ class DebtsViewModel @Inject constructor(
             wageEstimate,
             wageConfig,
             customProjectedIncome,
-            customProjectedFrequency
+            customProjectedFrequency,
+            bills,
+            debts,
+            customScenarioItems
         ) { args ->
             @Suppress("UNCHECKED_CAST")
             val items = args[0] as List<ProjectedScenarioItem>
@@ -700,6 +708,12 @@ class DebtsViewModel @Inject constructor(
             val wageCfg = args[3] as WageConfig
             val customIncome = args[4] as? Double
             val customFreq = args[5] as? PayFrequency
+            @Suppress("UNCHECKED_CAST")
+            val billList = args[6] as List<Bill>
+            @Suppress("UNCHECKED_CAST")
+            val debtList = args[7] as List<Debt>
+            @Suppress("UNCHECKED_CAST")
+            val customItems = args[8] as? List<ProjectedScenarioItem>
 
             val defaultIncome = if (wageCfg.autoSyncPaycheckPlanner) {
                 wageEst.effectiveTakeHomePay
@@ -709,7 +723,7 @@ class DebtsViewModel @Inject constructor(
             val activeIncome = customIncome ?: defaultIncome
             val activeFreq = customFreq ?: config.frequency
 
-            val totalActualMonthlyNeed = bills.value.sumOf { it.amount } + debts.value.sumOf { it.minimumPayment }
+            val totalActualMonthlyNeed = billList.sumOf { it.amount } + debtList.sumOf { it.minimumPayment }
             val enabledItems = items.filter { it.isEnabled }
             val totalProjectedMonthlyNeed = enabledItems.sumOf { it.simulatedAmount }
             val monthlyNeedDelta = totalProjectedMonthlyNeed - totalActualMonthlyNeed
@@ -735,9 +749,9 @@ class DebtsViewModel @Inject constructor(
                 0.0
             }
 
-            val isCustomized = customScenarioItems.value != null ||
-                    customProjectedIncome.value != null ||
-                    customProjectedFrequency.value != null
+            val isCustomized = customItems != null ||
+                    customIncome != null ||
+                    customFreq != null
 
             ProjectedSummary(
                 totalProjectedMonthlyNeed = totalProjectedMonthlyNeed,

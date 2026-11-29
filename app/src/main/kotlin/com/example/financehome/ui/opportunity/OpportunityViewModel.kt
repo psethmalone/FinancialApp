@@ -158,9 +158,7 @@ class OpportunityViewModel @Inject constructor(
     val simulatedMonthlyContribution = MutableStateFlow(100.0)
 
     val isRefreshingPrices = MutableStateFlow(false)
-
-    // Real-world phantom portfolio items for all discretionary transactions
-    val phantomItems = MutableStateFlow<List<PhantomInvestmentItem>>(emptyList())
+    private val refreshTrigger = MutableStateFlow(0L)
 
     // All discretionary transactions from DB
     val discretionaryTransactions: StateFlow<List<Transaction>> =
@@ -171,8 +169,71 @@ class OpportunityViewModel @Inject constructor(
                 initialValue = emptyList()
             )
 
-    // Actual discretionary spending this month
-    val thisMonthDiscretionarySpend = MutableStateFlow(0.0)
+    // Actual discretionary spending this month, fully reactive
+    val thisMonthDiscretionarySpend: StateFlow<Double> =
+        discretionaryTransactions.map { transactions ->
+            val now = LocalDate.now()
+            val thisMonthDebitTransactions = transactions.filter {
+                it.type == TransactionType.DEBIT &&
+                        run {
+                            val dt = Instant.ofEpochMilli(it.timestampMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+                            dt.year == now.year && dt.monthValue == now.monthValue
+                        }
+            }
+            thisMonthDebitTransactions.sumOf { it.amount }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = 0.0
+        )
+
+    // Real-world phantom portfolio items for all discretionary transactions, fully reactive
+    val phantomItems: StateFlow<List<PhantomInvestmentItem>> =
+        combine(discretionaryTransactions, selectedTicker, refreshTrigger) { transactions, ticker, _ ->
+            val debitItems = transactions.filter { it.type == TransactionType.DEBIT }
+            if (debitItems.isEmpty()) {
+                emptyList()
+            } else {
+                isRefreshingPrices.value = true
+                try {
+                    withContext(Dispatchers.IO) {
+                        val currentPrice = marketDataRepo.getCurrentPrice(ticker)
+
+                        debitItems.map { t ->
+                            val date = Instant.ofEpochMilli(t.timestampMillis).atZone(ZoneOffset.UTC).toLocalDate()
+                            val epochDay = date.toEpochDay()
+                            val buyPrice = marketDataRepo.getClosePrice(ticker, epochDay)
+
+                            val phantomVal = if (buyPrice != null && currentPrice != null && buyPrice > 0.0) {
+                                (t.amount / buyPrice) * currentPrice
+                            } else null
+
+                            val gainLoss = if (phantomVal != null) phantomVal - t.amount else null
+                            val gainLossPct = if (buyPrice != null && currentPrice != null && buyPrice > 0.0) {
+                                ((currentPrice - buyPrice) / buyPrice) * 100.0
+                            } else null
+
+                            PhantomInvestmentItem(
+                                transaction = t,
+                                ticker = ticker,
+                                buyPrice = buyPrice,
+                                currentPrice = currentPrice,
+                                phantomValue = phantomVal,
+                                gainLoss = gainLoss,
+                                gainLossPct = gainLossPct
+                            )
+                        }
+                    }
+                } finally {
+                    isRefreshingPrices.value = false
+                }
+            }
+        }.flowOn(Dispatchers.Default)
+        .stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = emptyList()
+        )
 
     // Projections based on simulatedMonthlyContribution & assumedAnnualReturn
     val projections: StateFlow<List<ProjectionCardData>> =
@@ -258,21 +319,9 @@ class OpportunityViewModel @Inject constructor(
             initialValue = emptyList()
         )
 
-    init {
-        viewModelScope.launch {
-            discretionaryTransactions.collect { transactions ->
-                computeMonthlySpend(transactions)
-                refreshPhantomPortfolio(transactions)
-            }
-        }
-    }
-
     fun selectTicker(ticker: String) {
         val clean = ticker.uppercase().trim()
         selectedTicker.value = clean
-        viewModelScope.launch {
-            refreshPhantomPortfolio(discretionaryTransactions.value)
-        }
     }
 
     fun addCustomTicker(ticker: String, name: String = ticker) {
@@ -300,71 +349,8 @@ class OpportunityViewModel @Inject constructor(
         }
     }
 
-    private fun computeMonthlySpend(transactions: List<Transaction>) {
-        val now = LocalDate.now()
-        val thisMonthDebitTransactions = transactions.filter {
-            it.type == TransactionType.DEBIT &&
-                    run {
-                        val dt = Instant.ofEpochMilli(it.timestampMillis).atZone(ZoneId.systemDefault()).toLocalDate()
-                        dt.year == now.year && dt.monthValue == now.monthValue
-                    }
-        }
-        val actualMonthly = thisMonthDebitTransactions.sumOf { it.amount }
-        thisMonthDiscretionarySpend.value = actualMonthly
-        if (actualMonthly > 0.0 && simulatedMonthlyContribution.value == 100.0) {
-            simulatedMonthlyContribution.value = actualMonthly
-        }
-    }
-
     fun refreshPrices() {
-        viewModelScope.launch {
-            refreshPhantomPortfolio(discretionaryTransactions.value)
-        }
-    }
-
-    private suspend fun refreshPhantomPortfolio(transactions: List<Transaction>) {
-        val debitItems = transactions.filter { it.type == TransactionType.DEBIT }
-        if (debitItems.isEmpty()) {
-            phantomItems.value = emptyList()
-            return
-        }
-
-        isRefreshingPrices.value = true
-        val ticker = selectedTicker.value
-
-        withContext(Dispatchers.IO) {
-            val currentPrice = marketDataRepo.getCurrentPrice(ticker)
-
-            val items = debitItems.map { t ->
-                val date = Instant.ofEpochMilli(t.timestampMillis).atZone(ZoneOffset.UTC).toLocalDate()
-                val epochDay = date.toEpochDay()
-                val buyPrice = marketDataRepo.getClosePrice(ticker, epochDay)
-
-                val phantomVal = if (buyPrice != null && currentPrice != null && buyPrice > 0.0) {
-                    (t.amount / buyPrice) * currentPrice
-                } else null
-
-                val gainLoss = if (phantomVal != null) phantomVal - t.amount else null
-                val gainLossPct = if (buyPrice != null && currentPrice != null && buyPrice > 0.0) {
-                    ((currentPrice - buyPrice) / buyPrice) * 100.0
-                } else null
-
-                PhantomInvestmentItem(
-                    transaction = t,
-                    ticker = ticker,
-                    buyPrice = buyPrice,
-                    currentPrice = currentPrice,
-                    phantomValue = phantomVal,
-                    gainLoss = gainLoss,
-                    gainLossPct = gainLossPct
-                )
-            }
-
-            withContext(Dispatchers.Main) {
-                phantomItems.value = items
-                isRefreshingPrices.value = false
-            }
-        }
+        refreshTrigger.value = System.currentTimeMillis()
     }
 
     // ── Real Portfolio Actions ─────────────────────────────────────────────────
