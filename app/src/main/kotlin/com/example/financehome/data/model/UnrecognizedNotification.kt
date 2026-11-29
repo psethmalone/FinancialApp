@@ -12,8 +12,8 @@ import java.util.UUID
 data class UnrecognizedNotification(
     @PrimaryKey val id: String = UUID.randomUUID().toString(),
     val packageName: String,
-    val title: String?,
-    val text: String?,
+    val title: String? = null,
+    val text: String? = null,
     val bigText: String? = null,
     val rawText: String,
     val timestampMillis: Long = System.currentTimeMillis(),

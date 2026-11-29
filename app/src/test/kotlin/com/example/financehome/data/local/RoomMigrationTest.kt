@@ -1,0 +1,88 @@
+﻿package com.example.financehome.data.local
+
+import androidx.sqlite.db.SupportSQLiteDatabase
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.lang.reflect.Proxy
+
+class RoomMigrationTest {
+
+    private class RecordingDatabase : java.lang.reflect.InvocationHandler {
+        val executedSql = mutableListOf<String>()
+
+        override fun invoke(proxy: Any?, method: java.lang.reflect.Method, args: Array<out Any>?): Any? {
+            if (method.name == "execSQL" && args != null && args.isNotEmpty()) {
+                executedSql.add(args[0] as String)
+            }
+            return null
+        }
+
+        fun createProxy(): SupportSQLiteDatabase {
+            return Proxy.newProxyInstance(
+                SupportSQLiteDatabase::class.java.classLoader,
+                arrayOf(SupportSQLiteDatabase::class.java),
+                this
+            ) as SupportSQLiteDatabase
+        }
+    }
+
+    @Test
+    fun testMigration11To12CreatesUnrecognizedNotificationsCleanly() {
+        val recorder = RecordingDatabase()
+        val db = recorder.createProxy()
+
+        AppDatabase.MIGRATION_11_12.migrate(db)
+
+        val statements = recorder.executedSql
+        assertTrue("Must drop index isResolved if existed", statements.any { it.contains("DROP INDEX IF EXISTS `index_unrecognized_notifications_isResolved`") })
+        assertTrue("Must drop index timestampMillis if existed", statements.any { it.contains("DROP INDEX IF EXISTS `index_unrecognized_notifications_timestampMillis`") })
+        assertTrue("Must drop table unrecognized_notifications if existed", statements.any { it.contains("DROP TABLE IF EXISTS `unrecognized_notifications`") })
+
+        val createStatement = statements.find { it.contains("CREATE TABLE IF NOT EXISTS `unrecognized_notifications`") }
+        assertTrue("Must create table unrecognized_notifications", createStatement != null)
+        assertTrue("id column must be NOT NULL", createStatement!!.contains("`id` TEXT NOT NULL"))
+        assertTrue("packageName column must be NOT NULL", createStatement.contains("`packageName` TEXT NOT NULL"))
+        assertTrue("title column nullable", createStatement.contains("`title` TEXT,"))
+        assertTrue("text column nullable", createStatement.contains("`text` TEXT,"))
+        assertTrue("bigText column nullable", createStatement.contains("`bigText` TEXT,"))
+        assertTrue("rawText column must be NOT NULL", createStatement.contains("`rawText` TEXT NOT NULL"))
+        assertTrue("timestampMillis column must be NOT NULL", createStatement.contains("`timestampMillis` INTEGER NOT NULL"))
+        assertTrue("isResolved column must be NOT NULL without default clause", createStatement.contains("`isResolved` INTEGER NOT NULL,"))
+        assertTrue("PRIMARY KEY must be id", createStatement.contains("PRIMARY KEY(`id`)"))
+        assertTrue("Must NOT have DEFAULT 0 in DDL", !createStatement.contains("DEFAULT 0"))
+    }
+
+    @Test
+    fun testMigration12To13CreatesUnrecognizedNotificationsCleanly() {
+        val recorder = RecordingDatabase()
+        val db = recorder.createProxy()
+
+        AppDatabase.MIGRATION_12_13.migrate(db)
+
+        val statements = recorder.executedSql
+        assertTrue("Must drop index isResolved if existed", statements.any { it.contains("DROP INDEX IF EXISTS `index_unrecognized_notifications_isResolved`") })
+        assertTrue("Must drop index timestampMillis if existed", statements.any { it.contains("DROP INDEX IF EXISTS `index_unrecognized_notifications_timestampMillis`") })
+        assertTrue("Must drop table unrecognized_notifications if existed", statements.any { it.contains("DROP TABLE IF EXISTS `unrecognized_notifications`") })
+
+        val createStatement = statements.find { it.contains("CREATE TABLE IF NOT EXISTS `unrecognized_notifications`") }
+        assertTrue("Must create table unrecognized_notifications", createStatement != null)
+        assertTrue("Must NOT have DEFAULT 0 in DDL", !createStatement!!.contains("DEFAULT 0"))
+    }
+
+    @Test
+    fun testMigration11To13CreatesUnrecognizedNotificationsCleanly() {
+        val recorder = RecordingDatabase()
+        val db = recorder.createProxy()
+
+        AppDatabase.MIGRATION_11_13.migrate(db)
+
+        val statements = recorder.executedSql
+        assertTrue("Must drop index isResolved if existed", statements.any { it.contains("DROP INDEX IF EXISTS `index_unrecognized_notifications_isResolved`") })
+        assertTrue("Must drop index timestampMillis if existed", statements.any { it.contains("DROP INDEX IF EXISTS `index_unrecognized_notifications_timestampMillis`") })
+        assertTrue("Must drop table unrecognized_notifications if existed", statements.any { it.contains("DROP TABLE IF EXISTS `unrecognized_notifications`") })
+
+        val createStatement = statements.find { it.contains("CREATE TABLE IF NOT EXISTS `unrecognized_notifications`") }
+        assertTrue("Must create table unrecognized_notifications", createStatement != null)
+        assertTrue("Must NOT have DEFAULT 0 in DDL", !createStatement!!.contains("DEFAULT 0"))
+    }
+}

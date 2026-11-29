@@ -25,7 +25,7 @@ import com.example.financehome.data.model.Transaction
         com.example.financehome.data.model.MerchantBillRuleEntity::class,
         com.example.financehome.data.model.UnrecognizedNotification::class
     ],
-    version = 12,
+    version = 13,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -130,9 +130,9 @@ abstract class AppDatabase : RoomDatabase() {
                         `transactionId` TEXT NOT NULL,
                         `name` TEXT NOT NULL,
                         `price` REAL NOT NULL,
-                        `quantity` REAL NOT NULL DEFAULT 1.0,
+                        `quantity` REAL NOT NULL,
                         `unitPrice` REAL,
-                        `category` TEXT NOT NULL DEFAULT 'GROCERY',
+                        `category` TEXT NOT NULL,
                         `notes` TEXT,
                         PRIMARY KEY(`id`),
                         FOREIGN KEY(`transactionId`) REFERENCES `transactions`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
@@ -169,10 +169,10 @@ abstract class AppDatabase : RoomDatabase() {
                     CREATE TABLE IF NOT EXISTS `bill_occurrences` (
                         `billId` TEXT NOT NULL,
                         `dueDateEpochDay` INTEGER NOT NULL,
-                        `isPaid` INTEGER NOT NULL DEFAULT 0,
+                        `isPaid` INTEGER NOT NULL,
                         `paidDateEpochDay` INTEGER,
                         `matchedTransactionId` TEXT,
-                        `amount` REAL NOT NULL DEFAULT 0.0,
+                        `amount` REAL NOT NULL,
                         PRIMARY KEY(`billId`, `dueDateEpochDay`),
                         FOREIGN KEY(`billId`) REFERENCES `bills`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
                     )
@@ -184,7 +184,7 @@ abstract class AppDatabase : RoomDatabase() {
                     CREATE TABLE IF NOT EXISTS `merchant_bill_rules` (
                         `normalizedMerchant` TEXT NOT NULL,
                         `billId` TEXT NOT NULL,
-                        `isDebt` INTEGER NOT NULL DEFAULT 0,
+                        `isDebt` INTEGER NOT NULL,
                         `createdAtMillis` INTEGER NOT NULL,
                         PRIMARY KEY(`normalizedMerchant`)
                     )
@@ -201,6 +201,9 @@ abstract class AppDatabase : RoomDatabase() {
 
         val MIGRATION_11_12 = object : androidx.room.migration.Migration(11, 12) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS `index_unrecognized_notifications_isResolved`")
+                db.execSQL("DROP INDEX IF EXISTS `index_unrecognized_notifications_timestampMillis`")
+                db.execSQL("DROP TABLE IF EXISTS `unrecognized_notifications`")
                 db.execSQL("""
                     CREATE TABLE IF NOT EXISTS `unrecognized_notifications` (
                         `id` TEXT NOT NULL,
@@ -210,12 +213,52 @@ abstract class AppDatabase : RoomDatabase() {
                         `bigText` TEXT,
                         `rawText` TEXT NOT NULL,
                         `timestampMillis` INTEGER NOT NULL,
-                        `isResolved` INTEGER NOT NULL DEFAULT 0,
+                        `isResolved` INTEGER NOT NULL,
                         PRIMARY KEY(`id`)
                     )
                 """.trimIndent())
-                db.execSQL("CREATE INDEX IF NOT EXISTS `index_unrecognized_notifications_isResolved` ON `unrecognized_notifications` (`isResolved`)")
-                db.execSQL("CREATE INDEX IF NOT EXISTS `index_unrecognized_notifications_timestampMillis` ON `unrecognized_notifications` (`timestampMillis`)")
+            }
+        }
+
+        val MIGRATION_12_13 = object : androidx.room.migration.Migration(12, 13) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS `index_unrecognized_notifications_isResolved`")
+                db.execSQL("DROP INDEX IF EXISTS `index_unrecognized_notifications_timestampMillis`")
+                db.execSQL("DROP TABLE IF EXISTS `unrecognized_notifications`")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `unrecognized_notifications` (
+                        `id` TEXT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `title` TEXT,
+                        `text` TEXT,
+                        `bigText` TEXT,
+                        `rawText` TEXT NOT NULL,
+                        `timestampMillis` INTEGER NOT NULL,
+                        `isResolved` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """.trimIndent())
+            }
+        }
+
+        val MIGRATION_11_13 = object : androidx.room.migration.Migration(11, 13) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("DROP INDEX IF EXISTS `index_unrecognized_notifications_isResolved`")
+                db.execSQL("DROP INDEX IF EXISTS `index_unrecognized_notifications_timestampMillis`")
+                db.execSQL("DROP TABLE IF EXISTS `unrecognized_notifications`")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `unrecognized_notifications` (
+                        `id` TEXT NOT NULL,
+                        `packageName` TEXT NOT NULL,
+                        `title` TEXT,
+                        `text` TEXT,
+                        `bigText` TEXT,
+                        `rawText` TEXT NOT NULL,
+                        `timestampMillis` INTEGER NOT NULL,
+                        `isResolved` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """.trimIndent())
             }
         }
 
@@ -240,8 +283,11 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_8_9,
                         MIGRATION_9_10,
                         MIGRATION_10_11,
-                        MIGRATION_11_12
+                        MIGRATION_11_12,
+                        MIGRATION_12_13,
+                        MIGRATION_11_13
                     )
+                    .fallbackToDestructiveMigrationOnDowngrade(true)
                     .build()
                 INSTANCE = instance
                 instance
