@@ -55,7 +55,7 @@ enum class CashFlowScreenTab(val label: String, val icon: ImageVector) {
 @Composable
 fun CashFlowScreen(
     viewModel: DebtsViewModel,
-    transactionsViewModel: TransactionsViewModel = viewModel(),
+    transactionsViewModel: TransactionsViewModel,
     onNavigateToAddTransaction: () -> Unit = {},
     initialTab: CashFlowScreenTab = CashFlowScreenTab.CASH_FLOW,
     modifier: Modifier = Modifier

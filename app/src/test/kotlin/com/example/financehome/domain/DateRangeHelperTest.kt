@@ -118,4 +118,18 @@ class DateRangeHelperTest {
         assertEquals(earliestDate, allTime.startDate)
         assertEquals(today, allTime.endDate)
     }
+
+    @Test
+    fun testInvertedDates_normalizedSafely() {
+        val start = LocalDate.of(2026, 12, 1)
+        val end = LocalDate.of(2026, 11, 1)
+
+        val custom = DateRangeHelper.getCustomRange(start, end)
+        assertTrue(custom.startDate <= custom.endDate)
+        assertEquals(LocalDate.of(2026, 11, 1), custom.startDate)
+        assertEquals(LocalDate.of(2026, 12, 1), custom.endDate)
+
+        val directRange = DateRange(start, end, isEndDateInclusive = false)
+        assertFalse(directRange.containsMillis(-1L))
+    }
 }

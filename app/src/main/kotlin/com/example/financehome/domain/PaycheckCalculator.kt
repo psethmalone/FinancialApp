@@ -308,56 +308,55 @@ object PaycheckCalculator {
         bills: List<Bill> = emptyList(),
         debts: List<Debt> = emptyList(),
         paidOccurrenceTxIds: Set<String> = emptySet()
-    ): Boolean {
+    ): Boolean = try {
         // 1. Explicitly linked to a Bill or Debt
         if (!transaction.linkedBillId.isNullOrBlank() || !transaction.linkedDebtId.isNullOrBlank()) {
-            return true
-        }
-
-        // 2. Explicitly marked as non-discretionary
-        if (!transaction.isDiscretionary) {
-            return true
-        }
-
-        // 3. Matched to a BillOccurrence entity
-        if (paidOccurrenceTxIds.contains(transaction.id)) {
-            return true
-        }
-
-        // 4. Fixed obligation categories (case-insensitive)
-        val fixedCategories = setOf(
-            "bills", "debts", "housing", "rent", "utilities", "loan", "loans",
-            "mortgage", "insurance", "auto loan", "car payment", "credit card payment"
-        )
-        if (fixedCategories.contains(transaction.category.trim().lowercase(Locale.US))) {
-            return true
-        }
-
-        // 5. Merchant name or notes matching known Bill or Debt names
-        val merchantNorm = transaction.merchant.trim().lowercase(Locale.US)
-        val notesNorm = transaction.notes?.trim()?.lowercase(Locale.US) ?: ""
-
-        val matchesBill = bills.any { bill ->
-            val billNameNorm = bill.name.trim().lowercase(Locale.US)
-            billNameNorm.isNotEmpty() && (
-                merchantNorm.contains(billNameNorm) ||
-                billNameNorm.contains(merchantNorm) ||
-                notesNorm.contains(billNameNorm)
+            true
+        } else if (!transaction.isDiscretionary) {
+            // 2. Explicitly marked as non-discretionary
+            true
+        } else if (paidOccurrenceTxIds.contains(transaction.id)) {
+            // 3. Matched to a BillOccurrence entity
+            true
+        } else {
+            // 4. Fixed obligation categories (case-insensitive)
+            val fixedCategories = setOf(
+                "bills", "debts", "housing", "rent", "utilities", "loan", "loans",
+                "mortgage", "insurance", "auto loan", "car payment", "credit card payment"
             )
-        }
-        if (matchesBill) return true
+            val cat = (transaction.category as String?).orEmpty().trim().lowercase(Locale.US)
+            if (fixedCategories.contains(cat)) {
+                true
+            } else {
+                // 5. Merchant name or notes matching known Bill or Debt names
+                val merchantNorm = (transaction.merchant as String?).orEmpty().trim().lowercase(Locale.US)
+                val notesNorm = (transaction.notes as String?).orEmpty().trim().lowercase(Locale.US)
 
-        val matchesDebt = debts.any { debt ->
-            val debtNameNorm = debt.name.trim().lowercase(Locale.US)
-            debtNameNorm.isNotEmpty() && (
-                merchantNorm.contains(debtNameNorm) ||
-                debtNameNorm.contains(merchantNorm) ||
-                notesNorm.contains(debtNameNorm)
-            )
+                val matchesBill = bills.any { bill ->
+                    val billNameNorm = (bill.name as String?).orEmpty().trim().lowercase(Locale.US)
+                    billNameNorm.isNotEmpty() && (
+                        merchantNorm.contains(billNameNorm) ||
+                        billNameNorm.contains(merchantNorm) ||
+                        notesNorm.contains(billNameNorm)
+                    )
+                }
+                if (matchesBill) {
+                    true
+                } else {
+                    val matchesDebt = debts.any { debt ->
+                        val debtNameNorm = (debt.name as String?).orEmpty().trim().lowercase(Locale.US)
+                        debtNameNorm.isNotEmpty() && (
+                            merchantNorm.contains(debtNameNorm) ||
+                            debtNameNorm.contains(merchantNorm) ||
+                            notesNorm.contains(debtNameNorm)
+                        )
+                    }
+                    matchesDebt
+                }
+            }
         }
-        if (matchesDebt) return true
-
-        return false
+    } catch (_: Throwable) {
+        false
     }
 
     /**
@@ -1244,7 +1243,7 @@ object PaycheckCalculator {
         paidOccurrenceTxIds: Set<String>,
         currentDate: LocalDate = LocalDate.now(),
         wageEstimate: WageEstimate? = null
-    ): CycleFinancialSummary {
+    ): CycleFinancialSummary = try {
         val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
         val dateRange = when (filterState.mode) {
             CycleFilterMode.PAY_PERIOD -> DateRangeHelper.getPayPeriodRange(anchorPayDate, paycheckConfig.frequency, currentDate)
@@ -1280,11 +1279,11 @@ object PaycheckCalculator {
         }
 
         val fixedDebits = fixedTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
-        val fixedCredits = fixedTxs.filter { it.type == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
+        val fixedCredits = fixedTxs.filter { (it.type as TransactionType?) == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
         val fixedSpent = maxOf(0.0, fixedDebits - fixedCredits)
 
         val discDebits = discretionaryTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
-        val discCredits = discretionaryTxs.filter { it.type == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
+        val discCredits = discretionaryTxs.filter { (it.type as TransactionType?) == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
         val discretionarySpent = maxOf(0.0, discDebits - discCredits)
 
         val totalSpent = fixedSpent + discretionarySpent
@@ -1327,7 +1326,7 @@ object PaycheckCalculator {
             else -> SafeToSpendAlertLevel.HEALTHY
         }
 
-        return CycleFinancialSummary(
+        CycleFinancialSummary(
             mode = filterState.mode,
             windowStartDate = windowStart,
             windowEndDate = windowEnd,
@@ -1346,5 +1345,7 @@ object PaycheckCalculator {
             discretionaryTransactions = discretionaryTxs,
             upcomingObligationsInWindow = upcomingInWindow
         )
+    } catch (_: Throwable) {
+        CycleFinancialSummary.empty()
     }
 }

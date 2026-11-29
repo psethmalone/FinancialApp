@@ -379,7 +379,7 @@ fun TransactionRowItem(
 
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = transaction.merchant,
+                        text = (transaction.merchant as String?).orEmpty().ifEmpty { "Unknown Merchant" },
                         style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
@@ -390,7 +390,7 @@ fun TransactionRowItem(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = transaction.category,
+                            text = (transaction.category as String?).orEmpty().ifEmpty { "Uncategorized" },
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary,
                             maxLines = 1,

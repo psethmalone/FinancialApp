@@ -31,5 +31,8 @@ data class BillOccurrenceEntity(
     val amount: Double = 0.0
 )
 
-fun List<BillOccurrenceEntity>.isBillPaidForDate(billId: String, dueDate: java.time.LocalDate): Boolean? =
+fun List<BillOccurrenceEntity>.isBillPaidForDate(billId: String, dueDate: java.time.LocalDate): Boolean? = try {
     firstOrNull { it.billId == billId && it.dueDateEpochDay == dueDate.toEpochDay() }?.isPaid
+} catch (_: Throwable) {
+    null
+}

@@ -112,4 +112,28 @@ class TransactionSpendingRulesTest {
         val refundTx = createTx(category = "Refund", merchant = "Store", type = TransactionType.DEBIT)
         assertFalse(refundTx.isQualifiedSpending())
     }
+
+    @Test
+    fun testDefensiveNullAndCorruptedFields_doesNotCrash() {
+        val tx = createTx(category = "Groceries", merchant = "Store", type = TransactionType.DEBIT)
+
+        // Simulate SQLite Room mapping where String field was NULL in the database
+        try {
+            val merchantField = Transaction::class.java.getDeclaredField("merchant")
+            merchantField.isAccessible = true
+            merchantField.set(tx, null)
+
+            val categoryField = Transaction::class.java.getDeclaredField("category")
+            categoryField.isAccessible = true
+            categoryField.set(tx, null)
+        } catch (_: Exception) {
+            // If reflection restricted, continue
+        }
+
+        // None of these should throw NullPointerException!
+        assertNotNull(tx.isInternalTransfer())
+        assertNotNull(tx.isCreditCardOrDebtPayment())
+        assertNotNull(tx.isRefundOrCredit())
+        assertNotNull(tx.isQualifiedSpending())
+    }
 }

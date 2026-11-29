@@ -21,6 +21,25 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.content.ContextCompat
 import com.example.financehome.service.FinanceNotificationListenerService
 
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.widget.Toast
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.financehome.util.CrashHandler
+
 @AndroidEntryPoint
 class MainActivity : ComponentActivity() {
 
@@ -61,12 +80,30 @@ class MainActivity : ComponentActivity() {
                     modifier = Modifier.fillMaxSize(),
                     color = MaterialTheme.colorScheme.background
                 ) {
+                    val crashLog = remember { mutableStateOf(CrashHandler.getLastCrash(this@MainActivity)) }
+
                     AppNavigation(
                         pendingTransactionId = pendingTransactionId.value,
                         onClearPendingTransaction = { pendingTransactionId.value = null },
                         initialTabName = pendingInitialTab.value,
                         onClearInitialTab = { pendingInitialTab.value = null }
                     )
+
+                    if (crashLog.value != null) {
+                        CrashReportDialog(
+                            crashLog = crashLog.value!!,
+                            onDismiss = {
+                                CrashHandler.clearLastCrash(this@MainActivity)
+                                crashLog.value = null
+                            },
+                            onCopy = {
+                                val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                val clip = ClipData.newPlainText("Crash Log", crashLog.value)
+                                clipboard.setPrimaryClip(clip)
+                                Toast.makeText(this@MainActivity, "Crash report copied to clipboard", Toast.LENGTH_SHORT).show()
+                            }
+                        )
+                    }
                 }
             }
         }
@@ -99,4 +136,52 @@ class MainActivity : ComponentActivity() {
             }
         }
     }
+}
+
+@Composable
+fun CrashReportDialog(
+    crashLog: String,
+    onDismiss: () -> Unit,
+    onCopy: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("App Crash Diagnostic Report") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .heightIn(max = 350.dp)
+                    .verticalScroll(rememberScrollState())
+            ) {
+                Text(
+                    text = "FinanceHome encountered an unhandled error during a previous session. You can copy this stack trace to report or inspect the issue:",
+                    fontSize = 13.sp,
+                    lineHeight = 18.sp
+                )
+                Spacer(modifier = Modifier.heightIn(min = 8.dp))
+                androidx.compose.material3.Surface(
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                    color = androidx.compose.material3.MaterialTheme.colorScheme.surfaceVariant
+                ) {
+                    Text(
+                        text = crashLog,
+                        fontSize = 11.sp,
+                        lineHeight = 15.sp,
+                        fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onCopy) {
+                Text("Copy Crash Log")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Dismiss")
+            }
+        }
+    )
 }

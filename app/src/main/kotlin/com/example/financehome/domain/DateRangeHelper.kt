@@ -18,29 +18,49 @@ data class DateRange(
     val isEndExclusive: Boolean
         get() = !isEndDateInclusive
 
-    val startMillis: Long
-        get() = DateTimeUtils.toStartOfDayMillis(startDate)
+    val startMillis: Long = try {
+        DateTimeUtils.toStartOfDayMillis(startDate)
+    } catch (_: Throwable) {
+        startDate.toEpochDay() * 86_400_000L
+    }
 
-    val endMillis: Long
-        get() = if (isEndDateInclusive) {
+    val endMillis: Long = try {
+        if (isEndDateInclusive) {
             DateTimeUtils.toEndOfDayMillis(endDate)
         } else {
             DateTimeUtils.toStartOfDayMillis(endDate)
         }
-
-    fun contains(date: LocalDate): Boolean =
+    } catch (_: Throwable) {
         if (isEndDateInclusive) {
-            !date.isBefore(startDate) && !date.isAfter(endDate)
+            (endDate.toEpochDay() + 1L) * 86_400_000L - 1L
         } else {
-            !date.isBefore(startDate) && date.isBefore(endDate)
+            endDate.toEpochDay() * 86_400_000L
         }
+    }
 
-    fun containsMillis(timestampMillis: Long): Boolean =
+    fun contains(date: LocalDate): Boolean = try {
+        val s = if (startDate.isAfter(endDate)) endDate else startDate
+        val e = if (startDate.isAfter(endDate)) startDate else endDate
         if (isEndDateInclusive) {
-            timestampMillis in startMillis..endMillis
+            !date.isBefore(s) && !date.isAfter(e)
         } else {
-            timestampMillis in startMillis until endMillis
+            !date.isBefore(s) && date.isBefore(e)
         }
+    } catch (_: Throwable) {
+        false
+    }
+
+    fun containsMillis(timestampMillis: Long): Boolean = try {
+        val s = minOf(startMillis, endMillis)
+        val e = maxOf(startMillis, endMillis)
+        if (isEndDateInclusive) {
+            timestampMillis in s..e
+        } else {
+            timestampMillis >= s && timestampMillis < e
+        }
+    } catch (_: Throwable) {
+        false
+    }
 }
 
 /**
@@ -58,11 +78,19 @@ object DateRangeHelper {
         anchorPayDate: LocalDate,
         frequency: PayFrequency,
         currentDate: LocalDate = LocalDate.now()
-    ): DateRange {
+    ): DateRange = try {
         val cycle = PaycheckCalculator.getActivePayCycle(anchorPayDate, frequency, currentDate)
-        return DateRange(
-            startDate = cycle.startDate,
-            endDate = cycle.endDate,
+        val s = if (cycle.startDate.isAfter(cycle.endDate)) cycle.endDate else cycle.startDate
+        val e = if (cycle.startDate.isAfter(cycle.endDate)) cycle.startDate else cycle.endDate
+        DateRange(
+            startDate = s,
+            endDate = if (s == e) e.plusDays(frequency.daysInPeriod.toLong()) else e,
+            isEndDateInclusive = false
+        )
+    } catch (_: Throwable) {
+        DateRange(
+            startDate = currentDate.minusDays(frequency.daysInPeriod.toLong()),
+            endDate = currentDate,
             isEndDateInclusive = false
         )
     }
@@ -97,9 +125,11 @@ object DateRangeHelper {
         startDate: LocalDate,
         endDate: LocalDate
     ): DateRange {
+        val s = if (startDate.isAfter(endDate)) endDate else startDate
+        val e = if (startDate.isAfter(endDate)) startDate else endDate
         return DateRange(
-            startDate = startDate,
-            endDate = endDate,
+            startDate = s,
+            endDate = e,
             isEndDateInclusive = true
         )
     }

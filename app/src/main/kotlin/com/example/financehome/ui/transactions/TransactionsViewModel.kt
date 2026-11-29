@@ -68,14 +68,22 @@ class TransactionsViewModel @Inject constructor(
     val filteredTransactions: StateFlow<List<Transaction>> =
         combine(transactions, searchQuery, selectedCategory) { list, query, category ->
             list.filter { item ->
-                val matchesQuery = query.isBlank() ||
-                        item.merchant.contains(query, ignoreCase = true) ||
-                        item.category.contains(query, ignoreCase = true) ||
-                        (item.notes != null && item.notes.contains(query, ignoreCase = true))
+                try {
+                    val merch = (item.merchant as String?).orEmpty()
+                    val cat = (item.category as String?).orEmpty()
+                    val note = (item.notes as String?).orEmpty()
 
-                val matchesCategory = category == null || item.category.equals(category, ignoreCase = true)
+                    val matchesQuery = query.isBlank() ||
+                            merch.contains(query, ignoreCase = true) ||
+                            cat.contains(query, ignoreCase = true) ||
+                            note.contains(query, ignoreCase = true)
 
-                matchesQuery && matchesCategory
+                    val matchesCategory = category == null || cat.equals(category, ignoreCase = true)
+
+                    matchesQuery && matchesCategory
+                } catch (_: Throwable) {
+                    true
+                }
             }
         }.stateIn(
             scope = viewModelScope,
@@ -85,7 +93,11 @@ class TransactionsViewModel @Inject constructor(
 
     val qualifiedSpendingTotal: StateFlow<Double> =
         filteredTransactions.map { list ->
-            list.filter { it.isQualifiedSpending() }.sumOf { it.amount }
+            try {
+                list.filter { it.isQualifiedSpending() }.sumOf { it.amount }
+            } catch (_: Throwable) {
+                0.0
+            }
         }.stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
