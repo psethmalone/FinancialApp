@@ -34,6 +34,9 @@ data class CycleFinancialSummary(
     val discretionaryTransactions: List<Transaction>,
     val upcomingObligationsInWindow: List<UpcomingObligationItem>
 ) {
+    val allocatedCushion: Double
+        get() = maxOf(0.0, initialCushion + expectedDeposit - fixedObligationsTotal)
+
     companion object {
         fun empty(): CycleFinancialSummary = CycleFinancialSummary(
             mode = CycleFilterMode.PAY_PERIOD,

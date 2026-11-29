@@ -40,6 +40,10 @@ import com.example.financehome.data.model.ReceiptItemCategory
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.domain.ObligationType
+import com.example.financehome.domain.isInternalTransfer
+import com.example.financehome.domain.isCreditCardOrDebtPayment
+import com.example.financehome.domain.isRefundOrCredit
+import com.example.financehome.domain.isQualifiedSpending
 import com.example.financehome.ui.dashboard.formatTimestamp
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
@@ -124,6 +128,7 @@ fun TransactionsContent(
     val searchQuery by viewModel.searchQuery.collectAsState()
     val selectedCategory by viewModel.selectedCategory.collectAsState()
     val transactions by viewModel.filteredTransactions.collectAsState()
+    val qualifiedTotal by viewModel.qualifiedSpendingTotal.collectAsState()
     val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)
 
     Column(
@@ -167,6 +172,34 @@ fun TransactionsContent(
                     selected = selectedCategory == cat,
                     onClick = { viewModel.onCategorySelect(cat) },
                     label = { Text(cat) }
+                )
+            }
+        }
+
+        // Qualified Spending Total Summary Strip
+        Surface(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Qualified Spending Total",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = currencyFormat.format(qualifiedTotal),
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
                 )
             }
         }
@@ -365,8 +398,38 @@ fun TransactionRowItem(
                             overflow = TextOverflow.Ellipsis
                         )
 
-                        // Spending Type Badge: Fixed Bill vs Fixed Debt vs Discretionary vs Essential
-                        if (transaction.linkedBillId != null) {
+                        // Spending Type Badge: Transfer vs Card Payment vs Refund vs Fixed Bill vs Fixed Debt vs Discretionary vs Essential
+                        if (transaction.isInternalTransfer()) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant
+                            ) {
+                                Text(
+                                    text = "🔄 Transfer",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                        } else if (transaction.isCreditCardOrDebtPayment() && transaction.linkedDebtId == null) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f)
+                            ) {
+                                Text(
+                                    text = "💳 Card Payment",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                        } else if (transaction.linkedBillId != null) {
                             Surface(
                                 shape = RoundedCornerShape(4.dp),
                                 color = MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)
@@ -393,6 +456,21 @@ fun TransactionRowItem(
                                         fontWeight = FontWeight.Bold
                                     ),
                                     color = MaterialTheme.colorScheme.secondary,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
+                        } else if (isDebit && transaction.isRefundOrCredit()) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.15f)
+                            ) {
+                                Text(
+                                    text = "↩️ Refund",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.tertiary,
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
                             }

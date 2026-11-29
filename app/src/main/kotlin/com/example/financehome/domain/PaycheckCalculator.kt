@@ -1,9 +1,11 @@
 package com.example.financehome.domain
 
 import com.example.financehome.data.model.Bill
+import com.example.financehome.data.model.BillOccurrenceEntity
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.data.model.isBillPaidForDate
 import com.example.financehome.util.DateTimeUtils
 import java.text.NumberFormat
 import java.time.DayOfWeek
@@ -1015,6 +1017,7 @@ object PaycheckCalculator {
         takeHomePay: Double,
         targetMonthOffset: Int,
         currentDate: LocalDate = LocalDate.now(),
+        occurrences: List<BillOccurrenceEntity> = emptyList(),
         paidOccurrenceEpochDays: Set<Long> = emptySet()
     ): MultiMonthOutlookResult {
         var runningBuffer = currentBalance
@@ -1058,11 +1061,12 @@ object PaycheckCalculator {
             for (bill in bills) {
                 val dueDay = minOf(bill.dueDayOfMonth, daysInMonth)
                 val dueDate = LocalDate.of(year, month, dueDay)
-                val isPaid = if (paidOccurrenceEpochDays.isNotEmpty()) {
-                    paidOccurrenceEpochDays.contains(dueDate.toEpochDay())
-                } else {
-                    bill.isPaidForDate(dueDate, currentDate)
-                }
+                val isPaid = occurrences.isBillPaidForDate(bill.id, dueDate)
+                    ?: if (paidOccurrenceEpochDays.isNotEmpty()) {
+                        paidOccurrenceEpochDays.contains(dueDate.toEpochDay())
+                    } else {
+                        bill.isPaidForDate(dueDate, currentDate)
+                    }
                 val isConsideredPaid = if (isCurrentMonth) isPaid else false
                 obligationEvents.add(
                     MonthlyEventItem(
@@ -1242,39 +1246,30 @@ object PaycheckCalculator {
         wageEstimate: WageEstimate? = null
     ): CycleFinancialSummary {
         val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
-        val (windowStart, windowEnd, windowLabel) = when (filterState.mode) {
+        val dateRange = when (filterState.mode) {
+            CycleFilterMode.PAY_PERIOD -> DateRangeHelper.getPayPeriodRange(anchorPayDate, paycheckConfig.frequency, currentDate)
+            CycleFilterMode.CALENDAR_MONTH -> DateRangeHelper.getCalendarMonthRange(currentDate)
+            CycleFilterMode.CUSTOM_RANGE -> DateRangeHelper.getCustomRange(filterState.customStartDate, filterState.customEndDate)
+        }
+        val windowStart = dateRange.startDate
+        val windowEnd = dateRange.endDate
+        val windowLabel = when (filterState.mode) {
             CycleFilterMode.PAY_PERIOD -> {
-                val cycle = getActivePayCycle(anchorPayDate, paycheckConfig.frequency, currentDate)
                 val dtf = DateTimeFormatter.ofPattern("MMM d", Locale.US)
-                Triple(cycle.startDate, cycle.endDate, "${cycle.startDate.format(dtf)} – ${cycle.endDate.format(dtf)} (Pay Period)")
+                "${windowStart.format(dtf)} – ${windowEnd.format(dtf)} (Pay Period)"
             }
             CycleFilterMode.CALENDAR_MONTH -> {
-                val start = LocalDate.of(currentDate.year, currentDate.month, 1)
-                val end = java.time.YearMonth.of(currentDate.year, currentDate.month).atEndOfMonth()
                 val dtf = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
-                Triple(start, end, "${currentDate.format(dtf)} (Calendar Month)")
+                "${windowStart.format(dtf)} (Calendar Month)"
             }
             CycleFilterMode.CUSTOM_RANGE -> {
-                val start = filterState.customStartDate
-                val end = filterState.customEndDate
                 val dtf = DateTimeFormatter.ofPattern("MMM d", Locale.US)
-                Triple(start, end, "${start.format(dtf)} – ${end.format(dtf)} (Custom Range)")
+                "${windowStart.format(dtf)} – ${windowEnd.format(dtf)} (Custom Range)"
             }
         }
 
-        val startMs = DateTimeUtils.toStartOfDayMillis(windowStart)
-        val endMs = if (filterState.mode == CycleFilterMode.PAY_PERIOD) {
-            DateTimeUtils.toStartOfDayMillis(windowEnd) // Exclusive of next payday
-        } else {
-            DateTimeUtils.toEndOfDayMillis(windowEnd) // Inclusive of end date
-        }
-
-        // Filter transactions strictly within the window
-        val cycleTxs = if (filterState.mode == CycleFilterMode.PAY_PERIOD) {
-            transactions.filter { it.timestampMillis in startMs until endMs }
-        } else {
-            transactions.filter { it.timestampMillis in startMs..endMs }
-        }
+        // Filter transactions strictly within the window using DateRangeHelper
+        val cycleTxs = transactions.filter { dateRange.containsMillis(it.timestampMillis) }
 
         // Partition into fixed vs discretionary
         val fixedTxs = cycleTxs.filter { tx ->
@@ -1284,12 +1279,12 @@ object PaycheckCalculator {
             !isFixedObligationTransaction(tx, bills, debts, paidOccurrenceTxIds)
         }
 
-        val fixedDebits = fixedTxs.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
-        val fixedCredits = fixedTxs.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+        val fixedDebits = fixedTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
+        val fixedCredits = fixedTxs.filter { it.type == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
         val fixedSpent = maxOf(0.0, fixedDebits - fixedCredits)
 
-        val discDebits = discretionaryTxs.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
-        val discCredits = discretionaryTxs.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+        val discDebits = discretionaryTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
+        val discCredits = discretionaryTxs.filter { it.type == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
         val discretionarySpent = maxOf(0.0, discDebits - discCredits)
 
         val totalSpent = fixedSpent + discretionarySpent
@@ -1297,33 +1292,32 @@ object PaycheckCalculator {
         // Upcoming obligations due within the window
         val obligationsEndDate = if (filterState.mode == CycleFilterMode.PAY_PERIOD) windowEnd else windowEnd.plusDays(1)
         val upcomingInWindow = getScheduledObligationsInWindow(bills, debts, windowStart, obligationsEndDate, currentDate)
-        val fixedObligationsTotal = upcomingInWindow.sumOf { it.amount }
 
         val effectiveTakeHome = if (breakdown.currentTakeHomePay > 0.0) breakdown.currentTakeHomePay else paycheckConfig.typicalTakeHomePay
         val annualTakeHome = effectiveTakeHome * paycheckConfig.frequency.paychecksPerYear
 
-        // Calculate Cushion & Expected Income for window
-        val (initialCushion, expectedDeposit) = when (filterState.mode) {
+        // Calculate Cushion, Expected Deposit, and Fixed Obligations Reserve for window
+        val (initialCushion, expectedDeposit, fixedObligationsTotal) = when (filterState.mode) {
             CycleFilterMode.PAY_PERIOD -> {
-                Pair(breakdown.perPaycheckSafeToSpend, breakdown.currentTakeHomePay)
+                val reserve = breakdown.perPaycheckReserve
+                Triple(0.0, effectiveTakeHome, reserve)
             }
             CycleFilterMode.CALENDAR_MONTH -> {
                 val monthlyTakeHome = annualTakeHome / 12.0
                 val monthlyFixedNut = breakdown.totalMonthlyFixedNut
-                val monthlyCushion = maxOf(0.0, monthlyTakeHome - monthlyFixedNut)
-                Pair(monthlyCushion, monthlyTakeHome)
+                Triple(0.0, monthlyTakeHome, monthlyFixedNut)
             }
             CycleFilterMode.CUSTOM_RANGE -> {
-                val daysInWindow = maxOf(1L, ChronoUnit.DAYS.between(windowStart, windowEnd))
+                val daysInWindow = maxOf(1L, ChronoUnit.DAYS.between(windowStart, windowEnd) + 1L)
                 val dailyIncome = annualTakeHome / 365.0
                 val dailyFixedNut = breakdown.annualFixedNut / 365.0
                 val proratedIncome = dailyIncome * daysInWindow
-                val proratedCushion = maxOf(0.0, (dailyIncome - dailyFixedNut) * daysInWindow)
-                Pair(proratedCushion, proratedIncome)
+                val proratedFixedNut = dailyFixedNut * daysInWindow
+                Triple(0.0, proratedIncome, proratedFixedNut)
             }
         }
 
-        val remainingSafeToSpend = initialCushion - discretionarySpent
+        val remainingSafeToSpend = initialCushion + expectedDeposit - fixedObligationsTotal - discretionarySpent
         val daysRemaining = maxOf(1L, ChronoUnit.DAYS.between(currentDate, windowEnd))
         val dailyPace = if (remainingSafeToSpend > 0) remainingSafeToSpend / daysRemaining else 0.0
 

@@ -28,6 +28,10 @@ fun CycleSpendingSummaryCard(
     currencyFormat: NumberFormat,
     modifier: Modifier = Modifier
 ) {
+    val targetCushion = if (summary.allocatedCushion > 0.0) summary.allocatedCushion else summary.initialCushion
+    val isDiscretionaryOver = summary.discretionarySpent > targetCushion && targetCushion > 0
+    val discretionaryAccent = if (isDiscretionaryOver) ColorExpense else ColorWarning
+
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(20.dp),
@@ -162,9 +166,6 @@ fun CycleSpendingSummaryCard(
                 }
 
                 // Discretionary Spending Pill Card
-                val isDiscretionaryOver = summary.discretionarySpent > summary.initialCushion && summary.initialCushion > 0
-                val discretionaryAccent = if (isDiscretionaryOver) ColorExpense else ColorWarning
-
                 Card(
                     modifier = Modifier.weight(1f),
                     shape = RoundedCornerShape(14.dp),
@@ -202,12 +203,66 @@ fun CycleSpendingSummaryCard(
                         )
 
                         Text(
-                            text = if (isDiscretionaryOver) "⚠️ Over cushion (${currencyFormat.format(summary.initialCushion)})"
-                            else "Food, dining, shopping vs ${currencyFormat.format(summary.initialCushion)} cushion",
+                            text = if (isDiscretionaryOver) "⚠️ Over cushion (${currencyFormat.format(targetCushion)})"
+                            else "Food, dining, shopping vs ${currencyFormat.format(targetCushion)} cushion",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = if (isDiscretionaryOver) ColorExpense else MaterialTheme.colorScheme.outline,
                             lineHeight = 12.sp
                         )
+                    }
+                }
+            }
+
+            // Embedded Safe-to-Spend Formula Strip
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(12.dp),
+                color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = "FORMULA BREAKDOWN",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            letterSpacing = 0.5.sp,
+                            fontSize = 10.sp
+                        ),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(horizontalAlignment = Alignment.Start) {
+                            Text("Deposit", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = MaterialTheme.colorScheme.outline)
+                            Text(currencyFormat.format(summary.expectedDeposit), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.primary)
+                        }
+                        Text("–", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Fixed", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = MaterialTheme.colorScheme.outline)
+                            Text(currencyFormat.format(summary.fixedObligationsTotal), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = MaterialTheme.colorScheme.outline)
+                        }
+                        Text("–", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("Spent", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = MaterialTheme.colorScheme.outline)
+                            Text(currencyFormat.format(summary.discretionarySpent), style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold), color = if (summary.discretionarySpent > targetCushion && targetCushion > 0) ColorExpense else ColorWarning)
+                        }
+                        Text("=", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.outline)
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text("Safe", style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp), color = MaterialTheme.colorScheme.outline)
+                            Text(
+                                currencyFormat.format(summary.remainingSafeToSpend),
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = if (summary.remainingSafeToSpend >= 0) ColorIncome else ColorExpense
+                            )
+                        }
                     }
                 }
             }

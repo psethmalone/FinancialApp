@@ -133,18 +133,16 @@ class DashboardViewModel @Inject constructor(
             )
 
             val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
-            val activeCycle = PaycheckCalculator.getActivePayCycle(
+            val payPeriodRange = DateRangeHelper.getPayPeriodRange(
                 anchorPayDate = anchorPayDate,
                 frequency = paycheckConfig.frequency,
                 currentDate = currentDate
             )
-            val startMs = activeCycle.startDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            val endMs = activeCycle.endDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
             val paidOccurrenceTxIds = occurrences.mapNotNull { it.matchedTransactionId }.toSet()
 
-            // Strictly bounded to the active pay cycle window [startMs, endMs)
-            val cycleTxs = allTxs.filter { it.timestampMillis in startMs until endMs }
+            // Strictly bounded to the active pay cycle window using DateRangeHelper
+            val cycleTxs = allTxs.filter { payPeriodRange.containsMillis(it.timestampMillis) }
 
             // Cleanly filter out fixed obligations (bills, rent, debts, non-discretionary)
             val discretionaryTxs = cycleTxs.filter { tx ->
@@ -156,9 +154,9 @@ class DashboardViewModel @Inject constructor(
                 )
             }
 
-            // Net discretionary debits against discretionary credits/refunds
-            val debits = discretionaryTxs.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
-            val credits = discretionaryTxs.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+            // Net discretionary debits against discretionary credits/refunds using isQualifiedSpending()
+            val debits = discretionaryTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
+            val credits = discretionaryTxs.filter { it.type == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
             val spentThisCycle = maxOf(0.0, debits - credits)
 
             PaycheckCalculator.calculateSafeToSpendStatus(
@@ -167,8 +165,8 @@ class DashboardViewModel @Inject constructor(
                 spentThisCycle = spentThisCycle,
                 alertConfig = alertConfig,
                 currentDate = currentDate,
-                cycleStartDate = activeCycle.startDate,
-                nextPayDate = activeCycle.endDate
+                cycleStartDate = payPeriodRange.startDate,
+                nextPayDate = payPeriodRange.endDate
             )
         }.flowOn(Dispatchers.Default)
         .stateIn(
@@ -213,6 +211,7 @@ class DashboardViewModel @Inject constructor(
                 takeHomePay = effectiveTakeHome,
                 targetMonthOffset = input.monthOffset,
                 currentDate = today,
+                occurrences = occurrences,
                 paidOccurrenceEpochDays = paidEpochDays
             )
 

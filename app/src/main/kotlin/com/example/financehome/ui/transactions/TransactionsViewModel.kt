@@ -13,8 +13,10 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
+import com.example.financehome.domain.isQualifiedSpending
 import java.util.UUID
 import android.net.Uri
 import com.example.financehome.data.model.ReceiptItem
@@ -79,6 +81,15 @@ class TransactionsViewModel @Inject constructor(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = emptyList()
+        )
+
+    val qualifiedSpendingTotal: StateFlow<Double> =
+        filteredTransactions.map { list ->
+            list.filter { it.isQualifiedSpending() }.sumOf { it.amount }
+        }.stateIn(
+            scope = viewModelScope,
+            started = SharingStarted.WhileSubscribed(5000),
+            initialValue = 0.0
         )
 
     fun onSearchQueryChange(query: String) {

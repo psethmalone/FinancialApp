@@ -99,27 +99,8 @@ object AnalyticsEngine {
         transactions: List<Transaction>,
         zoneId: ZoneId
     ): Pair<LocalDate, LocalDate> {
-        return when (period) {
-            AnalyticsPeriod.THIS_MONTH -> {
-                today.withDayOfMonth(1) to today
-            }
-            AnalyticsPeriod.LAST_MONTH -> {
-                val lastMonth = today.minusMonths(1)
-                lastMonth.withDayOfMonth(1) to lastMonth.withDayOfMonth(lastMonth.lengthOfMonth())
-            }
-            AnalyticsPeriod.LAST_30_DAYS -> {
-                today.minusDays(29) to today
-            }
-            AnalyticsPeriod.LAST_90_DAYS -> {
-                today.minusDays(89) to today
-            }
-            AnalyticsPeriod.ALL_TIME -> {
-                val earliest = transactions.minOfOrNull {
-                    Instant.ofEpochMilli(it.timestampMillis).atZone(zoneId).toLocalDate()
-                } ?: today.minusMonths(6)
-                earliest to today
-            }
-        }
+        val range = DateRangeHelper.getRangeForAnalytics(period, today, transactions, zoneId)
+        return range.startDate to range.endDate
     }
 
     private fun computeCashFlow(transactions: List<Transaction>): CashFlowSummary {
@@ -130,8 +111,10 @@ object AnalyticsEngine {
 
         for (t in transactions) {
             if (t.type == TransactionType.CREDIT) {
-                totalIncome += t.amount
-            } else {
+                if (!t.isInternalTransfer()) {
+                    totalIncome += t.amount
+                }
+            } else if (t.isQualifiedSpending()) {
                 totalExpense += t.amount
                 if (t.isDiscretionary) {
                     wantsTotal += t.amount
@@ -167,7 +150,7 @@ object AnalyticsEngine {
         transactions: List<Transaction>,
         totalExpense: Double
     ): List<CategorySlice> {
-        val debits = transactions.filter { it.type == TransactionType.DEBIT }
+        val debits = transactions.filter { it.isQualifiedSpending() }
         if (debits.isEmpty() || totalExpense <= 0.0) return emptyList()
 
         return debits.groupBy { it.category }
@@ -218,7 +201,7 @@ object AnalyticsEngine {
                 val wEnd = LocalDate.of(year, month, minOf(endDay, totalDays))
 
                 val spend = transactionsWithDates
-                    .filter { (t, date) -> t.type == TransactionType.DEBIT && !date.isBefore(wStart) && !date.isAfter(wEnd) }
+                    .filter { (t, date) -> t.isQualifiedSpending() && !date.isBefore(wStart) && !date.isAfter(wEnd) }
                     .sumOf { it.first.amount }
 
                 val isCurrent = !today.isBefore(wStart) && !today.isAfter(wEnd)
@@ -242,7 +225,7 @@ object AnalyticsEngine {
             for (i in 0 until numWeeks) {
                 val currentStart = currentEnd.minusDays(6)
                 val spend = transactionsWithDates
-                    .filter { (t, date) -> t.type == TransactionType.DEBIT && !date.isBefore(currentStart) && !date.isAfter(currentEnd) }
+                    .filter { (t, date) -> t.isQualifiedSpending() && !date.isBefore(currentStart) && !date.isAfter(currentEnd) }
                     .sumOf { it.first.amount }
 
                 val isCurrent = !today.isBefore(currentStart) && !today.isAfter(currentEnd)
@@ -288,8 +271,10 @@ object AnalyticsEngine {
             var expense = 0.0
             for ((t, _) in monthTxs) {
                 if (t.type == TransactionType.CREDIT) {
-                    income += t.amount
-                } else {
+                    if (!t.isInternalTransfer()) {
+                        income += t.amount
+                    }
+                } else if (t.isQualifiedSpending()) {
                     expense += t.amount
                 }
             }
@@ -310,7 +295,7 @@ object AnalyticsEngine {
     }
 
     private fun computeTopMerchants(transactions: List<Transaction>): List<MerchantSpend> {
-        return transactions.filter { it.type == TransactionType.DEBIT }
+        return transactions.filter { it.isQualifiedSpending() }
             .groupBy { it.merchant }
             .map { (merchant, txList) ->
                 MerchantSpend(

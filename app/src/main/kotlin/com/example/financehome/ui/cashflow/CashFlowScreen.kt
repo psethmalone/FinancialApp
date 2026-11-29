@@ -28,6 +28,7 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.Transaction
+import com.example.financehome.data.model.isBillPaidForDate
 import com.example.financehome.domain.*
 import com.example.financehome.ui.debts.DebtsViewModel
 import com.example.financehome.ui.settings.SpendingThresholdDialog
@@ -1242,7 +1243,7 @@ fun CashFlowCalendarCard(
                             val hasDebts = debtDays.containsKey(dayNumber)
                             val thisDayBills = billDays[dayNumber] ?: emptyList()
                             val isAllBillsPaid = thisDayBills.isNotEmpty() && thisDayBills.all {
-                                paidEpochDays.contains(dayDate.toEpochDay()) || it.isPaidForDate(dayDate)
+                                occurrences.isBillPaidForDate(it.id, dayDate) ?: (paidEpochDays.contains(dayDate.toEpochDay()) || it.isPaidForDate(dayDate))
                             }
                             val thisDayDebts = debtDays[dayNumber] ?: emptyList()
                             val isAllDebtsPaid = thisDayDebts.isNotEmpty() && thisDayDebts.all {
@@ -1379,7 +1380,8 @@ fun CashFlowCalendarCard(
 
                     dayBills.forEach { bill ->
                         val billDueDate = displayedMonth.atDay(day)
-                        val isPaid = paidEpochDays.contains(billDueDate.toEpochDay()) || bill.isPaidForDate(billDueDate)
+                        val isPaid = occurrences.isBillPaidForDate(bill.id, billDueDate)
+                            ?: (paidEpochDays.contains(billDueDate.toEpochDay()) || bill.isPaidForDate(billDueDate))
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

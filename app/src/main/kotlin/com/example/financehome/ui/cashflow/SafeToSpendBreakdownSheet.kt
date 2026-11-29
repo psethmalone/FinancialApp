@@ -116,7 +116,7 @@ fun SafeToSpendBreakdownSheet(
                     FormulaStepRow(
                         icon = Icons.Default.AccountBalanceWallet,
                         label = "Starting Cushion",
-                        description = "Discretionary cash allocated from take-home pay",
+                        description = "Rollover cash buffer from prior cycle",
                         amount = currencyFormat.format(summary.initialCushion),
                         color = ColorIncome,
                         prefix = "+"
@@ -146,12 +146,13 @@ fun SafeToSpendBreakdownSheet(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
+                    val targetCushion = if (summary.allocatedCushion > 0.0) summary.allocatedCushion else summary.initialCushion
                     FormulaStepRow(
                         icon = Icons.Default.ShoppingCart,
                         label = "Discretionary Spending",
                         description = "Debits spent this cycle minus refunds (food, shopping, dining)",
                         amount = currencyFormat.format(summary.discretionarySpent),
-                        color = if (summary.discretionarySpent > summary.initialCushion) ColorExpense else ColorWarning,
+                        color = if (targetCushion > 0 && summary.discretionarySpent > targetCushion) ColorExpense else ColorWarning,
                         prefix = "-"
                     )
 
