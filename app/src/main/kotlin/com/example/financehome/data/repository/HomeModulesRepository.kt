@@ -89,6 +89,14 @@ class HomeModulesRepository @Inject constructor(
         }
     }
 
+    fun moveModule(fromIndex: Int, toIndex: Int) {
+        val list = _activeModules.value.toMutableList()
+        if (fromIndex !in list.indices || toIndex !in list.indices || fromIndex == toIndex) return
+        val item = list.removeAt(fromIndex)
+        list.add(toIndex, item)
+        saveModules(list)
+    }
+
     fun setModulesOrder(modules: List<HomeModuleType>) {
         saveModules(modules.distinct())
     }

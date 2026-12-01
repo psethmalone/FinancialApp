@@ -1,5 +1,6 @@
 package com.example.financehome.ui.dashboard
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.*
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -7,6 +8,12 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.zIndex
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -79,6 +86,12 @@ fun DashboardScreen(
     var showSpendingThresholdDialog by remember { mutableStateOf(false) }
     var showReconcileDialog by remember { mutableStateOf(false) }
     var showCustomizeModulesSheet by remember { mutableStateOf(false) }
+    var isReorderMode by remember { mutableStateOf(false) }
+    val haptic = LocalHapticFeedback.current
+
+    BackHandler(enabled = isReorderMode) {
+        isReorderMode = false
+    }
 
     val safeToSpendStatus by viewModel.safeToSpendStatus.collectAsState()
     val monthlyOutlook by viewModel.monthlyOutlook.collectAsState()
@@ -349,14 +362,128 @@ fun DashboardScreen(
             // Tab Content
             when (selectedDashboardTab) {
                 DashboardTab.OVERVIEW -> {
+                    val listState = rememberLazyListState()
+                    var draggedModule by remember { mutableStateOf<HomeModuleType?>(null) }
+                    var draggedOffsetY by remember { mutableFloatStateOf(0f) }
+
+                    if (isReorderMode) {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 8.dp),
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "Reorganizing Home Modules",
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer
+                                    )
+                                    Text(
+                                        text = "Drag ≡ handle or tap ↑ ↓ arrows to reorder",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                                    )
+                                }
+                                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                                    TextButton(
+                                        onClick = { showCustomizeModulesSheet = true },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                                    ) {
+                                        Text("Add/Hide", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                    Button(
+                                        onClick = {
+                                            draggedModule = null
+                                            draggedOffsetY = 0f
+                                            isReorderMode = false
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                                        modifier = Modifier.height(32.dp)
+                                    ) {
+                                        Text("Done", style = MaterialTheme.typography.labelMedium)
+                                    }
+                                }
+                            }
+                        }
+                    }
+
                     LazyColumn(
+                        state = listState,
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 16.dp),
                         contentPadding = PaddingValues(bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        items(homeModules, key = { it.name }) { moduleType ->
+                        itemsIndexed(homeModules, key = { _, m -> m.name }) { index, moduleType ->
+                            val isDraggingThis = draggedModule == moduleType
+                            ReorderableModuleContainer(
+                                moduleType = moduleType,
+                                isReorderMode = isReorderMode,
+                                isDragging = isDraggingThis,
+                                canMoveUp = index > 0,
+                                canMoveDown = index < homeModules.lastIndex,
+                                onEnterReorderMode = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    isReorderMode = true
+                                },
+                                onMoveUp = { viewModel.moveHomeModuleUp(moduleType) },
+                                onMoveDown = { viewModel.moveHomeModuleDown(moduleType) },
+                                onRemove = { viewModel.removeHomeModule(moduleType) },
+                                onDragStart = {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    draggedModule = moduleType
+                                    draggedOffsetY = 0f
+                                },
+                                onDragDelta = { delta ->
+                                    draggedOffsetY += delta
+                                    val visibleItems = listState.layoutInfo.visibleItemsInfo
+                                    val currentIdx = homeModules.indexOf(moduleType)
+                                    val currentItem = visibleItems.firstOrNull { it.key == moduleType.name }
+                                    if (currentIdx >= 0 && currentItem != null) {
+                                        val itemSpacingPx = listState.layoutInfo.mainAxisItemSpacing
+                                        if (draggedOffsetY > 0f && currentIdx < homeModules.lastIndex) {
+                                            val nextModule = homeModules[currentIdx + 1]
+                                            val nextItem = visibleItems.firstOrNull { it.key == nextModule.name }
+                                            val threshold = (nextItem?.size ?: currentItem.size) / 2f
+                                            if (draggedOffsetY > threshold) {
+                                                val step = (nextItem?.size ?: currentItem.size) + itemSpacingPx
+                                                viewModel.moveHomeModule(currentIdx, currentIdx + 1)
+                                                draggedOffsetY -= step.toFloat()
+                                            }
+                                        } else if (draggedOffsetY < 0f && currentIdx > 0) {
+                                            val prevModule = homeModules[currentIdx - 1]
+                                            val prevItem = visibleItems.firstOrNull { it.key == prevModule.name }
+                                            val threshold = (prevItem?.size ?: currentItem.size) / 2f
+                                            if (-draggedOffsetY > threshold) {
+                                                val step = (prevItem?.size ?: currentItem.size) + itemSpacingPx
+                                                viewModel.moveHomeModule(currentIdx, currentIdx - 1)
+                                                draggedOffsetY += step.toFloat()
+                                            }
+                                        }
+                                    }
+                                },
+                                onDragEnd = {
+                                    draggedModule = null
+                                    draggedOffsetY = 0f
+                                },
+                                modifier = Modifier
+                                    .zIndex(if (isDraggingThis) 1f else 0f)
+                                    .then(if (!isDraggingThis) Modifier.animateItem() else Modifier)
+                                    .graphicsLayer {
+                                        translationY = if (isDraggingThis) draggedOffsetY else 0f
+                                    }
+                            ) {
                             when (moduleType) {
                                 HomeModuleType.MONTHLY_OUTLOOK_HERO -> {
                                     UnifiedMonthlyHeroCard(
@@ -783,6 +910,7 @@ fun DashboardScreen(
                                         }
                                     }
                                 }
+                            }
                             }
                         }
 

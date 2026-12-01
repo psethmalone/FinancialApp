@@ -2,16 +2,26 @@ package com.example.financehome
 
 import android.content.Context
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
+import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performTouchInput
 import androidx.test.core.app.ActivityScenario
 import androidx.test.core.app.ApplicationProvider
 import androidx.work.Configuration
 import androidx.work.WorkManager
 import com.example.financehome.data.local.AppDatabase
+import com.example.financehome.data.repository.HomeModulesRepository
+import com.example.financehome.domain.HomeModuleType
 import com.example.financehome.util.CrashHandler
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import org.junit.After
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Before
 import org.junit.Rule
@@ -95,7 +105,31 @@ class StartupCrashReproTest {
                 composeRule.waitForIdle()
                 assertNull("Expected no crash on tab $tabLabel", CrashHandler.getLastCrash(context))
             }
+
+            // Long-click the visible Monthly Outlook Hero module on Home to enter reorder mode
+            val monthHeader = YearMonth.now().format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US))
+            composeRule.onNodeWithText(monthHeader).performTouchInput { longClick() }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Reorganizing Home Modules").assertExists()
+            composeRule.onNodeWithContentDescription("Move Monthly Buffer & Cash Runway down").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Done").performClick()
+            composeRule.waitForIdle()
         }
+    }
+
+    @Test
+    fun homeModulesRepository_moveModuleReordersAndPersists() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        context.getSharedPreferences("finance_home_modules_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+        val repo = HomeModulesRepository(context)
+        val initial = repo.activeModules.value
+        val third = initial[2]
+        repo.moveModule(2, 0)
+        assertEquals(third, repo.activeModules.value[0])
+
+        val reloaded = HomeModulesRepository(context)
+        assertEquals(third, reloaded.activeModules.value[0])
     }
 
     @Test

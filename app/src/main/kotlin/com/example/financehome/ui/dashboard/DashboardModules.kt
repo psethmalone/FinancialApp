@@ -1,7 +1,11 @@
 package com.example.financehome.ui.dashboard
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
@@ -16,7 +20,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -461,7 +469,9 @@ fun StockWatchlistHomeCard(
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.clickable { onOpenInvest() }
+                    modifier = Modifier
+                        .weight(1f)
+                        .clickable { onOpenInvest() }
                 ) {
                     Icon(
                         imageVector = Icons.Default.ShowChart,
@@ -527,7 +537,7 @@ fun StockWatchlistHomeCard(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = currencyFormat.format(q.price),
+                                text = if (q.price > 0.0) currencyFormat.format(q.price) else "--",
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontWeight = FontWeight.ExtraBold,
                                     fontFeatureSettings = "tnum"
@@ -811,7 +821,7 @@ fun HomeModulesCustomizeSheet(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "Add, remove, or reorder cards shown on your Home tab.",
+                        text = "Long-press any card on Home to drag & reorder, or customize below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -989,6 +999,169 @@ fun HomeModulesCustomizeSheet(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Detects a sustained finger hold on any module card (even when inner Cards or buttons handle taps)
+ * without consuming short taps or vertical scroll gestures.
+ */
+fun Modifier.detectModuleLongPress(
+    enabled: Boolean,
+    onLongPress: () -> Unit
+): Modifier {
+    if (!enabled) return this
+    return this.pointerInput(enabled) {
+        val touchSlop = viewConfiguration.touchSlop
+        val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
+        awaitEachGesture {
+            val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            var cancelled = false
+            val expired = withTimeoutOrNull(longPressTimeoutMs) {
+                while (true) {
+                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                    val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                    if (change == null || change.changedToUpIgnoreConsumed()) {
+                        cancelled = true
+                        break
+                    }
+                    if ((change.position - down.position).getDistance() > touchSlop) {
+                        cancelled = true
+                        break
+                    }
+                }
+            }
+            if (expired == null && !cancelled) {
+                onLongPress()
+            }
+        }
+    }
+}
+
+@Composable
+fun ReorderableModuleContainer(
+    moduleType: HomeModuleType,
+    isReorderMode: Boolean,
+    isDragging: Boolean,
+    canMoveUp: Boolean,
+    canMoveDown: Boolean,
+    onEnterReorderMode: () -> Unit,
+    onMoveUp: () -> Unit,
+    onMoveDown: () -> Unit,
+    onRemove: () -> Unit,
+    onDragStart: () -> Unit,
+    onDragDelta: (Float) -> Unit,
+    onDragEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    if (!isReorderMode) {
+        Box(
+            modifier = modifier
+                .fillMaxWidth()
+                .detectModuleLongPress(enabled = true, onLongPress = onEnterReorderMode)
+        ) {
+            content()
+        }
+        return
+    }
+
+    val currentOnDragStart by rememberUpdatedState(onDragStart)
+    val currentOnDragDelta by rememberUpdatedState(onDragDelta)
+    val currentOnDragEnd by rememberUpdatedState(onDragEnd)
+
+    Surface(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(
+            width = if (isDragging) 2.dp else 1.5.dp,
+            color = MaterialTheme.colorScheme.primary.copy(alpha = if (isDragging) 1f else 0.55f)
+        ),
+        shadowElevation = if (isDragging) 8.dp else 0.dp,
+        color = MaterialTheme.colorScheme.surface
+    ) {
+        Column(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f))
+                    .padding(horizontal = 10.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .pointerInput(moduleType) {
+                            detectVerticalDragGestures(
+                                onDragStart = { currentOnDragStart() },
+                                onVerticalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    currentOnDragDelta(dragAmount)
+                                },
+                                onDragEnd = { currentOnDragEnd() },
+                                onDragCancel = { currentOnDragEnd() }
+                            )
+                        }
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.DragHandle,
+                        contentDescription = "Drag to reorder ${moduleType.title}",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(22.dp)
+                    )
+                    Text(
+                        text = moduleType.title,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = onMoveUp,
+                        enabled = canMoveUp,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.KeyboardArrowUp,
+                            contentDescription = "Move ${moduleType.title} up",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onMoveDown,
+                        enabled = canMoveDown,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.KeyboardArrowDown,
+                            contentDescription = "Move ${moduleType.title} down",
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                    IconButton(
+                        onClick = onRemove,
+                        modifier = Modifier.size(30.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Hide ${moduleType.title}",
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                }
+            }
+
+            Box(modifier = Modifier.padding(6.dp)) {
+                content()
             }
         }
     }

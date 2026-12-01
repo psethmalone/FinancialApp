@@ -96,7 +96,7 @@ class OpportunityViewModel @Inject constructor(
     val portfolioHoldings: StateFlow<List<HoldingPerformance>> =
         combine(rawHoldings, livePrices) { holdingsList, priceMap ->
             holdingsList.filter { it.totalShares > 0.0 }.map { h ->
-                val price = priceMap[h.ticker] ?: h.averageBuyPrice
+                val price = priceMap[h.ticker] ?: MarketDataRepository.FALLBACK_PRICES[h.ticker] ?: h.averageBuyPrice
                 val marketVal = h.totalShares * price
                 val gainLoss = marketVal - h.totalCostBasis
                 val gainLossPct = if (h.totalCostBasis > 0.0) (gainLoss / h.totalCostBasis) * 100.0 else 0.0
@@ -355,17 +355,27 @@ class OpportunityViewModel @Inject constructor(
 
     // ── Real Portfolio Actions ─────────────────────────────────────────────────
 
-    fun refreshPortfolioPrices(holdingsToRefresh: List<PortfolioHolding> = rawHoldings.value) {
+    fun refreshPortfolioPrices(
+        holdingsToRefresh: List<PortfolioHolding> = rawHoldings.value,
+        forceRefresh: Boolean = true
+    ) {
         if (holdingsToRefresh.isEmpty()) return
         viewModelScope.launch {
             isRefreshingPortfolio.value = true
-            withContext(Dispatchers.IO) {
-                val map = mutableMapOf<String, Double>()
-                for (h in holdingsToRefresh) {
-                    val price = marketDataRepo.getCurrentPrice(h.ticker) ?: h.averageBuyPrice
-                    map[h.ticker] = price
+            try {
+                val map = withContext(Dispatchers.IO) {
+                    val fetched = mutableMapOf<String, Double>()
+                    for (h in holdingsToRefresh) {
+                        val price = marketDataRepo.getCurrentPrice(h.ticker, forceRefresh = forceRefresh)
+                            ?: MarketDataRepository.FALLBACK_PRICES[h.ticker]
+                            ?: h.averageBuyPrice
+                        fetched[h.ticker] = price
+                    }
+                    fetched
                 }
-                livePrices.value = map
+                livePrices.value = livePrices.value + map
+            } catch (_: Exception) {
+            } finally {
                 isRefreshingPortfolio.value = false
             }
         }
@@ -407,6 +417,19 @@ class OpportunityViewModel @Inject constructor(
     fun deleteHolding(holding: PortfolioHolding) {
         viewModelScope.launch {
             portfolioRepo.deleteHolding(holding)
+        }
+    }
+
+    init {
+        viewModelScope.launch {
+            rawHoldings.collect { holdings ->
+                val missing = holdings.filter {
+                    it.totalShares > 0.0 && !livePrices.value.containsKey(it.ticker)
+                }
+                if (missing.isNotEmpty()) {
+                    refreshPortfolioPrices(missing, forceRefresh = false)
+                }
+            }
         }
     }
 }

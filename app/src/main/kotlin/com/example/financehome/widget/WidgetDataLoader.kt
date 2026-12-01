@@ -161,7 +161,7 @@ object WidgetDataLoader {
         val tickers = holdings.map { it.ticker }.ifEmpty { listOf("SPY", "VOO", "QQQ") }.distinct().take(3)
         val quotes = tickers.map { t ->
             val p = if (forceNetworkStockRefresh) {
-                marketRepo.getCurrentPrice(t)
+                marketRepo.getCurrentPrice(t, forceRefresh = true)
             } else {
                 marketRepo.getCachedOrFallbackPrice(t)
             } ?: 0.0

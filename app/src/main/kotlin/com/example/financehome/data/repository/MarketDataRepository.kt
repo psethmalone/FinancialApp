@@ -17,17 +17,17 @@ class MarketDataRepository(
 
         // Reliable fallback prices when offline or market closed
         val FALLBACK_PRICES = mapOf(
-            "SPY" to 595.50,
-            "VOO" to 546.20,
-            "QQQ" to 512.80,
-            "VTI" to 292.40,
-            "SCHD" to 86.10,
-            "AAPL" to 228.50,
-            "NVDA" to 141.80,
-            "MSFT" to 425.30,
-            "AMZN" to 204.90,
-            "TSLA" to 342.10,
-            "GOOGL" to 175.60
+            "SPY" to 732.92,
+            "VOO" to 672.84,
+            "QQQ" to 658.15,
+            "VTI" to 361.08,
+            "SCHD" to 35.44,
+            "AAPL" to 354.00,
+            "NVDA" to 152.55,
+            "MSFT" to 487.20,
+            "AMZN" to 258.74,
+            "TSLA" to 413.73,
+            "GOOGL" to 295.16
         )
     }
 
@@ -82,15 +82,17 @@ class MarketDataRepository(
         }
     }
 
-    suspend fun getCurrentPrice(ticker: String): Double? {
+    suspend fun getCurrentPrice(ticker: String, forceRefresh: Boolean = false): Double? {
         val symbol = ticker.uppercase().trim()
         val today = LocalDate.now(ZoneOffset.UTC)
         val todayEpoch = today.toEpochDay()
 
-        // 1. Check local cache for today
-        val cachedToday = marketPriceDao.getPrice(symbol, todayEpoch)
-        if (cachedToday != null && cachedToday.closePrice > 0.0) {
-            return cachedToday.closePrice
+        // 1. Check local cache for today unless forced refresh is requested
+        if (!forceRefresh) {
+            val cachedToday = marketPriceDao.getPrice(symbol, todayEpoch)
+            if (cachedToday != null && cachedToday.closePrice > 0.0) {
+                return cachedToday.closePrice
+            }
         }
 
         // 2. Fetch live price using 5d chart range
@@ -98,21 +100,22 @@ class MarketDataRepository(
             val response = api.getChart(symbol = symbol, range = "5d", interval = "1d")
             val result = response.chart.result?.firstOrNull()
 
-            val livePrice = result?.meta?.regularMarketPrice
+            val networkPrice = result?.meta?.regularMarketPrice?.takeIf { it > 0.0 }
                 ?: result?.indicators?.quote?.firstOrNull()?.close?.lastOrNull { it != null && it > 0.0 }
-                ?: FALLBACK_PRICES[symbol]
 
-            if (livePrice != null) {
+            if (networkPrice != null) {
                 marketPriceDao.insert(
                     MarketPrice(
                         ticker = symbol,
                         dateEpochDay = todayEpoch,
-                        closePrice = livePrice,
+                        closePrice = networkPrice,
                         fetchedAtMillis = System.currentTimeMillis()
                     )
                 )
+                networkPrice
+            } else {
+                marketPriceDao.getLatestPrice(symbol)?.closePrice ?: FALLBACK_PRICES[symbol]
             }
-            livePrice ?: FALLBACK_PRICES[symbol]
         } catch (e: Exception) {
             Log.e(TAG, "getCurrentPrice network failed for $symbol, checking recent cache or fallback", e)
             // Check recent cached days

@@ -81,6 +81,7 @@ class DashboardViewModel @Inject constructor(
     fun removeHomeModule(type: HomeModuleType) = homeModulesRepo.removeModule(type)
     fun moveHomeModuleUp(type: HomeModuleType) = homeModulesRepo.moveModuleUp(type)
     fun moveHomeModuleDown(type: HomeModuleType) = homeModulesRepo.moveModuleDown(type)
+    fun moveHomeModule(fromIndex: Int, toIndex: Int) = homeModulesRepo.moveModule(fromIndex, toIndex)
     fun resetHomeModules() = homeModulesRepo.resetToDefaults()
 
     fun updateCurrentCashBalance(balance: Double) {
@@ -398,17 +399,31 @@ class DashboardViewModel @Inject constructor(
             initialValue = StockWatchlistState()
         )
 
-    fun refreshStockPrices() {
+    fun refreshStockPrices(forceRefresh: Boolean = true) {
         viewModelScope.launch {
             _isRefreshingStocks.value = true
             try {
                 val tickers = (portfolioRepo.holdings.firstOrNull() ?: emptyList())
                     .map { it.ticker }
                     .ifEmpty { listOf("SPY", "VOO", "QQQ") }
+                val cachedMap = withContext(Dispatchers.IO) {
+                    val map = mutableMapOf<String, Double>()
+                    for (t in tickers.distinct()) {
+                        val cached = marketDataRepo.getCachedOrFallbackPrice(t)
+                        if (cached != null && cached > 0.0) {
+                            map[t] = cached
+                        }
+                    }
+                    map
+                }
+                if (cachedMap.isNotEmpty() && _livePrices.value.isEmpty()) {
+                    _livePrices.value = cachedMap
+                }
+
                 val updated = withContext(Dispatchers.IO) {
                     val map = mutableMapOf<String, Double>()
                     for (t in tickers.distinct()) {
-                        val p = marketDataRepo.getCurrentPrice(t)
+                        val p = marketDataRepo.getCurrentPrice(t, forceRefresh = forceRefresh)
                         if (p != null && p > 0.0) {
                             map[t] = p
                         }
@@ -427,12 +442,39 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    private fun observeNewHoldingsForPrices() {
+        viewModelScope.launch {
+            portfolioRepo.holdings.collect { holdings ->
+                val missingTickers = holdings
+                    .map { it.ticker.uppercase().trim() }
+                    .distinct()
+                    .filter { it.isNotBlank() && !_livePrices.value.containsKey(it) }
+                if (missingTickers.isNotEmpty()) {
+                    val fetched = withContext(Dispatchers.IO) {
+                        val map = mutableMapOf<String, Double>()
+                        for (t in missingTickers) {
+                            val p = marketDataRepo.getCurrentPrice(t, forceRefresh = false)
+                            if (p != null && p > 0.0) {
+                                map[t] = p
+                            }
+                        }
+                        map
+                    }
+                    if (fetched.isNotEmpty()) {
+                        _livePrices.value = _livePrices.value + fetched
+                        _lastStockRefreshMillis.value = System.currentTimeMillis()
+                    }
+                }
+            }
+        }
+    }
+
     fun addWatchlistTicker(ticker: String) {
         val clean = ticker.trim().uppercase()
         if (clean.isBlank()) return
         viewModelScope.launch {
             portfolioRepo.addWatchlistTicker(clean)
-            val price = withContext(Dispatchers.IO) { marketDataRepo.getCurrentPrice(clean) }
+            val price = withContext(Dispatchers.IO) { marketDataRepo.getCurrentPrice(clean, forceRefresh = true) }
             if (price != null && price > 0.0) {
                 _livePrices.value = _livePrices.value + (clean to price)
                 _lastStockRefreshMillis.value = System.currentTimeMillis()
@@ -710,7 +752,8 @@ class DashboardViewModel @Inject constructor(
     // cannot observe uninitialized backing fields on Dispatchers.Main.immediate.
     init {
         checkUpdatesOnStartup()
-        refreshStockPrices()
+        refreshStockPrices(forceRefresh = true)
+        observeNewHoldingsForPrices()
     }
 
     fun getReceiptItems(transactionId: String): Flow<List<ReceiptItem>> =
