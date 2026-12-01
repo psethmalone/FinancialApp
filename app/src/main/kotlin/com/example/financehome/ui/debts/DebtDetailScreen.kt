@@ -37,6 +37,7 @@ fun DebtDetailScreen(
     var showAllAmortization by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
     var showPayDialog by remember { mutableStateOf(false) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
 
     val simulation = remember(debt, extraMonthlyPayment) {
         viewModel.simulatePayoff(debt, extraMonthlyPayment)
@@ -61,10 +62,7 @@ fun DebtDetailScreen(
                     IconButton(onClick = { showEditDialog = true }) {
                         Icon(Icons.Default.Edit, contentDescription = "Edit Debt")
                     }
-                    IconButton(onClick = {
-                        viewModel.deleteDebt(debt)
-                        onBack()
-                    }) {
+                    IconButton(onClick = { showDeleteConfirm = true }) {
                         Icon(Icons.Default.Delete, contentDescription = "Delete Debt", tint = MaterialTheme.colorScheme.error)
                     }
                 }
@@ -332,6 +330,10 @@ fun DebtDetailScreen(
             onSave = { name, curBal, origBal, apr, minPay, dueDay, type ->
                 viewModel.editDebt(debt.id, name, curBal, origBal, apr, minPay, dueDay, type)
                 showEditDialog = false
+            },
+            onDelete = {
+                showEditDialog = false
+                showDeleteConfirm = true
             }
         )
     }
@@ -345,6 +347,18 @@ fun DebtDetailScreen(
                 viewModel.payDebt(debt, amount)
                 showPayDialog = false
             }
+        )
+    }
+
+    if (showDeleteConfirm) {
+        DeleteDebtConfirmDialog(
+            debtName = debt.name,
+            onConfirm = {
+                showDeleteConfirm = false
+                viewModel.deleteDebt(debt)
+                onBack()
+            },
+            onDismiss = { showDeleteConfirm = false }
         )
     }
 }

@@ -94,6 +94,7 @@ fun DebtsScreen(
     var itemToEditScenario by remember { mutableStateOf<ProjectedScenarioItem?>(null) }
     var debtToEdit by remember { mutableStateOf<Debt?>(null) }
     var debtToPay by remember { mutableStateOf<Debt?>(null) }
+    var debtToDelete by remember { mutableStateOf<Debt?>(null) }
     var billToPay by remember { mutableStateOf<Bill?>(null) }
 
     val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)
@@ -321,7 +322,8 @@ fun DebtsScreen(
                                         onClick = { onDebtSelected(item.debt) },
                                         onEdit = { debtToEdit = item.debt },
                                         onPay = { debtToPay = item.debt },
-                                        onTogglePaid = { viewModel.toggleDebtPaid(item.debt) }
+                                        onTogglePaid = { viewModel.toggleDebtPaid(item.debt) },
+                                        onDelete = { debtToDelete = item.debt }
                                     )
                                 }
                             }
@@ -372,7 +374,8 @@ fun DebtsScreen(
                                 onClick = { onDebtSelected(debt) },
                                 onEdit = { debtToEdit = debt },
                                 onPay = { debtToPay = debt },
-                                onTogglePaid = { viewModel.toggleDebtPaid(debt) }
+                                onTogglePaid = { viewModel.toggleDebtPaid(debt) },
+                                onDelete = { debtToDelete = debt }
                             )
                         }
                     }
@@ -533,13 +536,30 @@ fun DebtsScreen(
     }
 
     if (debtToEdit != null) {
+        val editing = debtToEdit!!
         EditDebtDialog(
-            debt = debtToEdit!!,
+            debt = editing,
             onDismiss = { debtToEdit = null },
             onSave = { name, curBal, origBal, apr, minPay, dueDay, type ->
-                viewModel.editDebt(debtToEdit!!.id, name, curBal, origBal, apr, minPay, dueDay, type)
+                viewModel.editDebt(editing.id, name, curBal, origBal, apr, minPay, dueDay, type)
+                debtToEdit = null
+            },
+            onDelete = {
+                debtToDelete = editing
                 debtToEdit = null
             }
+        )
+    }
+
+    if (debtToDelete != null) {
+        val target = debtToDelete!!
+        DeleteDebtConfirmDialog(
+            debtName = target.name,
+            onConfirm = {
+                viewModel.deleteDebt(target)
+                debtToDelete = null
+            },
+            onDismiss = { debtToDelete = null }
         )
     }
 
@@ -702,7 +722,8 @@ fun DebtCardItem(
     onClick: () -> Unit,
     onEdit: () -> Unit,
     onPay: () -> Unit,
-    onTogglePaid: () -> Unit = {}
+    onTogglePaid: () -> Unit = {},
+    onDelete: (() -> Unit)? = null
 ) {
     val aprPercent = debt.apr * 100.0
     val aprColor = when {
@@ -871,15 +892,34 @@ fun DebtCardItem(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedButton(
-                    onClick = onEdit,
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(34.dp)
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text("Edit", style = MaterialTheme.typography.labelSmall)
+                    OutlinedButton(
+                        onClick = onEdit,
+                        shape = RoundedCornerShape(8.dp),
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Edit", style = MaterialTheme.typography.labelSmall)
+                    }
+
+                    if (onDelete != null) {
+                        IconButton(
+                            onClick = onDelete,
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.DeleteOutline,
+                                contentDescription = "Delete ${debt.name}",
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
                 }
 
                 Button(
@@ -1554,7 +1594,8 @@ fun ConfirmPayBillDialog(
 fun EditDebtDialog(
     debt: Debt,
     onDismiss: () -> Unit,
-    onSave: (name: String, currentBalance: Double, originalBalance: Double, aprPercent: Double, minPayment: Double, dueDay: Int, type: DebtType) -> Unit
+    onSave: (name: String, currentBalance: Double, originalBalance: Double, aprPercent: Double, minPayment: Double, dueDay: Int, type: DebtType) -> Unit,
+    onDelete: (() -> Unit)? = null
 ) {
     var name by remember { mutableStateOf(debt.name) }
     var currentBalanceText by remember { mutableStateOf(String.format(Locale.US, "%.2f", debt.currentBalance)) }
@@ -1664,6 +1705,19 @@ fun EditDebtDialog(
                         }
                     }
                 }
+
+                if (onDelete != null) {
+                    HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+                    TextButton(
+                        onClick = onDelete,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Delete Debt Account")
+                    }
+                }
             }
         },
         confirmButton = {
@@ -1682,6 +1736,34 @@ fun EditDebtDialog(
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+@Composable
+fun DeleteDebtConfirmDialog(
+    debtName: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete Debt?") },
+        text = {
+            Text("Remove \"$debtName\" from your tracked debts? Past payment transactions will remain in Cash Flow.")
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+            ) {
+                Text("Delete")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
         }
     )
 }

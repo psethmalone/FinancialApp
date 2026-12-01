@@ -2453,10 +2453,39 @@ fun CashFlowEditPaycheckDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                Text(
-                    text = "Anchor Payday: ${anchorDateDisplay(anchorPayDate)}",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                )
+                var showPaydayPicker by remember { mutableStateOf(false) }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Anchor Payday: ${anchorDateDisplay(anchorPayDate)}",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = { showPaydayPicker = true },
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(32.dp)
+                    ) {
+                        Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Pick Date", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+
+                if (showPaydayPicker) {
+                    com.example.financehome.ui.onboarding.PaydayDatePickerDialog(
+                        initialDate = anchorPayDate,
+                        onDateSelected = { picked ->
+                            anchorPayDate = picked
+                            showPaydayPicker = false
+                        },
+                        onDismiss = { showPaydayPicker = false }
+                    )
+                }
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),

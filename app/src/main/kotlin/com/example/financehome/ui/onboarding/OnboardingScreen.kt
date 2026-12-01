@@ -25,8 +25,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.financehome.data.model.DebtType
 import com.example.financehome.domain.PayFrequency
+import com.example.financehome.util.DateTimeUtils
 import java.text.NumberFormat
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -281,12 +283,56 @@ private fun PaycheckStep(state: OnboardingState, viewModel: OnboardingViewModel)
         }
 
         Text("Next Payday Anchor:", style = MaterialTheme.typography.labelMedium)
+        var showPaydayDatePicker by remember { mutableStateOf(false) }
         val nextPayDate = LocalDate.ofEpochDay(state.nextPayDateEpochDay)
-        Text(
-            text = "Selected: ${nextPayDate.format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy"))}",
-            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-            color = MaterialTheme.colorScheme.primary
-        )
+
+        Surface(
+            onClick = { showPaydayDatePicker = true },
+            shape = RoundedCornerShape(12.dp),
+            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 12.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Selected Payday Date",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = nextPayDate.format(DateTimeFormatter.ofPattern("EEEE, MMM d, yyyy")),
+                        style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+                FilledTonalButton(
+                    onClick = { showPaydayDatePicker = true },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier.height(34.dp)
+                ) {
+                    Icon(Icons.Default.CalendarMonth, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Text("Pick Date", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+
+        if (showPaydayDatePicker) {
+            PaydayDatePickerDialog(
+                initialDate = nextPayDate,
+                onDateSelected = { picked ->
+                    viewModel.updateNextPayDate(picked.toEpochDay())
+                    showPaydayDatePicker = false
+                },
+                onDismiss = { showPaydayDatePicker = false }
+            )
+        }
 
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             item {
@@ -865,3 +911,39 @@ private fun SummaryRow(label: String, value: String, valueColor: Color, isBold: 
 }
 
 private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun PaydayDatePickerDialog(
+    initialDate: LocalDate,
+    onDateSelected: (LocalDate) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val initialUtcMillis = DateTimeUtils.toStartOfDayMillis(initialDate, ZoneId.of("UTC"))
+    val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
+
+    DatePickerDialog(
+        onDismissRequest = onDismiss,
+        confirmButton = {
+            TextButton(
+                onClick = {
+                    val millis = datePickerState.selectedDateMillis
+                    if (millis != null) {
+                        onDateSelected(DateTimeUtils.toLocalDate(millis, ZoneId.of("UTC")))
+                    } else {
+                        onDismiss()
+                    }
+                }
+            ) {
+                Text("Select")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    ) {
+        DatePicker(state = datePickerState)
+    }
+}

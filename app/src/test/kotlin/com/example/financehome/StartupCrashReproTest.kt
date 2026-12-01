@@ -31,7 +31,7 @@ import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w411dp-h915dp")
 class StartupCrashReproTest {
 
     @get:Rule
@@ -63,6 +63,20 @@ class StartupCrashReproTest {
             composeRule.onNodeWithText("FinanceHome Setup").assertExists()
 
             for (step in 0..5) {
+                if (step == 1) {
+                    // Step 1: verify exact payday calendar date picker opens cleanly
+                    composeRule.onNodeWithText("Pick Date").performClick()
+                    composeRule.waitUntil(timeoutMillis = 3000) {
+                        composeRule.onAllNodesWithText("Select").fetchSemanticsNodes().isNotEmpty()
+                    }
+                    composeRule.onNodeWithText("Select").performClick()
+                    composeRule.waitForIdle()
+                }
+                if (step == 4) {
+                    // Step 4: add a quick debt so we can verify deleting it later on Bills & Debt
+                    composeRule.onNodeWithText("+ Chase Sapphire CC (\$1,500.00)").performClick()
+                    composeRule.waitForIdle()
+                }
                 val btnText = if (step == 0) "Get Started" else "Next"
                 composeRule.onNodeWithText(btnText).performClick()
                 composeRule.waitForIdle()
@@ -73,6 +87,18 @@ class StartupCrashReproTest {
             }
             composeRule.waitForIdle()
             assertNull("Expected no crash after onboarding completion", CrashHandler.getLastCrash(context))
+
+            // Switch to Bills & Debt tab and verify deleting a debt with confirmation works
+            composeRule.onNodeWithText("Bills & Debt").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithContentDescription("Delete Chase Sapphire CC").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Delete Debt?").assertExists()
+            composeRule.onNodeWithText("Delete").performClick()
+            composeRule.waitUntil(timeoutMillis = 5000) {
+                composeRule.onAllNodesWithText("Chase Sapphire CC").fetchSemanticsNodes().isEmpty()
+            }
+            assertEquals(0, composeRule.onAllNodesWithText("Chase Sapphire CC").fetchSemanticsNodes().size)
         }
     }
 
