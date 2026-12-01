@@ -92,4 +92,22 @@ class AutoCategorizerTest {
         assertTrue(result.isDiscretionary)
         assertFalse(result.isRecurringRent)
     }
+
+    @Test
+    fun testMalformedUserRule_ignored() {
+        // User rule with keyword "com" or "android" or single char should be ignored
+        val malformedRules = listOf(
+            CategoryRule(id = "bad1", keyword = "com", category = "Food & Dining", isDiscretionary = true),
+            CategoryRule(id = "bad2", keyword = "android", category = "Entertainment", isDiscretionary = true),
+            CategoryRule(id = "bad3", keyword = "a", category = "Utilities", isDiscretionary = false)
+        )
+
+        // dot com merchant should not match rule "com"
+        val r1 = AutoCategorizer.categorize("Amazon.com", malformedRules)
+        assertEquals("Shopping", r1.category)
+
+        // random merchant containing "com" like "Compass Real Estate" should not match "Food & Dining"
+        val r2 = AutoCategorizer.categorize("Compass Coffee", malformedRules)
+        assertEquals("Food & Dining", r2.category) // matches default Coffee rule, not the bad "com" rule
+    }
 }

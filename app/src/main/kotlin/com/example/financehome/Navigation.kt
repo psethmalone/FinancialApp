@@ -39,6 +39,11 @@ import com.example.financehome.ui.settings.ManageRulesScreen
 import com.example.financehome.ui.settings.ManageRulesViewModel
 import com.example.financehome.ui.settings.SettingsScreen
 import com.example.financehome.ui.settings.SettingsViewModel
+import android.content.Context
+import androidx.compose.ui.platform.LocalContext
+import com.example.financehome.ui.onboarding.OnboardingMode
+import com.example.financehome.ui.onboarding.OnboardingScreen
+import com.example.financehome.ui.onboarding.OnboardingViewModel
 import com.example.financehome.ui.transactions.AddTransactionScreen
 import com.example.financehome.ui.transactions.TransactionDetailSheet
 import com.example.financehome.ui.transactions.TransactionsScreen
@@ -79,6 +84,15 @@ fun AppNavigation(
     val csvImportViewModel: CsvImportViewModel = viewModel()
     val swipeCategorizeViewModel: SwipeCategorizeViewModel = viewModel()
     val manageRulesViewModel: ManageRulesViewModel = viewModel()
+    val onboardingViewModel: OnboardingViewModel = viewModel()
+
+    val context = LocalContext.current
+    val onboardingPrefs = remember { context.getSharedPreferences("finance_onboarding_prefs", Context.MODE_PRIVATE) }
+    var hasCompletedOnboarding by remember {
+        val completed = onboardingPrefs.getBoolean("has_completed_onboarding", false)
+        mutableStateOf(completed)
+    }
+    var showOnboardingScreen by remember { mutableStateOf(false) }
 
     val allTransactions by transactionsViewModel.transactions.collectAsState()
     var deepLinkedTransaction by remember { mutableStateOf<Transaction?>(null) }
@@ -107,6 +121,23 @@ fun AppNavigation(
 
     // Overlay full-screen sub-screens if active
     when {
+        !hasCompletedOnboarding -> {
+            OnboardingScreen(
+                viewModel = onboardingViewModel,
+                onFinished = {
+                    hasCompletedOnboarding = true
+                    showOnboardingScreen = false
+                }
+            )
+        }
+        showOnboardingScreen -> {
+            OnboardingScreen(
+                viewModel = onboardingViewModel,
+                onFinished = {
+                    showOnboardingScreen = false
+                }
+            )
+        }
         showSwipeCategorizeScreen -> {
             SwipeCategorizeScreen(
                 viewModel = swipeCategorizeViewModel,
@@ -212,7 +243,15 @@ fun AppNavigation(
                             MainTab.SETTINGS -> SettingsScreen(
                                 viewModel = settingsViewModel,
                                 onNavigateToCsvImport = { showCsvImportScreen = true },
-                                onNavigateToManageRules = { showManageRulesScreen = true }
+                                onNavigateToManageRules = { showManageRulesScreen = true },
+                                onNavigateToOnboarding = {
+                                    onboardingViewModel.setMode(OnboardingMode.PREVIEW_AND_EDIT)
+                                    showOnboardingScreen = true
+                                },
+                                onDataReset = {
+                                    hasCompletedOnboarding = false
+                                    selectedTab = MainTab.DASHBOARD
+                                }
                             )
                         }
                     }

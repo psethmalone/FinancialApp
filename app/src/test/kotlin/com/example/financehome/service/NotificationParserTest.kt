@@ -274,4 +274,30 @@ class NotificationParserTest {
         assertEquals("Chevron", parser.extractProbableMerchant("Transaction at Chevron: $40.00"))
         assertEquals("Your password was updated", parser.extractProbableMerchant("Your password was updated"))
     }
+
+    @Test
+    fun testExtractProbableMerchant_stripsPackageNoiseAndDisallowedWords() {
+        // Notification prefix "Notification from com.chase.sig.android" should not yield "com"
+        val merchant = parser.extractProbableMerchant(
+            text = "Notification from com.chase.sig.android: Your card was charged $42.50 at Trader Joe's",
+            title = "Chase Alert",
+            packageName = "com.chase.sig.android"
+        )
+        assertEquals("Trader Joe's", merchant)
+
+        // Title with clean merchant name
+        val merchantFromTitle = parser.extractProbableMerchant(
+            text = "Your card was charged $15.00",
+            title = "Starbucks",
+            packageName = "com.starbucks.mobilecard"
+        )
+        assertEquals("Starbucks", merchantFromTitle)
+    }
+
+    @Test
+    fun testCleanMerchant_stripsDomainExtensions() {
+        assertEquals("AMAZON", parser.cleanMerchant("AMAZON.COM"))
+        assertEquals("TARGET", parser.cleanMerchant("TARGET.COM*123"))
+        assertEquals("BESTBUY", parser.cleanMerchant("BESTBUY.ORG"))
+    }
 }

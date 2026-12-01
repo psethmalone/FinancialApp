@@ -85,10 +85,11 @@ object AutoCategorizer {
             )
         }
 
-        // 1. Check user custom rules first
+        // 1. Check user custom rules first (filter out malformed/generic TLD rules like "com")
+        val disallowedKeywords = setOf("com", "net", "org", "android", "app", "mobile", "alert")
         for (rule in userRules) {
             val key = rule.keyword.lowercase(Locale.US).trim()
-            if (key.isNotEmpty() && cleanMerchant.contains(key)) {
+            if (key.length >= 2 && key !in disallowedKeywords && cleanMerchant.contains(key)) {
                 return CategorizationResult(
                     category = rule.category,
                     isDiscretionary = rule.isDiscretionary,

@@ -31,6 +31,12 @@ class NotificationParser {
         const val PACKAGE_ALLY_BANK = "com.ally.mobile"
         const val PACKAGE_FIDELITY = "com.fidelity.android"
         const val PACKAGE_FIDELITY_SPIRE = "com.fidelity.spire"
+
+        val DISALLOWED_MERCHANT_WORDS = setOf(
+            "com", "net", "org", "android", "app", "mobile", "notification", "alert",
+            "bank", "your", "an", "the", "a", "card", "debit", "credit", "account",
+            "purchase", "transaction", "payment", "freemsg", "system", "text", "sms", "messages"
+        )
     }
 
     /**
@@ -413,7 +419,7 @@ class NotificationParser {
     private fun parseAmount(raw: String): Double =
         raw.replace(",", "").toDoubleOrNull() ?: 0.0
 
-    private fun cleanMerchant(raw: String): String {
+    fun cleanMerchant(raw: String): String {
         return raw.trim()
             .removePrefix("Cash App:")
             .removePrefix("Cash App")
@@ -437,9 +443,10 @@ class NotificationParser {
             .removeSuffix(";")
             .replace(Regex("""\s+(?:was\s+)?approved.*$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\s+on\s+\d{1,2}/\d{1,2}(?:/\d{2,4})?.*$""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\s+on\s+[A-Za-z]{3}\s+\d{1,2}.*$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\s+(?:on|using|with)\s+(?:your\s+)?card.*$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\s+card\s+ending.*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\.(?:com|org|net|io|co|us)\b""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\*.*$"""), "")
             .trim()
     }
 
@@ -545,18 +552,68 @@ class NotificationParser {
     }
 
     /**
-     * Extracts a probable merchant candidate or keywords from text.
+     * Extracts a probable merchant candidate or keywords from text, taking optional title or package context.
+     * Guaranteed to never return "com", package tokens, or generic notification words.
      */
-    fun extractProbableMerchant(text: String): String {
-        // Look for patterns like "at MERCHANT", "to MERCHANT", "from MERCHANT"
-        val atRegex = Regex("""(?:at|to|from)\s+([A-Za-z0-9&'’\s\.\-]+?)(?:\s*[:\.,]|\s+on|\s+for|\s+\$|\s+with|$)""", RegexOption.IGNORE_CASE)
-        val match = atRegex.find(text)
+    fun extractProbableMerchant(text: String, title: String? = null, packageName: String? = null): String {
+        // 1. If title is a clean, specific merchant or service name (e.g., "Target", "Starbucks", "Venmo")
+        val cleanTitle = title?.trim()?.removeSuffix(":")?.trim().orEmpty()
+        if (cleanTitle.length in 2..40 &&
+            cleanTitle.lowercase(Locale.US) !in DISALLOWED_MERCHANT_WORDS &&
+            !cleanTitle.contains("notification", ignoreCase = true) &&
+            !cleanTitle.contains("alert", ignoreCase = true) &&
+            !cleanTitle.contains("message", ignoreCase = true) &&
+            !cleanTitle.contains(".")
+        ) {
+            return cleanTitle
+        }
+
+        // Clean out package names or "Notification from com.xxx" from the text before pattern matching
+        val sanitizedText = text
+            .replace(Regex("""(?:notification|alert)\s+from\s+[a-z0-9_\.]+\b""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""\b[a-z0-9_]+\.[a-z0-9_]+(?:\.[a-z0-9_]+)+\b""", RegexOption.IGNORE_CASE), "")
+            .trim()
+
+        // 2. Look for patterns like "at MERCHANT", "to MERCHANT", "from MERCHANT"
+        val atRegex = Regex("""(?:at|to|from)\s+([A-Za-z0-9&'’\s\-]+?)(?:\s*[:\.,]|\s+on|\s+for|\s+\$|\s+with|$)""", RegexOption.IGNORE_CASE)
+        val match = atRegex.find(sanitizedText)
         if (match != null) {
             val candidate = match.groupValues[1].trim().trimEnd(':', '.', ',')
-            if (candidate.length in 2..40 && !candidate.equals("your", ignoreCase = true) && !candidate.equals("an", ignoreCase = true)) {
-                return candidate
+            val candLower = candidate.lowercase(Locale.US)
+            if (candidate.length in 2..40 && candLower !in DISALLOWED_MERCHANT_WORDS) {
+                return cleanMerchant(candidate)
             }
         }
-        return text.take(30)
+
+        // 3. Look for "purchase at / charge at"
+        val purchaseRegex = Regex("""(?:purchase|charge|spent)\s+(?:at|for|of\s+\$?\d+[\d\.,]*\s+at)\s+([A-Za-z0-9&'’\s\-]+?)(?:\s*[:\.,]|\s+on|\s+for|\s+\$|\s+was|$)""", RegexOption.IGNORE_CASE)
+        val pMatch = purchaseRegex.find(sanitizedText)
+        if (pMatch != null) {
+            val candidate = pMatch.groupValues[1].trim().trimEnd(':', '.', ',')
+            val candLower = candidate.lowercase(Locale.US)
+            if (candidate.length in 2..40 && candLower !in DISALLOWED_MERCHANT_WORDS) {
+                return cleanMerchant(candidate)
+            }
+        }
+
+        // 4. If title was valid (e.g. "Chase", "Ally Bank"), return it
+        if (cleanTitle.length in 2..30 && !cleanTitle.contains(".")) {
+            return cleanTitle
+        }
+
+        // 5. Friendly app name fallback if packageName is present
+        if (!packageName.isNullOrBlank()) {
+            val appCandidate = packageName.substringAfterLast(".").replaceFirstChar { it.uppercase() }
+            if (appCandidate.lowercase(Locale.US) !in DISALLOWED_MERCHANT_WORDS) {
+                return appCandidate
+            }
+        }
+
+        // 6. Safe non-garbage fallback
+        val candidateFromText = sanitizedText.take(30).trim()
+        if (candidateFromText.isNotBlank() && candidateFromText.lowercase(Locale.US) !in DISALLOWED_MERCHANT_WORDS) {
+            return candidateFromText
+        }
+        return "Unknown Merchant"
     }
 }

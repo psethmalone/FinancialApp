@@ -99,6 +99,8 @@ class TransactionRepository @Inject constructor(
 
     suspend fun deleteRuleById(id: String) = categoryRuleDao.deleteRuleById(id)
 
+    suspend fun purgeMalformedRules(): Int = categoryRuleDao.purgeMalformedRules()
+
     suspend fun categorizeMerchant(merchant: String): CategorizationResult {
         val userRules = categoryRuleDao.getAllRulesList()
         return AutoCategorizer.categorize(merchant, userRules)

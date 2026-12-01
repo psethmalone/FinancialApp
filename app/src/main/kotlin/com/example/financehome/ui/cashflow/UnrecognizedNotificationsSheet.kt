@@ -21,8 +21,10 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.financehome.data.model.UnrecognizedNotification
 import com.example.financehome.service.NotificationParser
+import com.example.financehome.data.repository.NotificationFilterRepository
 import com.example.financehome.ui.dashboard.formatTimestamp
 import com.example.financehome.ui.theme.ColorWarning
+import androidx.compose.ui.platform.LocalContext
 import java.text.NumberFormat
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -130,7 +132,7 @@ fun UnrecognizedNotificationsSheet(
         val target = notificationToLog!!
         val parser = remember { NotificationParser() }
         val probableAmount = remember(target) { parser.extractProbableAmount(target.rawText) ?: 0.0 }
-        val probableMerchant = remember(target) { parser.extractProbableMerchant(target.rawText) }
+        val probableMerchant = remember(target) { parser.extractProbableMerchant(target.rawText, target.title, target.packageName) }
 
         var amountInput by remember(target) { mutableStateOf(if (probableAmount > 0) String.format("%.2f", probableAmount) else "") }
         var merchantInput by remember(target) { mutableStateOf(probableMerchant) }
@@ -214,7 +216,7 @@ fun UnrecognizedNotificationsSheet(
     if (notificationToCreateRule != null) {
         val target = notificationToCreateRule!!
         val parser = remember { NotificationParser() }
-        val candidateMerchant = remember(target) { parser.extractProbableMerchant(target.rawText) }
+        val candidateMerchant = remember(target) { parser.extractProbableMerchant(target.rawText, target.title, target.packageName) }
 
         var keywordInput by remember(target) { mutableStateOf(candidateMerchant) }
         var categoryInput by remember(target) { mutableStateOf("Food & Dining") }
@@ -260,9 +262,10 @@ fun UnrecognizedNotificationsSheet(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (keywordInput.isNotBlank()) {
+                        val trimmed = keywordInput.trim()
+                        if (trimmed.isNotBlank() && !NotificationParser.DISALLOWED_MERCHANT_WORDS.contains(trimmed.lowercase())) {
                             onCreateRule(
-                                keywordInput.trim(),
+                                trimmed,
                                 categoryInput.trim(),
                                 isDiscretionary,
                                 target.id
@@ -283,6 +286,17 @@ fun UnrecognizedNotificationsSheet(
     }
 }
 
+fun getAppDisplayName(context: android.content.Context, packageName: String): String {
+    return try {
+        val pm = context.packageManager
+        val appInfo = pm.getApplicationInfo(packageName, 0)
+        pm.getApplicationLabel(appInfo).toString()
+    } catch (_: Exception) {
+        NotificationFilterRepository.POPULAR_APPS.firstOrNull { it.packageName == packageName }?.appName
+            ?: packageName.substringAfterLast(".").replaceFirstChar { if (it.isLowerCase()) it.titlecase() else it.toString() }
+    }
+}
+
 @Composable
 private fun UnrecognizedNotificationCard(
     notification: UnrecognizedNotification,
@@ -291,6 +305,9 @@ private fun UnrecognizedNotificationCard(
     onCreateRuleClick: () -> Unit,
     onDismissClick: () -> Unit
 ) {
+    val context = LocalContext.current
+    val appDisplayName = remember(notification.packageName) { getAppDisplayName(context, notification.packageName) }
+
     Card(
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
@@ -312,7 +329,7 @@ private fun UnrecognizedNotificationCard(
                     color = MaterialTheme.colorScheme.primary.copy(alpha = 0.12f)
                 ) {
                     Text(
-                        text = notification.packageName.substringAfterLast("."),
+                        text = appDisplayName,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.primary,
                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)

@@ -27,6 +27,21 @@ fun ManageRulesScreen(
 ) {
     val rules by viewModel.rules.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
+    var searchQuery by remember { mutableStateOf("") }
+
+    val malformedRules = remember(rules) {
+        rules.filter {
+            it.keyword.trim().length < 2 || com.example.financehome.service.NotificationParser.DISALLOWED_MERCHANT_WORDS.contains(it.keyword.trim().lowercase())
+        }
+    }
+
+    val filteredRules = remember(rules, searchQuery) {
+        if (searchQuery.isBlank()) rules
+        else rules.filter {
+            it.keyword.contains(searchQuery, ignoreCase = true) ||
+            it.category.contains(searchQuery, ignoreCase = true)
+        }
+    }
 
     Scaffold(
         topBar = {
@@ -38,6 +53,11 @@ fun ManageRulesScreen(
                     }
                 },
                 actions = {
+                    if (malformedRules.isNotEmpty()) {
+                        TextButton(onClick = { viewModel.purgeMalformedRules() }) {
+                            Text("Purge (${malformedRules.size})", color = MaterialTheme.colorScheme.error)
+                        }
+                    }
                     IconButton(onClick = { showAddDialog = true }) {
                         Icon(Icons.Default.Add, contentDescription = "Add Rule")
                     }
@@ -63,6 +83,38 @@ fun ManageRulesScreen(
             contentPadding = PaddingValues(top = 12.dp, bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
+            if (malformedRules.isNotEmpty()) {
+                item {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(14.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                text = "⚠️ ${malformedRules.size} Invalid Rule(s) Detected",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Text(
+                                text = "Found generic keyword rules (e.g. \"${malformedRules.first().keyword}\") that accidentally match common domains or notifications. Purge them to restore accurate categorization.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onErrorContainer
+                            )
+                            Button(
+                                onClick = { viewModel.purgeMalformedRules() },
+                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                            ) {
+                                Text("Purge Malformed Rules")
+                            }
+                        }
+                    }
+                }
+            }
+
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -86,7 +138,19 @@ fun ManageRulesScreen(
                 }
             }
 
-            if (rules.isEmpty()) {
+            if (rules.size > 5) {
+                item {
+                    OutlinedTextField(
+                        value = searchQuery,
+                        onValueChange = { searchQuery = it },
+                        placeholder = { Text("Search rules by keyword or category...") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+
+            if (filteredRules.isEmpty()) {
                 item {
                     Box(
                         modifier = Modifier
@@ -95,18 +159,22 @@ fun ManageRulesScreen(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "No custom rules yet. Rules are learned automatically as you swipe transactions!",
+                            text = if (rules.isEmpty()) "No custom rules yet. Rules are learned automatically as you swipe transactions!" else "No rules match your search.",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.outline
                         )
                     }
                 }
             } else {
-                items(rules, key = { it.id }) { rule ->
+                items(filteredRules, key = { it.id }) { rule ->
+                    val isMalformed = malformedRules.contains(rule)
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                        colors = CardDefaults.cardColors(
+                            containerColor = if (isMalformed) MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.3f)
+                            else MaterialTheme.colorScheme.surface
+                        ),
                         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
                     ) {
                         Row(
@@ -118,7 +186,7 @@ fun ManageRulesScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = rule.keyword,
+                                    text = "Merchant: \"${rule.keyword}\"",
                                     style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold)
                                 )
                                 Row(
@@ -180,6 +248,11 @@ fun AddRuleDialog(
     var isDiscretionary by remember { mutableStateOf(false) }
     var isRent by remember { mutableStateOf(false) }
 
+    val cleanKeyword = keyword.trim().lowercase()
+    val isDisallowed = com.example.financehome.service.NotificationParser.DISALLOWED_MERCHANT_WORDS.contains(cleanKeyword)
+    val isTooShort = cleanKeyword.isNotEmpty() && cleanKeyword.length < 2
+    val isValid = cleanKeyword.length >= 2 && !isDisallowed
+
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add Categorization Rule") },
@@ -191,6 +264,14 @@ fun AddRuleDialog(
                     label = { Text("Merchant Keyword") },
                     placeholder = { Text("e.g. kroger, landlord, shell") },
                     singleLine = true,
+                    isError = isDisallowed || isTooShort,
+                    supportingText = {
+                        if (isDisallowed) {
+                            Text("Generic domains/app words (e.g. 'com', 'android') cannot be rules.", color = MaterialTheme.colorScheme.error)
+                        } else if (isTooShort) {
+                            Text("Keyword must be at least 2 characters.", color = MaterialTheme.colorScheme.error)
+                        }
+                    },
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -242,7 +323,7 @@ fun AddRuleDialog(
         confirmButton = {
             Button(
                 onClick = { onAddRule(keyword, selectedCategory, isDiscretionary, isRent) },
-                enabled = keyword.isNotBlank()
+                enabled = isValid
             ) {
                 Text("Save Rule")
             }

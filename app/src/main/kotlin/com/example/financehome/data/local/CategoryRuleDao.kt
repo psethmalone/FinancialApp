@@ -32,4 +32,7 @@ interface CategoryRuleDao {
 
     @Query("SELECT * FROM category_rules ORDER BY createdAtMillis DESC")
     suspend fun getAllRulesList(): List<CategoryRule>
+
+    @Query("DELETE FROM category_rules WHERE LOWER(TRIM(keyword)) IN ('com', 'net', 'org', 'android', 'app', 'mobile', '')")
+    suspend fun purgeMalformedRules(): Int
 }

@@ -25,6 +25,7 @@ import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
 
+import com.example.financehome.data.repository.DataBackupManager
 import com.example.financehome.data.repository.NotificationFilterRepository
 import com.example.financehome.data.repository.NotificationLogRepository
 import com.example.financehome.data.repository.SpendingAlertRepository
@@ -34,6 +35,14 @@ import com.example.financehome.service.FinanceNotificationListenerService
 import com.example.financehome.service.NotificationParser
 import com.example.financehome.service.SpendingAlertManager
 
+data class ParserTestResult(
+    val amount: Double?,
+    val merchant: String,
+    val matchedCategory: String,
+    val isDiscretionary: Boolean,
+    val rawText: String
+)
+
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val transactionRepo: TransactionRepository,
@@ -41,7 +50,8 @@ class SettingsViewModel @Inject constructor(
     private val notificationLogRepo: NotificationLogRepository,
     private val notificationFilterRepo: NotificationFilterRepository,
     private val spendingAlertRepo: SpendingAlertRepository,
-    private val spendingAlertManager: SpendingAlertManager
+    private val spendingAlertManager: SpendingAlertManager,
+    private val backupManager: DataBackupManager
 ) : ViewModel() {
 
     val isCloudSyncEnabled = MutableStateFlow(false)
@@ -54,6 +64,88 @@ class SettingsViewModel @Inject constructor(
     val notificationFilterConfig = notificationFilterRepo.config
     val spendingAlertConfig = spendingAlertRepo.config
     val simulationFeedback = MutableStateFlow<String?>(null)
+
+    val backupState = MutableStateFlow<String?>(null)
+    val isBackingUp = MutableStateFlow(false)
+    val isRestoring = MutableStateFlow(false)
+    val isResetting = MutableStateFlow(false)
+    val parserTestResult = MutableStateFlow<ParserTestResult?>(null)
+
+    fun exportFullBackup(onBackupReady: (File) -> Unit) {
+        viewModelScope.launch {
+            isBackingUp.value = true
+            try {
+                val file = backupManager.exportBackupToFile()
+                backupState.value = "Backup created: ${file.name}"
+                onBackupReady(file)
+            } catch (e: Exception) {
+                backupState.value = "Backup failed: ${e.message}"
+            } finally {
+                isBackingUp.value = false
+            }
+        }
+    }
+
+    fun restoreBackupFromUri(context: Context, uri: Uri, onComplete: (String) -> Unit) {
+        viewModelScope.launch {
+            isRestoring.value = true
+            try {
+                val json = context.contentResolver.openInputStream(uri)?.use { stream ->
+                    stream.bufferedReader().use { it.readText() }
+                } ?: throw IllegalArgumentException("Could not read file from selected URI")
+
+                val result = backupManager.restoreFromJson(json)
+                result.onSuccess { summary ->
+                    backupState.value = summary
+                    onComplete(summary)
+                }.onFailure { err ->
+                    backupState.value = "Restore failed: ${err.message}"
+                    onComplete("Restore failed: ${err.message}")
+                }
+            } catch (e: Exception) {
+                backupState.value = "Restore error: ${e.message}"
+                onComplete("Restore error: ${e.message}")
+            } finally {
+                isRestoring.value = false
+            }
+        }
+    }
+
+    fun resetAllData(keepMonitoredApps: Boolean = false, onComplete: () -> Unit) {
+        viewModelScope.launch {
+            isResetting.value = true
+            try {
+                backupManager.resetAllData(keepMonitoredApps = keepMonitoredApps)
+                backupState.value = "All data reset successfully."
+                onComplete()
+            } catch (e: Exception) {
+                backupState.value = "Reset failed: ${e.message}"
+            } finally {
+                isResetting.value = false
+            }
+        }
+    }
+
+    fun testParseNotification(rawText: String, title: String? = null, packageName: String? = null) {
+        viewModelScope.launch {
+            val parser = NotificationParser()
+            val amount = parser.extractProbableAmount(rawText)
+            val merchant = parser.extractProbableMerchant(rawText, title, packageName)
+            val rules = transactionRepo.getAllRules().first()
+            val result = com.example.financehome.domain.AutoCategorizer.categorize(merchant, rules)
+            parserTestResult.value = ParserTestResult(
+                amount = amount,
+                merchant = merchant,
+                matchedCategory = result.category,
+                isDiscretionary = result.isDiscretionary,
+                rawText = rawText
+            )
+        }
+    }
+
+    fun clearParserTestResult() {
+        parserTestResult.value = null
+    }
 
     fun updateSpendingAlertConfig(config: SpendingAlertConfig) {
         spendingAlertRepo.updateConfig(config)

@@ -26,6 +26,9 @@ import com.example.financehome.data.model.UpdateCheckResult
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.update.UpdateDialog
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import android.widget.Toast
 import java.io.File
 import java.text.NumberFormat
 import java.util.Locale
@@ -36,6 +39,8 @@ fun SettingsScreen(
     viewModel: SettingsViewModel,
     onNavigateToCsvImport: () -> Unit,
     onNavigateToManageRules: () -> Unit,
+    onNavigateToOnboarding: () -> Unit = {},
+    onDataReset: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -66,6 +71,25 @@ fun SettingsScreen(
     var editingRepoText by remember { mutableStateOf("") }
     var customSimulatorText by remember { mutableStateOf("") }
     var showLogsExpanded by remember { mutableStateOf(false) }
+
+    val backupState by viewModel.backupState.collectAsState()
+    val isBackingUp by viewModel.isBackingUp.collectAsState()
+    val isRestoring by viewModel.isRestoring.collectAsState()
+    val isResetting by viewModel.isResetting.collectAsState()
+    val parserTestResult by viewModel.parserTestResult.collectAsState()
+
+    var showResetDialog by remember { mutableStateOf(false) }
+    var showSandboxDialog by remember { mutableStateOf(false) }
+
+    val restoreLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        uri?.let {
+            viewModel.restoreBackupFromUri(context, it) { summary ->
+                Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -556,7 +580,7 @@ fun SettingsScreen(
                 }
             }
 
-            // Data Management Section (CSV Import / Export)
+            // Data Management Section (Backup, Restore, Questionnaire, CSV & Reset)
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -567,12 +591,73 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Text(
-                            text = "Data Management",
+                            text = "Data Management & Testing",
                             style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                         )
+                        Text(
+                            text = "Manage your financial profile questionnaire, create complete offline JSON backups, test parsing rules, or reset data safely.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+
+                        // Questionnaire Review & Edit
+                        OutlinedButton(
+                            onClick = onNavigateToOnboarding,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Setup Questionnaire (Review & Edit)")
+                        }
+
+                        // Full Backup (JSON)
+                        Button(
+                            onClick = {
+                                viewModel.exportFullBackup { file ->
+                                    shareJsonFile(context, file)
+                                }
+                            },
+                            enabled = !isBackingUp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isBackingUp) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp, color = MaterialTheme.colorScheme.onPrimary)
+                                Spacer(modifier = Modifier.width(8.dp))
+                            } else {
+                                Icon(Icons.Default.Backup, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text("Backup All Data (JSON)")
+                        }
+
+                        // Restore from Backup (JSON)
+                        OutlinedButton(
+                            onClick = { restoreLauncher.launch("application/json") },
+                            enabled = !isRestoring,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            if (isRestoring) {
+                                CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                                Spacer(modifier = Modifier.width(8.dp))
+                            } else {
+                                Icon(Icons.Default.Restore, contentDescription = null)
+                                Spacer(modifier = Modifier.width(8.dp))
+                            }
+                            Text("Restore Data from Backup (JSON)")
+                        }
+
+                        // Test Notification Parser (Sandbox)
+                        OutlinedButton(
+                            onClick = { showSandboxDialog = true },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Science, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Notification Rule & Parser Sandbox")
+                        }
 
                         // Import CSV Button
                         OutlinedButton(
@@ -585,7 +670,7 @@ fun SettingsScreen(
                         }
 
                         // Export CSV Button
-                        Button(
+                        OutlinedButton(
                             onClick = {
                                 viewModel.exportTransactionsAsCsv(context) { file ->
                                     shareCsvFile(context, file)
@@ -598,7 +683,24 @@ fun SettingsScreen(
                             Text("Export Transactions to CSV")
                         }
 
-                        if (exportState != null) {
+                        // Reset All App Data Button
+                        Button(
+                            onClick = { showResetDialog = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.DeleteForever, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Reset All App Data")
+                        }
+
+                        if (backupState != null) {
+                            Text(
+                                text = backupState ?: "",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        } else if (exportState != null) {
                             Text(
                                 text = exportState ?: "",
                                 style = MaterialTheme.typography.bodySmall,
@@ -957,6 +1059,134 @@ fun SettingsScreen(
             }
         )
     }
+
+    if (showResetDialog) {
+        AlertDialog(
+            onDismissRequest = { showResetDialog = false },
+            icon = { Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error) },
+            title = { Text("Reset All App Data?", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = "This will erase all transactions, bills, debts, and rules so the app can start completely fresh or re-test the first-load onboarding questionnaire.",
+                        style = MaterialTheme.typography.bodyMedium
+                    )
+                    Text(
+                        text = "Tip: Choose \"Backup & Reset\" to save a backup JSON file first so you can restore your real data anytime!",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetDialog = false
+                        viewModel.exportFullBackup { file ->
+                            shareJsonFile(context, file)
+                            viewModel.resetAllData {
+                                Toast.makeText(context, "Data reset complete. Starting fresh!", Toast.LENGTH_SHORT).show()
+                                onDataReset()
+                            }
+                        }
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
+                ) {
+                    Text("Backup & Reset")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
+                        onClick = {
+                            showResetDialog = false
+                            viewModel.resetAllData {
+                                Toast.makeText(context, "Data wiped. Starting fresh!", Toast.LENGTH_SHORT).show()
+                                onDataReset()
+                            }
+                        }
+                    ) {
+                        Text("Wipe Without Backup", color = MaterialTheme.colorScheme.error)
+                    }
+                    TextButton(onClick = { showResetDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
+    }
+
+    if (showSandboxDialog) {
+        var testText by remember { mutableStateOf("Notification from com.chase.sig.android: Your card was charged $42.50 at Trader Joe's") }
+        AlertDialog(
+            onDismissRequest = {
+                showSandboxDialog = false
+                viewModel.clearParserTestResult()
+            },
+            title = { Text("Notification Parser Sandbox", fontWeight = FontWeight.Bold) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Test rule matching and merchant extraction live without modifying your transactions or database.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        SuggestionChip(
+                            onClick = { testText = "Notification from com.chase.sig.android: Your card was charged $42.50 at Trader Joe's" },
+                            label = { Text("Chase", style = MaterialTheme.typography.labelSmall) }
+                        )
+                        SuggestionChip(
+                            onClick = { testText = "Capital One: Alert: \$18.25 spent at Starbucks on card 1234" },
+                            label = { Text("CapOne", style = MaterialTheme.typography.labelSmall) }
+                        )
+                        SuggestionChip(
+                            onClick = { testText = "Cash App: You sent $15.00 to Alex for Dinner" },
+                            label = { Text("CashApp", style = MaterialTheme.typography.labelSmall) }
+                        )
+                    }
+                    OutlinedTextField(
+                        value = testText,
+                        onValueChange = { testText = it },
+                        label = { Text("Notification Raw Text") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    Button(
+                        onClick = { viewModel.testParseNotification(testText) },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Run Test Parse")
+                    }
+
+                    if (parserTestResult != null) {
+                        val res = parserTestResult!!
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                        ) {
+                            Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text("Extracted Amount: ${res.amount?.let { "$$it" } ?: "None"}", fontWeight = FontWeight.Bold)
+                                Text("Extracted Merchant: \"${res.merchant}\"", fontWeight = FontWeight.Bold)
+                                Text("Matched Category: ${res.matchedCategory}")
+                                Text("Classification: ${if (res.isDiscretionary) "Want (Discretionary)" else "Need"}")
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    showSandboxDialog = false
+                    viewModel.clearParserTestResult()
+                }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
 }
 
 fun shareCsvFile(context: android.content.Context, file: File) {
@@ -978,5 +1208,27 @@ fun shareCsvFile(context: android.content.Context, file: File) {
             putExtra(Intent.EXTRA_TEXT, file.readText())
         }
         context.startActivity(Intent.createChooser(intent, "Export Transactions"))
+    }
+}
+
+fun shareJsonFile(context: android.content.Context, file: File) {
+    try {
+        val uri: Uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            file
+        )
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        context.startActivity(Intent.createChooser(intent, "Save or Share Full App Backup"))
+    } catch (_: Exception) {
+        val intent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/json"
+            putExtra(Intent.EXTRA_TEXT, file.readText())
+        }
+        context.startActivity(Intent.createChooser(intent, "Save or Share Full App Backup"))
     }
 }

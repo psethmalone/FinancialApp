@@ -1,4 +1,4 @@
-﻿package com.example.financehome.data.local
+package com.example.financehome.data.local
 
 import androidx.room.*
 import com.example.financehome.data.model.PortfolioHolding
@@ -18,6 +18,9 @@ interface PortfolioDao {
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdateHolding(holding: PortfolioHolding)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertHoldings(holdings: List<PortfolioHolding>)
 
     @Delete
     suspend fun deleteHolding(holding: PortfolioHolding)

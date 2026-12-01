@@ -219,6 +219,27 @@ class NotificationFilterRepository @Inject constructor(
         saveKeywords(DEFAULT_SMS_KEYWORDS)
     }
 
+    fun saveFullConfig(config: NotificationFilterConfig) {
+        prefs.edit()
+            .putStringSet(KEY_MONITORED_PACKAGES, config.monitoredPackages)
+            .putBoolean(KEY_SMS_ENABLED, config.isSmsEnabled)
+            .putStringSet(KEY_SMS_KEYWORDS, config.smsKeywords)
+            .putBoolean(KEY_REQUIRE_DOLLAR_SMS, config.requireDollarSignForSms)
+            .apply()
+        _config.value = config
+    }
+
+    fun resetToDefaults() {
+        saveFullConfig(
+            NotificationFilterConfig(
+                monitoredPackages = DEFAULT_MONITORED_PACKAGES,
+                isSmsEnabled = true,
+                smsKeywords = DEFAULT_SMS_KEYWORDS,
+                requireDollarSignForSms = true
+            )
+        )
+    }
+
     private fun savePackages(packages: Set<String>) {
         prefs.edit().putStringSet(KEY_MONITORED_PACKAGES, packages).apply()
         _config.value = _config.value.copy(monitoredPackages = packages)

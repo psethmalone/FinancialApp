@@ -26,6 +26,9 @@ interface DebtDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertDebt(d: Debt)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertDebts(debts: List<Debt>)
+
     @Update
     suspend fun updateDebt(d: Debt)
 

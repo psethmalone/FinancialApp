@@ -30,6 +30,10 @@ class PortfolioRepositoryTest {
             holdingsMap[holding.ticker] = holding
         }
 
+        override suspend fun insertHoldings(holdings: List<PortfolioHolding>) {
+            holdings.forEach { holdingsMap[it.ticker] = it }
+        }
+
         override suspend fun deleteHolding(holding: PortfolioHolding) {
             holdingsMap.remove(holding.ticker)
         }

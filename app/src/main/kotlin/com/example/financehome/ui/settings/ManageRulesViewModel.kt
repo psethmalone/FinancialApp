@@ -31,15 +31,25 @@ class ManageRulesViewModel @Inject constructor(
         isDiscretionary: Boolean,
         isRecurringRent: Boolean
     ) {
+        val trimmed = keyword.trim().lowercase()
+        if (trimmed.length < 2 || com.example.financehome.service.NotificationParser.DISALLOWED_MERCHANT_WORDS.contains(trimmed)) {
+            return
+        }
         viewModelScope.launch {
             val rule = CategoryRule(
                 id = UUID.randomUUID().toString(),
-                keyword = keyword.trim().lowercase(),
+                keyword = trimmed,
                 category = category,
                 isDiscretionary = isDiscretionary,
                 isRecurringRent = isRecurringRent
             )
             transactionRepo.insertRule(rule)
+        }
+    }
+
+    fun purgeMalformedRules() {
+        viewModelScope.launch {
+            transactionRepo.purgeMalformedRules()
         }
     }
 
