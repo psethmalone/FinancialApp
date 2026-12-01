@@ -41,7 +41,8 @@ data class AppBackupData(
     val monitoredPackages: Set<String> = emptySet(),
     val smsKeywords: Set<String> = emptySet(),
     val isSmsEnabled: Boolean = true,
-    val hasCompletedOnboarding: Boolean = true
+    val hasCompletedOnboarding: Boolean = true,
+    val activeHomeModules: List<String> = emptyList()
 )
 
 @Singleton
@@ -51,7 +52,8 @@ class DataBackupManager @Inject constructor(
     private val billRepo: BillRepository,
     private val wageRepo: WageRepository,
     private val spendingAlertRepo: SpendingAlertRepository,
-    private val notificationFilterRepo: NotificationFilterRepository
+    private val notificationFilterRepo: NotificationFilterRepository,
+    private val homeModulesRepo: HomeModulesRepository
 ) {
     private val gson: Gson = GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create()
 
@@ -88,7 +90,8 @@ class DataBackupManager @Inject constructor(
             monitoredPackages = filterConfig.monitoredPackages,
             smsKeywords = filterConfig.smsKeywords,
             isSmsEnabled = filterConfig.isSmsEnabled,
-            hasCompletedOnboarding = hasCompletedOnboarding
+            hasCompletedOnboarding = hasCompletedOnboarding,
+            activeHomeModules = homeModulesRepo.activeModules.value.map { it.name }
         )
     }
 
@@ -153,6 +156,10 @@ class DataBackupManager @Inject constructor(
                 )
             }
 
+            if (backup.activeHomeModules.isNotEmpty()) {
+                homeModulesRepo.setModulesByNames(backup.activeHomeModules)
+            }
+
             context.getSharedPreferences("finance_onboarding_prefs", Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean("has_completed_onboarding", backup.hasCompletedOnboarding)
@@ -186,6 +193,7 @@ class DataBackupManager @Inject constructor(
         billRepo.updateCurrentCashBalance(0.0)
         wageRepo.updateWageConfig(WageConfig())
         spendingAlertRepo.updateConfig(SpendingAlertConfig())
+        homeModulesRepo.resetToDefaults()
 
         // Set onboarding completed to false so the onboarding flow shows
         context.getSharedPreferences("finance_onboarding_prefs", Context.MODE_PRIVATE)

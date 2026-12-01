@@ -121,6 +121,12 @@ class MarketDataRepository(
         }
     }
 
+    suspend fun getCachedOrFallbackPrice(ticker: String): Double? {
+        val symbol = ticker.uppercase().trim()
+        val latest = marketPriceDao.getLatestPrice(symbol)
+        return latest?.closePrice ?: FALLBACK_PRICES[symbol]
+    }
+
     suspend fun getPhantomPnL(
         amount: Double,
         ticker: String,

@@ -225,7 +225,8 @@ fun AppNavigation(
                                 onNavigateToCashFlow = { openTransactionsTab ->
                                     initialCashFlowTab = if (openTransactionsTab) CashFlowScreenTab.TRANSACTIONS else CashFlowScreenTab.CASH_FLOW
                                     selectedTab = MainTab.CASH_FLOW
-                                }
+                                },
+                                onNavigateToInvest = { selectedTab = MainTab.OPPORTUNITY }
                             )
                             MainTab.CASH_FLOW -> CashFlowScreen(
                                 viewModel = debtsViewModel,

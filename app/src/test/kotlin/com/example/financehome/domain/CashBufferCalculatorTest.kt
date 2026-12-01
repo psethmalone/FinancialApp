@@ -1,0 +1,71 @@
+package com.example.financehome.domain
+
+import com.example.financehome.data.model.Transaction
+import com.example.financehome.data.model.TransactionSource
+import com.example.financehome.data.model.TransactionType
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+class CashBufferCalculatorTest {
+
+    private fun makeTx(
+        id: String,
+        amount: Double,
+        type: TransactionType,
+        timestamp: Long,
+        merchant: String = "Test Merchant",
+        category: String = "Food & Dining"
+    ) = Transaction(
+        id = id,
+        amount = amount,
+        merchant = merchant,
+        category = category,
+        type = type,
+        source = TransactionSource.MANUAL,
+        timestampMillis = timestamp,
+        rawNotificationText = null,
+        notes = null,
+        isDiscretionary = true
+    )
+
+    @Test
+    fun spendingDecreasesBufferAndIncomeIncreasesBuffer() {
+        val anchorTime = 1_000_000L
+        val snapshot = CashBufferSnapshot(anchorBalance = 1500.0, anchorTimestampMillis = anchorTime)
+
+        val txs = listOf(
+            // Old historical tx before anchor -> should be ignored
+            makeTx("old1", 200.0, TransactionType.DEBIT, 500_000L),
+            // Exact anchor timestamp -> ignored
+            makeTx("edge", 50.0, TransactionType.DEBIT, anchorTime),
+            // Post-anchor spending -> reduces buffer
+            makeTx("spend1", 45.25, TransactionType.DEBIT, 1_001_000L, merchant = "Trader Joe's"),
+            makeTx("spend2", 14.75, TransactionType.DEBIT, 1_002_000L, merchant = "Chipotle"),
+            // Post-anchor credit/refund -> increases buffer
+            makeTx("credit1", 120.00, TransactionType.CREDIT, 1_003_000L, merchant = "Refund"),
+            // Internal transfer -> should not affect net buffer
+            makeTx("xfer1", 300.0, TransactionType.DEBIT, 1_004_000L, merchant = "Transfer to Savings", category = "Transfers")
+        )
+
+        val state = CashBufferCalculator.calculateLiveBuffer(snapshot, txs)
+
+        assertEquals(1500.0, state.anchorBalance, 0.001)
+        assertEquals(120.0, state.postAnchorIncome, 0.001)
+        assertEquals(60.0, state.postAnchorSpending, 0.001)
+        assertEquals(60.0, state.netDeltaSinceAnchor, 0.001)
+        assertEquals(1560.0, state.liveBalance, 0.001)
+    }
+
+    @Test
+    fun deletingTransactionRestoresBuffer() {
+        val anchorTime = 1_000_000L
+        val snapshot = CashBufferSnapshot(anchorBalance = 500.0, anchorTimestampMillis = anchorTime)
+        val spend = makeTx("tx1", 80.0, TransactionType.DEBIT, 1_001_000L)
+
+        val afterSpend = CashBufferCalculator.calculateLiveBuffer(snapshot, listOf(spend))
+        assertEquals(420.0, afterSpend.liveBalance, 0.001)
+
+        val afterDelete = CashBufferCalculator.calculateLiveBuffer(snapshot, emptyList())
+        assertEquals(500.0, afterDelete.liveBalance, 0.001)
+    }
+}

@@ -126,6 +126,7 @@ class MainActivity : ComponentActivity() {
         super.onResume()
         // Refresh listener connection when app returns to foreground
         FinanceNotificationListenerService.rebindService(applicationContext)
+        com.example.financehome.widget.WidgetUpdateHelper.refreshAllWidgets(applicationContext)
     }
 
     private fun requestNotificationPermissionIfNeeded() {

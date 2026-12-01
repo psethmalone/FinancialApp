@@ -39,6 +39,8 @@ class DailySyncWorker(
                 syncToFirestore()
             }
 
+            com.example.financehome.widget.WidgetUpdateHelper.refreshAllWidgets(context, forceStockRefresh = true)
+
             Result.success()
         } catch (e: Exception) {
             android.util.Log.e("DailySyncWorker", "Sync failed", e)

@@ -1,0 +1,995 @@
+package com.example.financehome.ui.dashboard
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.financehome.data.model.Bill
+import com.example.financehome.data.model.Debt
+import com.example.financehome.domain.HomeModuleType
+import com.example.financehome.domain.LiveCashBufferState
+import com.example.financehome.domain.ObligationType
+import com.example.financehome.domain.SafeToSpendAlertLevel
+import com.example.financehome.domain.SafeToSpendStatus
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.os.Build
+import android.widget.Toast
+import androidx.compose.ui.platform.LocalContext
+import com.example.financehome.ui.theme.ColorExpense
+import com.example.financehome.ui.theme.ColorIncome
+import com.example.financehome.ui.theme.ColorWarning
+import com.example.financehome.widget.BillsThisCheckWidgetProvider
+import com.example.financehome.widget.FinanceOverviewWidgetProvider
+import com.example.financehome.widget.MoneyBufferWidgetProvider
+import com.example.financehome.widget.SafeToSpendWidgetProvider
+import com.example.financehome.widget.StocksProjectionsWidgetProvider
+import java.text.NumberFormat
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+@Composable
+fun CashBufferQuickCard(
+    bufferState: LiveCashBufferState,
+    currencyFormat: NumberFormat,
+    onReconcile: () -> Unit,
+    onAddTransaction: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val deltaColor = when {
+        bufferState.netDeltaSinceAnchor > 0.0 -> ColorIncome
+        bufferState.netDeltaSinceAnchor < 0.0 -> ColorExpense
+        else -> MaterialTheme.colorScheme.onSurfaceVariant
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AccountBalanceWallet,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Live Cash Buffer",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilledTonalButton(
+                        onClick = onReconcile,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(13.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Reconcile", style = MaterialTheme.typography.labelSmall)
+                    }
+                    FilledTonalButton(
+                        onClick = onAddTransaction,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(13.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Log", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+
+            Text(
+                text = currencyFormat.format(bufferState.liveBalance),
+                style = MaterialTheme.typography.headlineMedium.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = if (bufferState.liveBalance >= 0.0) MaterialTheme.colorScheme.onSurface else ColorExpense
+            )
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Reconciled: ${currencyFormat.format(bufferState.anchorBalance)}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                val sign = if (bufferState.netDeltaSinceAnchor >= 0) "+" else ""
+                Text(
+                    text = "Net activity: $sign${currencyFormat.format(bufferState.netDeltaSinceAnchor)}",
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = deltaColor
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun SafeToSpendHomeCard(
+    status: SafeToSpendStatus,
+    currencyFormat: NumberFormat,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val badgeColor: Color
+    val textColor: Color
+    val badgeLabel: String
+    when (status.alertLevel) {
+        SafeToSpendAlertLevel.HEALTHY -> {
+            badgeColor = ColorIncome.copy(alpha = 0.16f)
+            textColor = ColorIncome
+            badgeLabel = "HEALTHY"
+        }
+        SafeToSpendAlertLevel.LOW_WARNING -> {
+            badgeColor = ColorWarning.copy(alpha = 0.18f)
+            textColor = ColorWarning
+            badgeLabel = "LOW CUSHION"
+        }
+        SafeToSpendAlertLevel.DEFICIT_STOP -> {
+            badgeColor = ColorExpense.copy(alpha = 0.18f)
+            textColor = ColorExpense
+            badgeLabel = "OVER BUDGET"
+        }
+    }
+
+    Card(
+        onClick = onClick,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Shield,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Safe to Spend (This Check)",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+
+                Surface(shape = RoundedCornerShape(8.dp), color = badgeColor) {
+                    Text(
+                        text = badgeLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = textColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Column {
+                    Text(
+                        text = currencyFormat.format(status.remainingSafeToSpend),
+                        style = MaterialTheme.typography.headlineMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = textColor
+                    )
+                    Text(
+                        text = "Spent ${currencyFormat.format(status.spentThisCycle)} of ${currencyFormat.format(status.initialCushion)} cushion",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = "${currencyFormat.format(status.dailyPaceRemaining)}/day",
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = "${status.daysUntilPay}d until payday",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            LinearProgressIndicator(
+                progress = { status.spentPercentage.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp)),
+                color = textColor,
+                trackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
+            )
+        }
+    }
+}
+
+@Composable
+fun BillsThisCheckHomeCard(
+    state: BillsThisCheckState,
+    currencyFormat: NumberFormat,
+    onToggleBillPaid: (Bill, LocalDate) -> Unit,
+    onToggleDebtPaid: (Debt, LocalDate) -> Unit,
+    onOpenCashFlow: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val dateFmt = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.EventNote,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Bills This Paycheck",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                    }
+                    Text(
+                        text = "${state.payDate.format(dateFmt)} – ${state.followingPayDate.format(dateFmt)} • ${state.paidCount}/${state.totalCount} paid",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = currencyFormat.format(state.unpaidTotal),
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = if (state.unpaidTotal > 0.0) ColorExpense else ColorIncome
+                    )
+                    Text(
+                        text = if (state.unpaidTotal > 0.0) "remaining due" else "all covered",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            if (state.obligations.isEmpty()) {
+                Text(
+                    text = "No scheduled bills or debt minimums in this check window.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                state.obligations.take(4).forEach { item ->
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = item.name,
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                Text(
+                                    text = "Due ${item.dueDate.format(dateFmt)} • ${currencyFormat.format(item.amount)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+
+                            if (item.isPaid) {
+                                Surface(
+                                    color = ColorIncome.copy(alpha = 0.16f),
+                                    shape = RoundedCornerShape(6.dp),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            if (item.type == ObligationType.BILL && item.originalBill != null) {
+                                                onToggleBillPaid(item.originalBill, item.dueDate)
+                                            } else if (item.type == ObligationType.DEBT && item.originalDebt != null) {
+                                                onToggleDebtPaid(item.originalDebt, item.dueDate)
+                                            }
+                                        }
+                                ) {
+                                    Text(
+                                        text = "PAID",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = ColorIncome,
+                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                    )
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = {
+                                        if (item.type == ObligationType.BILL && item.originalBill != null) {
+                                            onToggleBillPaid(item.originalBill, item.dueDate)
+                                        } else if (item.type == ObligationType.DEBT && item.originalDebt != null) {
+                                            onToggleDebtPaid(item.originalDebt, item.dueDate)
+                                        }
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                    shape = RoundedCornerShape(8.dp),
+                                    modifier = Modifier.height(28.dp)
+                                ) {
+                                    Text("Mark Paid", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                TextButton(
+                    onClick = onOpenCashFlow,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                ) {
+                    Text("Open Full Paycheck Schedule →", style = MaterialTheme.typography.labelMedium)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StockWatchlistHomeCard(
+    state: StockWatchlistState,
+    currencyFormat: NumberFormat,
+    onRefresh: () -> Unit,
+    onAddTicker: (String) -> Unit,
+    onOpenInvest: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var showAddTickerDialog by remember { mutableStateOf(false) }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.clickable { onOpenInvest() }
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.ShowChart,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Column {
+                        Text(
+                            text = "Stock Prices & Watchlist",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        if (state.hasHoldingsWithShares) {
+                            val glSign = if (state.totalPortfolioGainLoss >= 0) "+" else ""
+                            Text(
+                                text = "Portfolio: ${currencyFormat.format(state.totalPortfolioValue)} ($glSign${currencyFormat.format(state.totalPortfolioGainLoss)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (state.totalPortfolioGainLoss >= 0) ColorIncome else ColorExpense
+                            )
+                        }
+                    }
+                }
+
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    IconButton(
+                        onClick = { showAddTickerDialog = true },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Add Ticker", modifier = Modifier.size(18.dp))
+                    }
+                    IconButton(
+                        onClick = onRefresh,
+                        enabled = !state.isRefreshing,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        if (state.isRefreshing) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                        } else {
+                            Icon(Icons.Default.Refresh, contentDescription = "Refresh Prices", modifier = Modifier.size(18.dp))
+                        }
+                    }
+                }
+            }
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                items(state.quotes, key = { it.ticker }) { q ->
+                    Surface(
+                        onClick = onOpenInvest,
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surface
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .widthIn(min = 96.dp)
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = q.ticker,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = currencyFormat.format(q.price),
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            if (q.sharesOwned > 0.0) {
+                                Text(
+                                    text = "${String.format(Locale.US, "%.2f", q.sharesOwned)} sh • ${currencyFormat.format(q.marketValue)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (q.gainLoss >= 0) ColorIncome else ColorExpense
+                                )
+                            } else {
+                                Text(
+                                    text = "Watchlist",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    if (showAddTickerDialog) {
+        var tickerText by remember { mutableStateOf("") }
+        AlertDialog(
+            onDismissRequest = { showAddTickerDialog = false },
+            title = { Text("Add Stock / ETF Ticker", fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = tickerText,
+                    onValueChange = { tickerText = it.uppercase() },
+                    label = { Text("Symbol (e.g. NVDA, VTI, AAPL)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        if (tickerText.isNotBlank()) {
+                            onAddTicker(tickerText)
+                            showAddTickerDialog = false
+                        }
+                    }
+                ) {
+                    Text("Add")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddTickerDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+}
+
+@Composable
+fun ProjectedValuesHomeCard(
+    state: ProjectedValuesState,
+    currencyFormat: NumberFormat,
+    onOpenInvest: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Card(
+        onClick = onOpenInvest,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AutoGraph,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Text(
+                        text = "Projected Values & Growth",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+                Text(
+                    text = "${String.format(Locale.US, "%.0f", state.assumedRatePercent)}% avg/yr",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ProjectionMiniTile(
+                    label = "Month-End Buffer",
+                    value = currencyFormat.format(state.projectedEndOfMonthBuffer),
+                    valueColor = if (state.projectedEndOfMonthBuffer >= 0.0) ColorIncome else ColorExpense,
+                    modifier = Modifier.weight(1f)
+                )
+                ProjectionMiniTile(
+                    label = "Monthly Surplus",
+                    value = currencyFormat.format(state.projectedMonthlySurplus),
+                    valueColor = if (state.projectedMonthlySurplus >= 0.0) ColorIncome else ColorExpense,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ProjectionMiniTile(
+                    label = "5-Yr Projected",
+                    value = currencyFormat.format(state.projected5YearWealth),
+                    valueColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+                ProjectionMiniTile(
+                    label = "10-Yr Projected",
+                    value = currencyFormat.format(state.projected10YearWealth),
+                    valueColor = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ProjectionMiniTile(
+    label: String,
+    value: String,
+    valueColor: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+        modifier = modifier
+    ) {
+        Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp)) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Spacer(modifier = Modifier.height(2.dp))
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.ExtraBold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = valueColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun DebtFocusHomeCard(
+    debts: List<Debt>,
+    totalDebt: Double,
+    currencyFormat: NumberFormat,
+    onNavigateToDebts: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val activeDebts = debts.filter { it.currentBalance > 0.0 }
+    val highestApr = activeDebts.maxByOrNull { it.apr }
+    val totalMins = activeDebts.sumOf { it.minimumPayment }
+
+    Card(
+        onClick = onNavigateToDebts,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.CreditCard, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Text("Debt Payoff Focus", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                }
+                Text("${activeDebts.size} active", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Bottom
+            ) {
+                Text(
+                    text = currencyFormat.format(totalDebt),
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                    color = if (totalDebt > 0) ColorExpense else ColorIncome
+                )
+                Text(
+                    text = "Min: ${currencyFormat.format(totalMins)}/mo",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (highestApr != null) {
+                Text(
+                    text = "Top APR Target: ${highestApr.name} (${String.format(Locale.US, "%.1f", highestApr.apr * 100.0)}% APR)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ColorExpense
+                )
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun HomeModulesCustomizeSheet(
+    activeModules: List<HomeModuleType>,
+    onAddModule: (HomeModuleType) -> Unit,
+    onRemoveModule: (HomeModuleType) -> Unit,
+    onMoveUp: (HomeModuleType) -> Unit,
+    onMoveDown: (HomeModuleType) -> Unit,
+    onResetDefaults: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val availableToAdd = HomeModuleType.entries.filterNot { activeModules.contains(it) }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        containerColor = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Customize Home Modules",
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "Add, remove, or reorder cards shown on your Home tab.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                TextButton(onClick = onResetDefaults) {
+                    Text("Reset")
+                }
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            LazyColumn(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 520.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                item {
+                    Text(
+                        text = "On Your Home Screen (${activeModules.size})",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                items(activeModules, key = { "active_${it.name}" }) { module ->
+                    val idx = activeModules.indexOf(module)
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(module.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
+                                Text(module.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = { onMoveUp(module) },
+                                    enabled = idx > 0,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move Up")
+                                }
+                                IconButton(
+                                    onClick = { onMoveDown(module) },
+                                    enabled = idx < activeModules.lastIndex,
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move Down")
+                                }
+                                IconButton(
+                                    onClick = { onRemoveModule(module) },
+                                    modifier = Modifier.size(30.dp)
+                                ) {
+                                    Icon(Icons.Default.RemoveCircleOutline, contentDescription = "Remove", tint = MaterialTheme.colorScheme.error)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (availableToAdd.isNotEmpty()) {
+                    item {
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Text(
+                            text = "Available to Add (${availableToAdd.size})",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.secondary
+                        )
+                    }
+
+                    items(availableToAdd, key = { "avail_${it.name}" }) { module ->
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 1.dp,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(module.title, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold))
+                                    Text(module.description, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                }
+                                FilledTonalButton(
+                                    onClick = { onAddModule(module) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(32.dp)
+                                ) {
+                                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Add", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    val context = LocalContext.current
+                    Spacer(modifier = Modifier.height(10.dp))
+                    Text(
+                        text = "Android Home Screen Widgets",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Pin live widgets directly to your phone's home screen:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Spacer(modifier = Modifier.height(6.dp))
+
+                    val widgetSpecs = listOf(
+                        Triple("Overview (4x2)", "Buffer, Safe-to-Spend, Bills & Stocks", FinanceOverviewWidgetProvider::class.java),
+                        Triple("Cash Buffer & Money", "Live checking buffer + net delta", MoneyBufferWidgetProvider::class.java),
+                        Triple("Safe to Spend", "Remaining cushion, pace & days left", SafeToSpendWidgetProvider::class.java),
+                        Triple("Bills This Paycheck", "Upcoming bills due this check", BillsThisCheckWidgetProvider::class.java),
+                        Triple("Stocks & Projected Values", "Live prices + 5Y / 10Y projections", StocksProjectionsWidgetProvider::class.java)
+                    )
+
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        widgetSpecs.forEach { (name, desc, cls) ->
+                            Surface(
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(name, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold))
+                                        Text(desc, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                    }
+                                    FilledTonalButton(
+                                        onClick = {
+                                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                                                val mgr = AppWidgetManager.getInstance(context)
+                                                if (mgr != null && mgr.isRequestPinAppWidgetSupported) {
+                                                    mgr.requestPinAppWidget(ComponentName(context, cls), null, null)
+                                                } else {
+                                                    Toast.makeText(context, "Long-press your home screen and select Widgets → FinanceHome", Toast.LENGTH_LONG).show()
+                                                }
+                                            } else {
+                                                Toast.makeText(context, "Long-press your home screen and select Widgets → FinanceHome", Toast.LENGTH_LONG).show()
+                                            }
+                                        },
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                                        modifier = Modifier.height(30.dp)
+                                    ) {
+                                        Icon(Icons.Default.Widgets, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Pin", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

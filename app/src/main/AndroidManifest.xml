@@ -53,6 +53,72 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
+        <!-- Home Screen App Widgets -->
+        <receiver
+            android:name=".widget.FinanceOverviewWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_overview_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.financehome.ACTION_WIDGET_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_overview_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.MoneyBufferWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_money_buffer_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.financehome.ACTION_WIDGET_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_money_buffer_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.SafeToSpendWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_safe_to_spend_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.financehome.ACTION_WIDGET_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_safe_to_spend_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.BillsThisCheckWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_bills_check_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.financehome.ACTION_WIDGET_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_bills_this_check_info" />
+        </receiver>
+
+        <receiver
+            android:name=".widget.StocksProjectionsWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_stocks_proj_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.financehome.ACTION_WIDGET_REFRESH" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_stocks_projections_info" />
+        </receiver>
+
     </application>
 
 </manifest>

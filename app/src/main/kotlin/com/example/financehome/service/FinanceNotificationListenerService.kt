@@ -414,6 +414,7 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         )
 
         transactionDao.insertTransaction(transaction)
+        com.example.financehome.widget.WidgetUpdateHelper.refreshAllWidgets(applicationContext)
         if (transaction.type == TransactionType.DEBIT) {
             val alertManager = getEntryPoint()?.spendingAlertManager()
             if (alertManager != null) {

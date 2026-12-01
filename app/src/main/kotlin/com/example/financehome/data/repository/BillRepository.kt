@@ -5,17 +5,31 @@ import android.content.SharedPreferences
 import com.example.financehome.data.local.BillDao
 import com.example.financehome.data.local.BillOccurrenceDao
 import com.example.financehome.data.local.MerchantBillRuleDao
+import com.example.financehome.data.local.TransactionDao
 import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.BillOccurrenceEntity
 import com.example.financehome.data.model.MerchantBillRuleEntity
+import com.example.financehome.domain.CashBufferCalculator
+import com.example.financehome.domain.CashBufferSnapshot
+import com.example.financehome.domain.LiveCashBufferState
 import com.example.financehome.domain.MerchantNormalizer
 import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PaycheckConfig
+import com.example.financehome.widget.WidgetUpdateHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.stateIn
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
@@ -29,23 +43,56 @@ class BillRepository @Inject constructor(
     private val billDao: BillDao,
     private val billOccurrenceDao: BillOccurrenceDao,
     private val merchantBillRuleDao: MerchantBillRuleDao,
+    private val transactionDao: TransactionDao,
     @ApplicationContext private val context: Context
 ) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("finance_paycheck_prefs", Context.MODE_PRIVATE)
+
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
 
     companion object {
         private const val KEY_FREQUENCY = "pay_frequency"
         private const val KEY_TAKE_HOME = "pay_take_home"
         private const val KEY_NEXT_PAY_DATE = "pay_next_date"
         private const val KEY_CURRENT_CASH_BALANCE = "current_cash_balance"
+        private const val KEY_CASH_BALANCE_ANCHOR_TIMESTAMP = "cash_balance_anchor_timestamp"
     }
 
     private val _paycheckConfig = MutableStateFlow(loadPaycheckConfig())
     val paycheckConfig = _paycheckConfig.asStateFlow()
 
-    private val _currentCashBalance = MutableStateFlow(prefs.getFloat(KEY_CURRENT_CASH_BALANCE, 0f).toDouble())
-    val currentCashBalance: StateFlow<Double> = _currentCashBalance.asStateFlow()
+    private val _cashBufferSnapshot = MutableStateFlow(loadCashBufferSnapshot())
+
+    val cashBufferState: StateFlow<LiveCashBufferState> =
+        combine(_cashBufferSnapshot, transactionDao.getAllTransactions()) { snapshot, txs ->
+            CashBufferCalculator.calculateLiveBuffer(snapshot, txs)
+        }.onEach {
+            WidgetUpdateHelper.refreshAllWidgets(context)
+        }.stateIn(
+            scope = repoScope,
+            started = SharingStarted.Eagerly,
+            initialValue = LiveCashBufferState(
+                anchorBalance = _cashBufferSnapshot.value.anchorBalance,
+                anchorTimestampMillis = _cashBufferSnapshot.value.anchorTimestampMillis,
+                liveBalance = _cashBufferSnapshot.value.anchorBalance
+            )
+        )
+
+    val currentCashBalance: StateFlow<Double> =
+        cashBufferState
+            .map { it.liveBalance }
+            .stateIn(
+                scope = repoScope,
+                started = SharingStarted.Eagerly,
+                initialValue = _cashBufferSnapshot.value.anchorBalance
+            )
+
+    suspend fun getLiveCashBufferStateSync(): LiveCashBufferState {
+        val snapshot = loadCashBufferSnapshot()
+        val txs = transactionDao.getAllTransactions().first()
+        return CashBufferCalculator.calculateLiveBuffer(snapshot, txs)
+    }
 
     fun getAllBills(): Flow<List<Bill>> = billDao.getAllBills()
 
@@ -129,6 +176,7 @@ class BillRepository @Inject constructor(
                 timestamp = null
             )
         }
+        WidgetUpdateHelper.refreshAllWidgets(context)
     }
 
     suspend fun toggleBillPaid(bill: Bill, targetDate: LocalDate? = null, currentDate: LocalDate = LocalDate.now()) {
@@ -285,13 +333,34 @@ class BillRepository @Inject constructor(
             .putLong(KEY_NEXT_PAY_DATE, config.anchorPayDateEpochDay)
             .apply()
         _paycheckConfig.value = config
+        WidgetUpdateHelper.refreshAllWidgets(context)
     }
 
-    fun updateCurrentCashBalance(balance: Double) {
+    fun updateCurrentCashBalance(balance: Double, anchorTimestampMillis: Long = System.currentTimeMillis()) {
         prefs.edit()
             .putFloat(KEY_CURRENT_CASH_BALANCE, balance.toFloat())
+            .putLong(KEY_CASH_BALANCE_ANCHOR_TIMESTAMP, anchorTimestampMillis)
             .apply()
-        _currentCashBalance.value = balance
+        _cashBufferSnapshot.value = CashBufferSnapshot(
+            anchorBalance = balance,
+            anchorTimestampMillis = anchorTimestampMillis
+        )
+    }
+
+    private fun loadCashBufferSnapshot(): CashBufferSnapshot {
+        val anchorBalance = prefs.getFloat(KEY_CURRENT_CASH_BALANCE, 0f).toDouble()
+        val anchorTimestamp = if (prefs.contains(KEY_CASH_BALANCE_ANCHOR_TIMESTAMP)) {
+            prefs.getLong(KEY_CASH_BALANCE_ANCHOR_TIMESTAMP, 0L)
+        } else if (prefs.contains(KEY_CURRENT_CASH_BALANCE)) {
+            // Migrate existing reconciled balance so historical transactions prior to this update
+            // aren't retroactively deducted, while all future transactions update the buffer.
+            val now = System.currentTimeMillis()
+            prefs.edit().putLong(KEY_CASH_BALANCE_ANCHOR_TIMESTAMP, now).apply()
+            now
+        } else {
+            0L
+        }
+        return CashBufferSnapshot(anchorBalance = anchorBalance, anchorTimestampMillis = anchorTimestamp)
     }
 
     private fun loadPaycheckConfig(): PaycheckConfig {

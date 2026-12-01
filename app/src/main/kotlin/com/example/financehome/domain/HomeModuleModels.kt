@@ -1,0 +1,67 @@
+package com.example.financehome.domain
+
+enum class HomeModuleType(
+    val title: String,
+    val description: String,
+    val defaultEnabled: Boolean
+) {
+    MONTHLY_OUTLOOK_HERO(
+        title = "Monthly Buffer & Cash Runway",
+        description = "Projected month-end buffer, live cash balance, inflows, and upcoming obligations",
+        defaultEnabled = true
+    ),
+    ACTION_ALERTS(
+        title = "Pending Actions",
+        description = "Uncategorized swipe badge and missing receipt quick-scanner",
+        defaultEnabled = true
+    ),
+    CASH_BUFFER_QUICK(
+        title = "Cash Buffer & Money",
+        description = "Live bank buffer showing increases/decreases as you earn or spend",
+        defaultEnabled = false
+    ),
+    SAFE_TO_SPEND(
+        title = "Safe-to-Spend Gauge",
+        description = "Remaining discretionary cushion this paycheck and daily spending pace",
+        defaultEnabled = true
+    ),
+    BILLS_THIS_CHECK(
+        title = "Bills This Paycheck",
+        description = "Bills and debt minimums due on your active check with 1-tap Mark Paid",
+        defaultEnabled = true
+    ),
+    STOCK_PRICES_PORTFOLIO(
+        title = "Stock Prices & Watchlist",
+        description = "Live stock & ETF quotes (SPY, VOO, QQQ, etc.) plus portfolio value",
+        defaultEnabled = true
+    ),
+    PROJECTED_VALUES(
+        title = "Projected Values & Wealth",
+        description = "Monthly surplus savings forecast and 5-year / 10-year growth projection",
+        defaultEnabled = true
+    ),
+    QUICK_STATS_SPEND_DEBT(
+        title = "Monthly Spend vs. Debt",
+        description = "Side-by-side summary of this month's spending and total active debt",
+        defaultEnabled = true
+    ),
+    TOP_CATEGORIES(
+        title = "Top Spending Categories",
+        description = "Interactive category breakdown chips for your top expenses",
+        defaultEnabled = true
+    ),
+    DEBT_PROGRESS(
+        title = "Debt Payoff Focus",
+        description = "Highest-APR payoff target, total balances, and monthly minimums",
+        defaultEnabled = false
+    ),
+    RECENT_ACTIVITY(
+        title = "Recent Activity",
+        description = "Latest transactions with tap-to-inspect details and receipts",
+        defaultEnabled = true
+    );
+
+    companion object {
+        fun defaultOrder(): List<HomeModuleType> = entries.filter { it.defaultEnabled }
+    }
+}

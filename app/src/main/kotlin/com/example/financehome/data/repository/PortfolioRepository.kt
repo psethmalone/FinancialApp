@@ -153,4 +153,25 @@ class PortfolioRepository @Inject constructor(
         portfolioDao.insertOrUpdateHolding(holding)
         return holding
     }
+
+    suspend fun addWatchlistTicker(ticker: String) {
+        val symbol = ticker.uppercase().trim()
+        if (symbol.isBlank()) return
+        val existing = portfolioDao.getHoldingByTicker(symbol)
+        if (existing == null) {
+            portfolioDao.insertOrUpdateHolding(
+                PortfolioHolding(
+                    ticker = symbol,
+                    totalShares = 0.0,
+                    totalCostBasis = 0.0,
+                    averageBuyPrice = 0.0,
+                    lastUpdatedMillis = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    suspend fun deleteHoldingByTicker(ticker: String) {
+        portfolioDao.deleteHoldingByTicker(ticker.uppercase().trim())
+    }
 }

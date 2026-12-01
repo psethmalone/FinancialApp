@@ -30,6 +30,8 @@ import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.domain.HomeModuleType
+import com.example.financehome.domain.LiveCashBufferState
 import com.example.financehome.domain.MultiMonthOutlookResult
 import com.example.financehome.domain.OutlookStatusLevel
 import com.example.financehome.domain.SafeToSpendAlertLevel
@@ -69,17 +71,25 @@ fun DashboardScreen(
     onNavigateToSwipeCategorize: () -> Unit,
     onNavigateToTransactions: () -> Unit = {},
     onNavigateToCashFlow: (openTransactionsTab: Boolean) -> Unit = {},
+    onNavigateToInvest: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedDashboardTab by remember { mutableStateOf(DashboardTab.OVERVIEW) }
     var selectedTransactionForDetail by remember { mutableStateOf<Transaction?>(null) }
     var showSpendingThresholdDialog by remember { mutableStateOf(false) }
     var showReconcileDialog by remember { mutableStateOf(false) }
+    var showCustomizeModulesSheet by remember { mutableStateOf(false) }
 
     val safeToSpendStatus by viewModel.safeToSpendStatus.collectAsState()
     val monthlyOutlook by viewModel.monthlyOutlook.collectAsState()
     val spendingAlertConfig by viewModel.spendingAlertConfig.collectAsState()
     val currentCashBalance by viewModel.currentCashBalance.collectAsState()
+    val cashBufferState by viewModel.cashBufferState.collectAsState()
+    val homeModules by viewModel.homeModules.collectAsState()
+    val billsThisCheck by viewModel.billsThisCheck.collectAsState()
+    val stockWatchlistState by viewModel.stockWatchlistState.collectAsState()
+    val projectedValuesState by viewModel.projectedValuesState.collectAsState()
+    val debtsList by viewModel.debts.collectAsState()
 
     val searchQuery by viewModel.searchQuery.collectAsState()
     val selectedCategory by viewModel.selectedCategory.collectAsState()
@@ -136,19 +146,42 @@ fun DashboardScreen(
             ) {
                 Spacer(modifier = Modifier.height(8.dp))
                 // App Header
-                Column {
-                    Text(
-                        text = "FinanceHome",
-                        style = MaterialTheme.typography.headlineMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.primary
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column {
+                        Text(
+                            text = "FinanceHome",
+                            style = MaterialTheme.typography.headlineMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.primary
+                            )
                         )
-                    )
-                    Text(
-                        text = todayFormatted,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
+                        Text(
+                            text = todayFormatted,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+
+                    if (selectedDashboardTab == DashboardTab.OVERVIEW) {
+                        FilledTonalButton(
+                            onClick = { showCustomizeModulesSheet = true },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.height(34.dp)
+                        ) {
+                            Icon(
+                                Icons.Default.DashboardCustomize,
+                                contentDescription = "Customize Home",
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Modules", style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
                 }
 
                 // App Update Available Banner
@@ -323,197 +356,200 @@ fun DashboardScreen(
                         contentPadding = PaddingValues(bottom = 96.dp),
                         verticalArrangement = Arrangement.spacedBy(16.dp)
                     ) {
-                        // Unified Top Hero Card with Upgraded Monthly Financial Outlook UI
-                        item {
-                            UnifiedMonthlyHeroCard(
-                                outlook = monthlyOutlook,
-                                currencyFormat = currencyFormat,
-                                onPreviousMonth = {
-                                    if (monthlyOutlook.monthOffset > 0) {
-                                        viewModel.selectMonthOffset(monthlyOutlook.monthOffset - 1)
-                                    }
-                                },
-                                onNextMonth = {
-                                    viewModel.selectMonthOffset(monthlyOutlook.monthOffset + 1)
-                                },
-                                onToggleBillPaid = { bill, date -> viewModel.toggleBillPaid(bill, date) },
-                                onToggleDebtPaid = { debt, date -> viewModel.toggleDebtPaid(debt, date) },
-                                onNavigateToCashFlow = { onNavigateToCashFlow(false) },
-                                onReconcileCashBalance = { showReconcileDialog = true }
-                            )
-                        }
-
-                        // Swipe to Categorize Card (shown if there are uncategorized transactions)
-                        if (uncategorizedCount > 0) {
-                            item {
-                                Card(
-                                    onClick = onNavigateToSwipeCategorize,
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer
+                        items(homeModules, key = { it.name }) { moduleType ->
+                            when (moduleType) {
+                                HomeModuleType.MONTHLY_OUTLOOK_HERO -> {
+                                    UnifiedMonthlyHeroCard(
+                                        outlook = monthlyOutlook,
+                                        currencyFormat = currencyFormat,
+                                        onPreviousMonth = {
+                                            if (monthlyOutlook.monthOffset > 0) {
+                                                viewModel.selectMonthOffset(monthlyOutlook.monthOffset - 1)
+                                            }
+                                        },
+                                        onNextMonth = {
+                                            viewModel.selectMonthOffset(monthlyOutlook.monthOffset + 1)
+                                        },
+                                        onToggleBillPaid = { bill, date -> viewModel.toggleBillPaid(bill, date) },
+                                        onToggleDebtPaid = { debt, date -> viewModel.toggleDebtPaid(debt, date) },
+                                        onNavigateToCashFlow = { onNavigateToCashFlow(false) },
+                                        onReconcileCashBalance = { showReconcileDialog = true }
                                     )
-                                ) {
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(16.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                                            modifier = Modifier.weight(1f)
-                                        ) {
-                                            Box(
-                                                modifier = Modifier
-                                                    .size(42.dp)
-                                                    .clip(CircleShape)
-                                                    .background(MaterialTheme.colorScheme.tertiary),
-                                                contentAlignment = Alignment.Center
-                                            ) {
-                                                Icon(
-                                                    Icons.Filled.Check,
-                                                    contentDescription = null,
-                                                    tint = MaterialTheme.colorScheme.onTertiary,
-                                                    modifier = Modifier.size(22.dp)
-                                                )
-                                            }
-                                            Column {
-                                                Text(
-                                                    text = "$uncategorizedCount to categorize",
-                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                                    color = MaterialTheme.colorScheme.onTertiaryContainer
-                                                )
-                                                Text(
-                                                    text = "Swipe into Needs vs. Wants in seconds →",
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
-                                                )
-                                            }
-                                        }
-                                        Icon(
-                                            Icons.Filled.ChevronRight,
-                                            contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.onTertiaryContainer
-                                        )
-                                    }
                                 }
-                            }
-                        }
 
-                        // Missing Receipts Card (prompt to attach receipts to recent spends)
-                        if (showMissingReceiptsBanner && missingReceipts.isNotEmpty()) {
-                            item {
-                                Card(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.secondaryContainer
-                                    )
-                                ) {
-                                    Column(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .padding(16.dp),
-                                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                                    ) {
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            verticalAlignment = Alignment.CenterVertically
-                                        ) {
-                                            Row(
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                                modifier = Modifier.weight(1f)
-                                            ) {
-                                                Text("🧾", fontSize = 20.sp)
-                                                Column {
-                                                    Text(
-                                                        text = "Attach Receipts (${missingReceipts.size} recent)",
-                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                HomeModuleType.ACTION_ALERTS -> {
+                                    if (uncategorizedCount > 0 || (showMissingReceiptsBanner && missingReceipts.isNotEmpty())) {
+                                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            if (uncategorizedCount > 0) {
+                                                Card(
+                                                    onClick = onNavigateToSwipeCategorize,
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    colors = CardDefaults.cardColors(
+                                                        containerColor = MaterialTheme.colorScheme.tertiaryContainer
                                                     )
-                                                    Text(
-                                                        text = "Auto-track grocery & fuel costs for recent card spends",
-                                                        style = MaterialTheme.typography.bodySmall,
-                                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
-                                                    )
-                                                }
-                                            }
-                                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                                TextButton(
-                                                    onClick = { viewModel.dismissMissingReceiptsBanner(markAllAsNoReceipt = true) },
-                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                                ) {
-                                                    Text("Dismiss All", style = MaterialTheme.typography.labelSmall)
-                                                }
-                                                IconButton(onClick = { viewModel.dismissMissingReceiptsBanner(markAllAsNoReceipt = true) }) {
-                                                    Icon(
-                                                        Icons.Default.Close,
-                                                        contentDescription = "Dismiss",
-                                                        tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.6f),
-                                                        modifier = Modifier.size(18.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-
-                                        LazyRow(
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                            contentPadding = PaddingValues(vertical = 4.dp)
-                                        ) {
-                                            items(missingReceipts, key = { it.id }) { tx ->
-                                                Surface(
-                                                    shape = RoundedCornerShape(12.dp),
-                                                    color = MaterialTheme.colorScheme.surface,
-                                                    modifier = Modifier.clickable { selectedTransactionForDetail = tx }
                                                 ) {
                                                     Row(
-                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(16.dp),
                                                         verticalAlignment = Alignment.CenterVertically,
-                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                        horizontalArrangement = Arrangement.SpaceBetween
                                                     ) {
-                                                        Column(modifier = Modifier.widthIn(max = 140.dp)) {
-                                                            Text(
-                                                                text = tx.merchant,
-                                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                                                color = MaterialTheme.colorScheme.onSurface,
-                                                                maxLines = 1,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                            Text(
-                                                                text = "${currencyFormat.format(tx.amount)} • ${formatTimestamp(tx.timestampMillis)}",
-                                                                style = MaterialTheme.typography.labelSmall,
-                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                                                maxLines = 1,
-                                                                softWrap = false,
-                                                                overflow = TextOverflow.Ellipsis
-                                                            )
-                                                        }
                                                         Row(
-                                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                            verticalAlignment = Alignment.CenterVertically,
+                                                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                                            modifier = Modifier.weight(1f)
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(42.dp)
+                                                                    .clip(CircleShape)
+                                                                    .background(MaterialTheme.colorScheme.tertiary),
+                                                                contentAlignment = Alignment.Center
+                                                            ) {
+                                                                Icon(
+                                                                    Icons.Filled.Check,
+                                                                    contentDescription = null,
+                                                                    tint = MaterialTheme.colorScheme.onTertiary,
+                                                                    modifier = Modifier.size(22.dp)
+                                                                )
+                                                            }
+                                                            Column {
+                                                                Text(
+                                                                    text = "$uncategorizedCount to categorize",
+                                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                                    color = MaterialTheme.colorScheme.onTertiaryContainer
+                                                                )
+                                                                Text(
+                                                                    text = "Swipe into Needs vs. Wants in seconds →",
+                                                                    style = MaterialTheme.typography.bodySmall,
+                                                                    color = MaterialTheme.colorScheme.onTertiaryContainer.copy(alpha = 0.8f)
+                                                                )
+                                                            }
+                                                        }
+                                                        Icon(
+                                                            Icons.Filled.ChevronRight,
+                                                            contentDescription = null,
+                                                            tint = MaterialTheme.colorScheme.onTertiaryContainer
+                                                        )
+                                                    }
+                                                }
+                                            }
+
+                                            if (showMissingReceiptsBanner && missingReceipts.isNotEmpty()) {
+                                                Card(
+                                                    modifier = Modifier.fillMaxWidth(),
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    colors = CardDefaults.cardColors(
+                                                        containerColor = MaterialTheme.colorScheme.secondaryContainer
+                                                    )
+                                                ) {
+                                                    Column(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(16.dp),
+                                                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                                                    ) {
+                                                        Row(
+                                                            modifier = Modifier.fillMaxWidth(),
+                                                            horizontalArrangement = Arrangement.SpaceBetween,
                                                             verticalAlignment = Alignment.CenterVertically
                                                         ) {
-                                                            FilledTonalButton(
-                                                                onClick = { selectedTransactionForDetail = tx },
-                                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                                                shape = RoundedCornerShape(8.dp),
-                                                                modifier = Modifier.height(32.dp)
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                                modifier = Modifier.weight(1f)
                                                             ) {
-                                                                Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(14.dp))
-                                                                Spacer(modifier = Modifier.width(4.dp))
-                                                                Text("Scan", style = MaterialTheme.typography.labelSmall)
+                                                                Text("🧾", fontSize = 20.sp)
+                                                                Column {
+                                                                    Text(
+                                                                        text = "Attach Receipts (${missingReceipts.size} recent)",
+                                                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                                                    )
+                                                                    Text(
+                                                                        text = "Auto-track grocery & fuel costs for recent card spends",
+                                                                        style = MaterialTheme.typography.bodySmall,
+                                                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                                                                    )
+                                                                }
                                                             }
-                                                            OutlinedButton(
-                                                                onClick = { viewModel.markNoReceiptNeeded(tx.id) },
-                                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                                                                shape = RoundedCornerShape(8.dp),
-                                                                modifier = Modifier.height(32.dp)
-                                                            ) {
-                                                                Text("No Receipt", style = MaterialTheme.typography.labelSmall)
+                                                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                                                TextButton(
+                                                                    onClick = { viewModel.dismissMissingReceiptsBanner(markAllAsNoReceipt = true) },
+                                                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                                                ) {
+                                                                    Text("Dismiss All", style = MaterialTheme.typography.labelSmall)
+                                                                }
+                                                                IconButton(onClick = { viewModel.dismissMissingReceiptsBanner(markAllAsNoReceipt = true) }) {
+                                                                    Icon(
+                                                                        Icons.Default.Close,
+                                                                        contentDescription = "Dismiss",
+                                                                        tint = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.6f),
+                                                                        modifier = Modifier.size(18.dp)
+                                                                    )
+                                                                }
+                                                            }
+                                                        }
+
+                                                        LazyRow(
+                                                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                                            contentPadding = PaddingValues(vertical = 4.dp)
+                                                        ) {
+                                                            items(missingReceipts, key = { it.id }) { tx ->
+                                                                Surface(
+                                                                    shape = RoundedCornerShape(12.dp),
+                                                                    color = MaterialTheme.colorScheme.surface,
+                                                                    modifier = Modifier.clickable { selectedTransactionForDetail = tx }
+                                                                ) {
+                                                                    Row(
+                                                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                                                        verticalAlignment = Alignment.CenterVertically,
+                                                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                                                    ) {
+                                                                        Column(modifier = Modifier.widthIn(max = 140.dp)) {
+                                                                            Text(
+                                                                                text = tx.merchant,
+                                                                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                                                                                color = MaterialTheme.colorScheme.onSurface,
+                                                                                maxLines = 1,
+                                                                                overflow = TextOverflow.Ellipsis
+                                                                            )
+                                                                            Text(
+                                                                                text = "${currencyFormat.format(tx.amount)} • ${formatTimestamp(tx.timestampMillis)}",
+                                                                                style = MaterialTheme.typography.labelSmall,
+                                                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                                maxLines = 1,
+                                                                                softWrap = false,
+                                                                                overflow = TextOverflow.Ellipsis
+                                                                            )
+                                                                        }
+                                                                        Row(
+                                                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                                                            verticalAlignment = Alignment.CenterVertically
+                                                                        ) {
+                                                                            FilledTonalButton(
+                                                                                onClick = { selectedTransactionForDetail = tx },
+                                                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                                                shape = RoundedCornerShape(8.dp),
+                                                                                modifier = Modifier.height(32.dp)
+                                                                            ) {
+                                                                                Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(14.dp))
+                                                                                Spacer(modifier = Modifier.width(4.dp))
+                                                                                Text("Scan", style = MaterialTheme.typography.labelSmall)
+                                                                            }
+                                                                            OutlinedButton(
+                                                                                onClick = { viewModel.markNoReceiptNeeded(tx.id) },
+                                                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                                                                                shape = RoundedCornerShape(8.dp),
+                                                                                modifier = Modifier.height(32.dp)
+                                                                            ) {
+                                                                                Text("No Receipt", style = MaterialTheme.typography.labelSmall)
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                }
                                                             }
                                                         }
                                                     }
@@ -522,181 +558,243 @@ fun DashboardScreen(
                                         }
                                     }
                                 }
-                            }
-                        }
 
-
-                        // Quick Stats Row: Spending vs Debt
-                        item {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(12.dp)
-                            ) {
-                                // Monthly Spending Card (tapping switches to Charts & Trends)
-                                Card(
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant
-                                    ),
-                                    onClick = { selectedDashboardTab = DashboardTab.ANALYTICS }
-                                ) {
-                                    Column(modifier = Modifier.padding(16.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Text(
-                                                text = "This Month",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Icon(
-                                                Icons.Default.PieChart,
-                                                contentDescription = "View charts",
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = currencyFormat.format(monthlySpend),
-                                            style = MaterialTheme.typography.titleLarge.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                color = MaterialTheme.colorScheme.onSurface
-                                            )
-                                        )
-                                        Text(
-                                            text = "Tap for charts →",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.primary
-                                        )
-                                    }
-                                }
-
-                                // Total Debt Card
-                                Card(
-                                    modifier = Modifier.weight(1f),
-                                    shape = RoundedCornerShape(16.dp),
-                                    colors = CardDefaults.cardColors(
-                                        containerColor = MaterialTheme.colorScheme.surfaceVariant
-                                    ),
-                                    onClick = onNavigateToDebts
-                                ) {
-                                    Column(modifier = Modifier.padding(16.dp)) {
-                                        Row(
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.SpaceBetween,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Text(
-                                                text = "Total Debt",
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                            Icon(
-                                                Icons.Default.CreditCard,
-                                                contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.primary,
-                                                modifier = Modifier.size(16.dp)
-                                            )
-                                        }
-                                        Spacer(modifier = Modifier.height(4.dp))
-                                        Text(
-                                            text = currencyFormat.format(totalDebt),
-                                            style = MaterialTheme.typography.titleLarge.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                color = if (totalDebt > 0) ColorExpense else ColorIncome
-                                            )
-                                        )
-                                        Text(
-                                            text = "Active balances",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        // Top Spending Categories
-                        if (categoryTotals.isNotEmpty()) {
-                            item {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    Text(
-                                        text = "Top Spending Categories",
-                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                HomeModuleType.CASH_BUFFER_QUICK -> {
+                                    CashBufferQuickCard(
+                                        bufferState = cashBufferState,
+                                        currencyFormat = currencyFormat,
+                                        onReconcile = { showReconcileDialog = true },
+                                        onAddTransaction = onNavigateToAddTransaction
                                     )
-                                    TextButton(onClick = { selectedDashboardTab = DashboardTab.ANALYTICS }) {
-                                        Text("See Charts")
-                                    }
                                 }
-                                Spacer(modifier = Modifier.height(4.dp))
-                                LazyRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    items(categoryTotals.take(5)) { cat ->
-                                        CategoryChip(
-                                            categoryTotal = cat,
-                                            currencyFormat = currencyFormat,
-                                            isSelected = selectedCategory == cat.category,
-                                            onClick = { viewModel.onCategorySelect(cat.category) }
-                                        )
-                                    }
-                                }
-                            }
-                        }
 
-                        // Recent Activity Preview (Executive Financial Outlook)
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(16.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                                )
-                            ) {
-                                Column(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(16.dp),
-                                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                                ) {
+                                HomeModuleType.SAFE_TO_SPEND -> {
+                                    SafeToSpendHomeCard(
+                                        status = safeToSpendStatus,
+                                        currencyFormat = currencyFormat,
+                                        onClick = { onNavigateToCashFlow(false) }
+                                    )
+                                }
+
+                                HomeModuleType.BILLS_THIS_CHECK -> {
+                                    BillsThisCheckHomeCard(
+                                        state = billsThisCheck,
+                                        currencyFormat = currencyFormat,
+                                        onToggleBillPaid = { bill, date -> viewModel.toggleBillPaid(bill, date) },
+                                        onToggleDebtPaid = { debt, date -> viewModel.toggleDebtPaid(debt, date) },
+                                        onOpenCashFlow = { onNavigateToCashFlow(false) }
+                                    )
+                                }
+
+                                HomeModuleType.STOCK_PRICES_PORTFOLIO -> {
+                                    StockWatchlistHomeCard(
+                                        state = stockWatchlistState,
+                                        currencyFormat = currencyFormat,
+                                        onRefresh = { viewModel.refreshStockPrices() },
+                                        onAddTicker = { ticker -> viewModel.addWatchlistTicker(ticker) },
+                                        onOpenInvest = onNavigateToInvest
+                                    )
+                                }
+
+                                HomeModuleType.PROJECTED_VALUES -> {
+                                    ProjectedValuesHomeCard(
+                                        state = projectedValuesState,
+                                        currencyFormat = currencyFormat,
+                                        onOpenInvest = onNavigateToInvest
+                                    )
+                                }
+
+                                HomeModuleType.QUICK_STATS_SPEND_DEBT -> {
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
-                                        horizontalArrangement = Arrangement.SpaceBetween,
-                                        verticalAlignment = Alignment.CenterVertically
+                                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                                     ) {
-                                        Text(
-                                            text = "Recent Activity",
-                                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                                        )
-                                        TextButton(onClick = { onNavigateToCashFlow(true) }) {
-                                            Text("View All in Cash Flow →")
+                                        Card(
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(16.dp),
+                                            colors = CardDefaults.cardColors(
+                                                containerColor = MaterialTheme.colorScheme.surfaceVariant
+                                            ),
+                                            onClick = { selectedDashboardTab = DashboardTab.ANALYTICS }
+                                        ) {
+                                            Column(modifier = Modifier.padding(16.dp)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(
+                                                        text = "This Month",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Icon(
+                                                        Icons.Default.PieChart,
+                                                        contentDescription = "View charts",
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = currencyFormat.format(monthlySpend),
+                                                    style = MaterialTheme.typography.titleLarge.copy(
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = MaterialTheme.colorScheme.onSurface
+                                                    )
+                                                )
+                                                Text(
+                                                    text = "Tap for charts →",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.primary
+                                                )
+                                            }
                                         }
-                                    }
 
-                                    if (recentTransactions.isEmpty()) {
-                                        Text(
-                                            text = "No recent transactions yet.",
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.outline
-                                        )
-                                    } else {
-                                        recentTransactions.take(3).forEach { transaction ->
-                                            TransactionItemRow(
-                                                transaction = transaction,
-                                                currencyFormat = currencyFormat,
-                                                modifier = Modifier.clickable { selectedTransactionForDetail = transaction }
-                                            )
+                                        Card(
+                                            modifier = Modifier.weight(1f),
+                                            shape = RoundedCornerShape(16.dp),
+                                            colors = CardDefaults.cardColors(
+                                                containerColor = MaterialTheme.colorScheme.surfaceVariant
+                                            ),
+                                            onClick = onNavigateToDebts
+                                        ) {
+                                            Column(modifier = Modifier.padding(16.dp)) {
+                                                Row(
+                                                    verticalAlignment = Alignment.CenterVertically,
+                                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                                    modifier = Modifier.fillMaxWidth()
+                                                ) {
+                                                    Text(
+                                                        text = "Total Debt",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    Icon(
+                                                        Icons.Default.CreditCard,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.primary,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                                Spacer(modifier = Modifier.height(4.dp))
+                                                Text(
+                                                    text = currencyFormat.format(totalDebt),
+                                                    style = MaterialTheme.typography.titleLarge.copy(
+                                                        fontWeight = FontWeight.Bold,
+                                                        color = if (totalDebt > 0) ColorExpense else ColorIncome
+                                                    )
+                                                )
+                                                Text(
+                                                    text = "Active balances",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
                                         }
                                     }
                                 }
+
+                                HomeModuleType.TOP_CATEGORIES -> {
+                                    if (categoryTotals.isNotEmpty()) {
+                                        Column {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Top Spending Categories",
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                                )
+                                                TextButton(onClick = { selectedDashboardTab = DashboardTab.ANALYTICS }) {
+                                                    Text("See Charts")
+                                                }
+                                            }
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            LazyRow(
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                            ) {
+                                                items(categoryTotals.take(5)) { cat ->
+                                                    CategoryChip(
+                                                        categoryTotal = cat,
+                                                        currencyFormat = currencyFormat,
+                                                        isSelected = selectedCategory == cat.category,
+                                                        onClick = { viewModel.onCategorySelect(cat.category) }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                HomeModuleType.DEBT_PROGRESS -> {
+                                    DebtFocusHomeCard(
+                                        debts = debtsList,
+                                        totalDebt = totalDebt,
+                                        currencyFormat = currencyFormat,
+                                        onNavigateToDebts = onNavigateToDebts
+                                    )
+                                }
+
+                                HomeModuleType.RECENT_ACTIVITY -> {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        shape = RoundedCornerShape(16.dp),
+                                        colors = CardDefaults.cardColors(
+                                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                                        )
+                                    ) {
+                                        Column(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(16.dp),
+                                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Recent Activity",
+                                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                                )
+                                                TextButton(onClick = { onNavigateToCashFlow(true) }) {
+                                                    Text("View All in Cash Flow →")
+                                                }
+                                            }
+
+                                            if (recentTransactions.isEmpty()) {
+                                                Text(
+                                                    text = "No recent transactions yet.",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.outline
+                                                )
+                                            } else {
+                                                recentTransactions.take(3).forEach { transaction ->
+                                                    TransactionItemRow(
+                                                        transaction = transaction,
+                                                        currencyFormat = currencyFormat,
+                                                        modifier = Modifier.clickable { selectedTransactionForDetail = transaction }
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        item {
+                            OutlinedButton(
+                                onClick = { showCustomizeModulesSheet = true },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(14.dp)
+                            ) {
+                                Icon(Icons.Default.DashboardCustomize, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(8.dp))
+                                Text("Add or Customize Home Modules")
                             }
                         }
 
@@ -811,11 +909,24 @@ fun DashboardScreen(
     if (showReconcileDialog) {
         ReconcileCashBalanceDialog(
             currentBalance = currentCashBalance,
+            bufferState = cashBufferState,
             onDismiss = { showReconcileDialog = false },
             onSave = { newBal ->
                 viewModel.updateCurrentCashBalance(newBal)
                 showReconcileDialog = false
             }
+        )
+    }
+
+    if (showCustomizeModulesSheet) {
+        HomeModulesCustomizeSheet(
+            activeModules = homeModules,
+            onAddModule = { viewModel.addHomeModule(it) },
+            onRemoveModule = { viewModel.removeHomeModule(it) },
+            onMoveUp = { viewModel.moveHomeModuleUp(it) },
+            onMoveDown = { viewModel.moveHomeModuleDown(it) },
+            onResetDefaults = { viewModel.resetHomeModules() },
+            onDismiss = { showCustomizeModulesSheet = false }
         )
     }
 }
@@ -1613,10 +1724,12 @@ fun formatTimestamp(millis: Long): String {
 @Composable
 fun ReconcileCashBalanceDialog(
     currentBalance: Double,
+    bufferState: LiveCashBufferState? = null,
     onDismiss: () -> Unit,
     onSave: (Double) -> Unit
 ) {
     var balanceText by remember { mutableStateOf(if (currentBalance == 0.0) "" else "%.2f".format(Locale.US, currentBalance)) }
+    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1629,10 +1742,36 @@ fun ReconcileCashBalanceDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
-                    text = "Enter your current checking or bank cash balance to track your real-time cash runway and end-of-month financial outlook.",
+                    text = "Your buffer automatically decreases as you spend money and increases when you receive income or refunds. Enter your actual checking balance below to set a fresh baseline.",
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+                if (bufferState != null && bufferState.anchorTimestampMillis > 0L) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = "Last Reconciled: ${currencyFormat.format(bufferState.anchorBalance)}",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            Text(
+                                text = "Income: +${currencyFormat.format(bufferState.postAnchorIncome)} • Spent: -${currencyFormat.format(bufferState.postAnchorSpending)}",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            Text(
+                                text = "Live Buffer: ${currencyFormat.format(bufferState.liveBalance)}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = balanceText,
                     onValueChange = { balanceText = it },
