@@ -258,6 +258,8 @@ class DebtSingleCycleTest {
             anchorPayDateEpochDay = LocalDate.of(2026, 11, 6).toEpochDay()
         )
 
+        val simulatedToday = LocalDate.of(2026, 11, 5)
+
         // Current month (November 2026):
         // Restitution is marked as paid for this month, car debt is unpaid (362.0)
         val novGlimpse = PaycheckCalculator.calculateMonthlyGlimpse(
@@ -267,7 +269,8 @@ class DebtSingleCycleTest {
             debts = listOf(carDebt, restitutionDebt),
             config = config,
             anchorPayDate = LocalDate.of(2026, 11, 6),
-            currentTakeHomePay = 2000.0
+            currentTakeHomePay = 2000.0,
+            currentDate = simulatedToday
         )
 
         assertEquals("Total debts should include both cars and restitution (362 + 150 = 512)", 512.0, novGlimpse.totalDebts, 0.01)
@@ -282,7 +285,8 @@ class DebtSingleCycleTest {
             debts = listOf(carDebt, restitutionDebt),
             config = config,
             anchorPayDate = LocalDate.of(2026, 11, 6),
-            currentTakeHomePay = 2000.0
+            currentTakeHomePay = 2000.0,
+            currentDate = simulatedToday
         )
 
         assertEquals("December total debts should be 512.0", 512.0, decGlimpse.totalDebts, 0.01)
@@ -296,7 +300,8 @@ class DebtSingleCycleTest {
             debts = listOf(carDebt, restitutionDebt),
             config = config,
             anchorPayDate = LocalDate.of(2026, 11, 6),
-            currentTakeHomePay = 2000.0
+            currentTakeHomePay = 2000.0,
+            currentDate = simulatedToday
         )
 
         assertEquals("January unpaid debts MUST be 512.0", 512.0, janGlimpse.unpaidDebts, 0.01)

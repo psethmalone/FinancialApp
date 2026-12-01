@@ -950,10 +950,11 @@ object PaycheckCalculator {
         debts: List<Debt>,
         config: PaycheckConfig,
         anchorPayDate: LocalDate,
-        currentTakeHomePay: Double = config.typicalTakeHomePay
+        currentTakeHomePay: Double = config.typicalTakeHomePay,
+        currentDate: LocalDate = LocalDate.now()
     ): MonthlyGlimpse {
         val payDays = getPayDatesForMonth(year, month, anchorPayDate, config.frequency)
-        val isCurrentMonth = LocalDate.now().year == year && LocalDate.now().monthValue == month
+        val isCurrentMonth = currentDate.year == year && currentDate.monthValue == month
         val estimatedIncome = if (isCurrentMonth) {
             if (payDays.isNotEmpty()) {
                 currentTakeHomePay + (payDays.size - 1) * config.typicalTakeHomePay
@@ -973,13 +974,13 @@ object PaycheckCalculator {
         val unpaidBills = bills.filter {
             val dueDay = minOf(it.dueDayOfMonth, daysInMonth)
             val dueDate = LocalDate.of(year, month, dueDay)
-            !it.isPaidForDate(dueDate)
+            !it.isPaidForDate(dueDate, currentDate)
         }.sumOf { it.amount }
 
         val unpaidDebts = debts.filter {
             val dueDay = minOf(it.dueDayOfMonth, daysInMonth)
             val dueDate = LocalDate.of(year, month, dueDay)
-            it.currentBalance > 0.0 && !it.isPaidForDate(dueDate)
+            it.currentBalance > 0.0 && !it.isPaidForDate(dueDate, currentDate)
         }.sumOf { it.minimumPayment }
         val unpaidObligations = unpaidBills + unpaidDebts
 
