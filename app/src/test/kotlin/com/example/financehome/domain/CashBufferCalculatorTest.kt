@@ -68,4 +68,22 @@ class CashBufferCalculatorTest {
         val afterDelete = CashBufferCalculator.calculateLiveBuffer(snapshot, emptyList())
         assertEquals(500.0, afterDelete.liveBalance, 0.001)
     }
+
+    @Test
+    fun nullTransactionTypeInCorruptedRowIsIgnoredSafely() {
+        val anchorTime = 1_000_000L
+        val snapshot = CashBufferSnapshot(anchorBalance = 500.0, anchorTimestampMillis = anchorTime)
+        val validSpend = makeTx("tx1", 40.0, TransactionType.DEBIT, 1_001_000L)
+        val corrupted = makeTx("tx2", 99.0, TransactionType.DEBIT, 1_002_000L)
+
+        // Simulate legacy Room row with null type via reflection
+        val field = Transaction::class.java.getDeclaredField("type")
+        field.isAccessible = true
+        field.set(corrupted, null)
+
+        val result = CashBufferCalculator.calculateLiveBuffer(snapshot, listOf(validSpend, corrupted))
+        assertEquals(460.0, result.liveBalance, 0.001)
+        assertEquals(40.0, result.postAnchorSpending, 0.001)
+        assertEquals(0.0, result.postAnchorIncome, 0.001)
+    }
 }

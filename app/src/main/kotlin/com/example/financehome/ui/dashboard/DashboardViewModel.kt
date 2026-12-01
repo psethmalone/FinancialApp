@@ -296,11 +296,6 @@ class DashboardViewModel @Inject constructor(
             initialValue = AnalyticsEngine.generateReport(emptyList(), AnalyticsPeriod.THIS_MONTH)
         )
 
-    init {
-        checkUpdatesOnStartup()
-        refreshStockPrices()
-    }
-
     // ── Modular Dashboard States ───────────────────────────────────────────────
 
     val billsThisCheck: StateFlow<BillsThisCheckState> =
@@ -424,6 +419,8 @@ class DashboardViewModel @Inject constructor(
                     _livePrices.value = _livePrices.value + updated
                     _lastStockRefreshMillis.value = System.currentTimeMillis()
                 }
+            } catch (_: Exception) {
+                // Fall back cleanly to cached or baseline prices if refresh fails
             } finally {
                 _isRefreshingStocks.value = false
             }
@@ -708,6 +705,13 @@ class DashboardViewModel @Inject constructor(
             started = SharingStarted.WhileSubscribed(5000),
             initialValue = 0.0
         )
+
+    // Keep init after all property and StateFlow declarations so viewModelScope launches
+    // cannot observe uninitialized backing fields on Dispatchers.Main.immediate.
+    init {
+        checkUpdatesOnStartup()
+        refreshStockPrices()
+    }
 
     fun getReceiptItems(transactionId: String): Flow<List<ReceiptItem>> =
         receiptRepo.getReceiptItems(transactionId)

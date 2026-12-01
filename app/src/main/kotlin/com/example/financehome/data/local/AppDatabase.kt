@@ -293,5 +293,15 @@ abstract class AppDatabase : RoomDatabase() {
                 instance
             }
         }
+
+        internal fun resetInstanceForTesting() {
+            synchronized(this) {
+                try {
+                    INSTANCE?.close()
+                } catch (_: Exception) {
+                }
+                INSTANCE = null
+            }
+        }
     }
 }

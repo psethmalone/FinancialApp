@@ -39,8 +39,6 @@ import com.example.financehome.ui.settings.ManageRulesScreen
 import com.example.financehome.ui.settings.ManageRulesViewModel
 import com.example.financehome.ui.settings.SettingsScreen
 import com.example.financehome.ui.settings.SettingsViewModel
-import android.content.Context
-import androidx.compose.ui.platform.LocalContext
 import com.example.financehome.ui.onboarding.OnboardingMode
 import com.example.financehome.ui.onboarding.OnboardingScreen
 import com.example.financehome.ui.onboarding.OnboardingViewModel
@@ -86,11 +84,8 @@ fun AppNavigation(
     val manageRulesViewModel: ManageRulesViewModel = viewModel()
     val onboardingViewModel: OnboardingViewModel = viewModel()
 
-    val context = LocalContext.current
-    val onboardingPrefs = remember { context.getSharedPreferences("finance_onboarding_prefs", Context.MODE_PRIVATE) }
     var hasCompletedOnboarding by remember {
-        val completed = onboardingPrefs.getBoolean("has_completed_onboarding", false)
-        mutableStateOf(completed)
+        mutableStateOf(onboardingViewModel.hasCompletedOnboarding())
     }
     var showOnboardingScreen by remember { mutableStateOf(false) }
 

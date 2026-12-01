@@ -82,13 +82,6 @@ class MainActivity : ComponentActivity() {
                 ) {
                     val crashLog = remember { mutableStateOf(CrashHandler.getLastCrash(this@MainActivity)) }
 
-                    AppNavigation(
-                        pendingTransactionId = pendingTransactionId.value,
-                        onClearPendingTransaction = { pendingTransactionId.value = null },
-                        initialTabName = pendingInitialTab.value,
-                        onClearInitialTab = { pendingInitialTab.value = null }
-                    )
-
                     if (crashLog.value != null) {
                         CrashReportDialog(
                             crashLog = crashLog.value!!,
@@ -102,6 +95,13 @@ class MainActivity : ComponentActivity() {
                                 clipboard.setPrimaryClip(clip)
                                 Toast.makeText(this@MainActivity, "Crash report copied to clipboard", Toast.LENGTH_SHORT).show()
                             }
+                        )
+                    } else {
+                        AppNavigation(
+                            pendingTransactionId = pendingTransactionId.value,
+                            onClearPendingTransaction = { pendingTransactionId.value = null },
+                            initialTabName = pendingInitialTab.value,
+                            onClearInitialTab = { pendingInitialTab.value = null }
                         )
                     }
                 }

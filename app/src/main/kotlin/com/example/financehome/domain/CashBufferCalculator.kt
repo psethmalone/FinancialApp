@@ -34,9 +34,10 @@ object CashBufferCalculator {
             if (tx.timestampMillis <= snapshot.anchorTimestampMillis) continue
             if (tx.isInternalTransfer()) continue
 
-            when (tx.type) {
+            when (tx.type as TransactionType?) {
                 TransactionType.CREDIT -> income += tx.amount
                 TransactionType.DEBIT -> spending += tx.amount
+                null -> Unit
             }
         }
 

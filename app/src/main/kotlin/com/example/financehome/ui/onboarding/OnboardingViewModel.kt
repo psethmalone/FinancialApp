@@ -96,6 +96,8 @@ class OnboardingViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(mode = mode)
     }
 
+    fun hasCompletedOnboarding(): Boolean = backupManager.hasCompletedOnboarding()
+
     private fun loadExistingData() {
         viewModelScope.launch {
             val paycheck = billRepo.paycheckConfig.value

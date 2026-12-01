@@ -17,6 +17,7 @@ import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.widget.WidgetUpdateHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -25,6 +26,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
@@ -49,7 +51,8 @@ class BillRepository @Inject constructor(
     private val prefs: SharedPreferences =
         context.getSharedPreferences("finance_paycheck_prefs", Context.MODE_PRIVATE)
 
-    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val repoExceptionHandler = CoroutineExceptionHandler { _, _ -> }
+    private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + repoExceptionHandler)
 
     companion object {
         private const val KEY_FREQUENCY = "pay_frequency"
@@ -69,6 +72,9 @@ class BillRepository @Inject constructor(
             CashBufferCalculator.calculateLiveBuffer(snapshot, txs)
         }.onEach {
             WidgetUpdateHelper.refreshAllWidgets(context)
+        }.catch {
+            val snap = _cashBufferSnapshot.value
+            emit(LiveCashBufferState(anchorBalance = snap.anchorBalance, anchorTimestampMillis = snap.anchorTimestampMillis, liveBalance = snap.anchorBalance))
         }.stateIn(
             scope = repoScope,
             started = SharingStarted.Eagerly,
