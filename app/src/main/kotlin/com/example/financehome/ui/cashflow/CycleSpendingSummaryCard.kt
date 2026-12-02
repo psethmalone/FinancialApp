@@ -4,13 +4,16 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.DateRange
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.OpenInFull
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material.icons.filled.ShoppingCart
 import androidx.compose.material.icons.filled.WorkOutline
@@ -19,7 +22,6 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -36,6 +38,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CycleSpendingSummaryCard(
     summary: CycleFinancialSummary,
@@ -56,7 +59,7 @@ fun CycleSpendingSummaryCard(
             .sortedByDescending { it.first.timestampMillis }
     }
     var showTransactions by remember(summary.windowLabel) { mutableStateOf(allWindowTxs.isNotEmpty()) }
-    var showAllTransactions by remember(summary.windowLabel) { mutableStateOf(false) }
+    var showAllTransactionsSheet by remember(summary.windowLabel) { mutableStateOf(false) }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -351,7 +354,7 @@ fun CycleSpendingSummaryCard(
             } else {
                 AnimatedVisibility(visible = showTransactions) {
                     val dateFormat = remember { SimpleDateFormat("MMM d", Locale.US) }
-                    val displayed = if (showAllTransactions) allWindowTxs else allWindowTxs.take(5)
+                    val displayed = allWindowTxs.take(3)
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
@@ -364,7 +367,7 @@ fun CycleSpendingSummaryCard(
                             verticalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
                             Text(
-                                text = "WINDOW TRANSACTIONS (TAP TO EDIT)",
+                                text = "WINDOW PREVIEW (TAP TO EDIT)",
                                 style = MaterialTheme.typography.labelSmall.copy(
                                     fontWeight = FontWeight.Bold,
                                     letterSpacing = 0.5.sp,
@@ -436,15 +439,75 @@ fun CycleSpendingSummaryCard(
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
                                 }
                             }
-                            if (allWindowTxs.size > 5) {
+                            if (allWindowTxs.size > 3) {
                                 TextButton(
-                                    onClick = { showAllTransactions = !showAllTransactions },
+                                    onClick = { showAllTransactionsSheet = true },
                                     modifier = Modifier.align(Alignment.CenterHorizontally),
                                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
                                 ) {
+                                    Icon(Icons.Default.OpenInFull, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(6.dp))
                                     Text(
-                                        text = if (showAllTransactions) "Show Fewer" else "Show All ${allWindowTxs.size} Transactions",
+                                        text = "Inspect All ${allWindowTxs.size} Window Transactions",
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (showAllTransactionsSheet) {
+                val dateFormat = remember { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
+                ModalBottomSheet(
+                    onDismissRequest = { showAllTransactionsSheet = false },
+                    sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 20.dp)
+                            .padding(bottom = 32.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "${summary.windowLabel} (${allWindowTxs.size})",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        allWindowTxs.forEach { (tx, bucket) ->
+                            val isCredit = tx.type == TransactionType.CREDIT
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .clickable {
+                                        showAllTransactionsSheet = false
+                                        onTransactionClick(tx)
+                                    }
+                            ) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(tx.merchant.ifBlank { tx.category }, style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold))
+                                        Text(
+                                            text = "${dateFormat.format(Date(tx.timestampMillis))} • $bucket • ${tx.category}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Text(
+                                        text = (if (isCredit) "+" else "-") + currencyFormat.format(tx.amount),
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = if (isCredit) ColorIncome else MaterialTheme.colorScheme.onSurface
                                     )
                                 }
                             }

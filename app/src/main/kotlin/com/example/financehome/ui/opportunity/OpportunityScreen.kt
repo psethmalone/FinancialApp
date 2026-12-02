@@ -44,37 +44,34 @@ fun OpportunityScreen(
     viewModel: OpportunityViewModel,
     modifier: Modifier = Modifier
 ) {
+    val uiState by viewModel.uiState.collectAsState()
     var selectedTabIndex by remember { mutableIntStateOf(0) }
     val tabTitles = listOf("Real Portfolio", "Fake Portfolio ('What If')", "Projections")
 
-    // Real Portfolio state
-    val portfolioHoldings by viewModel.portfolioHoldings.collectAsState()
-    val portfolioSummary by viewModel.portfolioSummary.collectAsState()
-    val portfolioTrades by viewModel.portfolioTrades.collectAsState()
-    val isRefreshingPortfolio by viewModel.isRefreshingPortfolio.collectAsState()
     var showAddTradeDialog by remember { mutableStateOf(false) }
     var showSetHoldingDialog by remember { mutableStateOf(false) }
 
-    // Fake Portfolio / What If state
-    val selectedTicker by viewModel.selectedTicker.collectAsState()
-    val availableAssets by viewModel.availableAssets.collectAsState()
-    val phantomItems by viewModel.phantomItems.collectAsState()
-    val isRefreshingPrices by viewModel.isRefreshingPrices.collectAsState()
-    val totalSpent by viewModel.totalSpentOnDiscretionary.collectAsState()
-    val totalPhantomVal by viewModel.totalPhantomValue.collectAsState()
-    val totalMissedGainLoss by viewModel.totalMissedGainLoss.collectAsState()
-    val monthlyCohorts by viewModel.monthlyCohorts.collectAsState()
+    val portfolioHoldings = uiState.portfolioHoldings
+    val portfolioSummary = uiState.portfolioSummary
+    val portfolioTrades = uiState.portfolioTrades
+    val isRefreshingPortfolio = uiState.isRefreshingPortfolio
 
-    // Projections state
-    val assumedReturn by viewModel.assumedAnnualReturn.collectAsState()
-    val simulatedMonthly by viewModel.simulatedMonthlyContribution.collectAsState()
-    val actualMonthlySpend by viewModel.thisMonthDiscretionarySpend.collectAsState()
-    val projections by viewModel.projections.collectAsState()
-    val projectionFunds by viewModel.projectionIndexOptions.collectAsState()
-    val selectedProjectionTicker by viewModel.selectedProjectionTicker.collectAsState()
-    val includePortfolio by viewModel.includePortfolioInProjections.collectAsState()
+    val phantomItems = uiState.phantomItems
+    val isRefreshingPrices = uiState.isRefreshingPrices
+    val totalSpent = uiState.totalSpentOnDiscretionary
+    val totalPhantomVal = uiState.totalPhantomValue
+    val totalMissedGainLoss = uiState.totalMissedGainLoss
+    val monthlyCohorts = uiState.monthlyCohorts
 
-    val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)
+    val assumedReturn = uiState.assumedAnnualReturn
+    val simulatedMonthly = uiState.simulatedMonthlyContribution
+    val actualMonthlySpend = uiState.thisMonthDiscretionarySpend
+    val projections = uiState.projections
+    val projectionFunds = uiState.projectionIndexOptions
+    val selectedProjectionTicker = uiState.selectedProjectionTicker
+    val includePortfolio = uiState.includePortfolioInProjections
+
+    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
     var showAddFundDialog by remember { mutableStateOf(false) }
     var newFundTickerText by remember { mutableStateOf("") }
     var newFundReturnText by remember { mutableStateOf("10.0") }
@@ -86,7 +83,7 @@ fun OpportunityScreen(
                 actions = {
                     if (selectedTabIndex == 0) {
                         IconButton(
-                            onClick = { viewModel.refreshPortfolioPrices() },
+                            onClick = { viewModel.onEvent(OpportunityUiEvent.RefreshPortfolioPrices()) },
                             enabled = !isRefreshingPortfolio
                         ) {
                             if (isRefreshingPortfolio) {
@@ -100,7 +97,7 @@ fun OpportunityScreen(
                         }
                     } else if (selectedTabIndex == 1) {
                         IconButton(
-                            onClick = { viewModel.refreshPrices() },
+                            onClick = { viewModel.onEvent(OpportunityUiEvent.RefreshPrices) },
                             enabled = !isRefreshingPrices
                         ) {
                             if (isRefreshingPrices) {
@@ -187,11 +184,11 @@ fun OpportunityScreen(
                     trades = portfolioTrades,
                     isRefreshing = isRefreshingPortfolio,
                     currencyFormat = currencyFormat,
-                    onRefresh = { viewModel.refreshPortfolioPrices() },
+                    onRefresh = { viewModel.onEvent(OpportunityUiEvent.RefreshPortfolioPrices()) },
                     onAddTrade = { showAddTradeDialog = true },
                     onSetHolding = { showSetHoldingDialog = true },
-                    onDeleteHolding = { viewModel.deleteHolding(it) },
-                    onDeleteTrade = { viewModel.deleteTrade(it) }
+                    onDeleteHolding = { viewModel.onEvent(OpportunityUiEvent.DeleteHolding(it)) },
+                    onDeleteTrade = { viewModel.onEvent(OpportunityUiEvent.DeleteTrade(it)) }
                 )
                 1 -> RealMarketTrackingTab(
                     ticker = "SPY",
@@ -201,15 +198,19 @@ fun OpportunityScreen(
                     totalPhantomValue = totalPhantomVal,
                     totalGainLoss = totalMissedGainLoss,
                     currencyFormat = currencyFormat,
-                    onRefresh = { viewModel.refreshPrices() }
+                    onRefresh = { viewModel.onEvent(OpportunityUiEvent.RefreshPrices) }
                 )
                 2 -> LongTermProjectionsTab(
                     portfolioSummary = portfolioSummary,
                     includePortfolio = includePortfolio,
-                    onToggleIncludePortfolio = { viewModel.setIncludePortfolioInProjections(it) },
+                    onToggleIncludePortfolio = {
+                        viewModel.onEvent(OpportunityUiEvent.SetIncludePortfolioInProjections(it))
+                    },
                     indexFunds = projectionFunds,
                     selectedIndexTicker = selectedProjectionTicker,
-                    onSelectIndexFund = { viewModel.selectProjectionIndexFund(it) },
+                    onSelectIndexFund = {
+                        viewModel.onEvent(OpportunityUiEvent.SelectProjectionIndexFund(it))
+                    },
                     onOpenAddCustomFund = {
                         newFundTickerText = ""
                         newFundReturnText = String.format(Locale.US, "%.1f", assumedReturn * 100.0)
@@ -220,9 +221,11 @@ fun OpportunityScreen(
                     assumedReturn = assumedReturn,
                     projections = projections,
                     currencyFormat = currencyFormat,
-                    onMonthlyChange = { viewModel.setSimulatedMonthlyContribution(it) },
-                    onReturnChange = { viewModel.setAssumedReturn(it) },
-                    onUseActualSpend = { viewModel.useActualSpendForProjection() }
+                    onMonthlyChange = {
+                        viewModel.onEvent(OpportunityUiEvent.SetSimulatedMonthlyContribution(it))
+                    },
+                    onReturnChange = { viewModel.onEvent(OpportunityUiEvent.SetAssumedReturn(it)) },
+                    onUseActualSpend = { viewModel.onEvent(OpportunityUiEvent.UseActualSpendForProjection) }
                 )
             }
         }
@@ -260,7 +263,12 @@ fun OpportunityScreen(
                     onClick = {
                         if (newFundTickerText.isNotBlank()) {
                             val pct = newFundReturnText.toDoubleOrNull() ?: 10.0
-                            viewModel.addCustomProjectionIndexFund(newFundTickerText.trim(), pct)
+                            viewModel.onEvent(
+                                OpportunityUiEvent.AddCustomProjectionIndexFund(
+                                    newFundTickerText.trim(),
+                                    pct
+                                )
+                            )
                         }
                         showAddFundDialog = false
                     }
@@ -281,7 +289,7 @@ fun OpportunityScreen(
             currencyFormat = currencyFormat,
             onDismiss = { showAddTradeDialog = false },
             onConfirm = { ticker, action, shares, price, notes ->
-                viewModel.addManualTrade(ticker, action, shares, price, notes)
+                viewModel.onEvent(OpportunityUiEvent.AddManualTrade(ticker, action, shares, price, notes))
                 showAddTradeDialog = false
             }
         )
@@ -292,7 +300,7 @@ fun OpportunityScreen(
             currencyFormat = currencyFormat,
             onDismiss = { showSetHoldingDialog = false },
             onConfirm = { ticker, shares, avgCost ->
-                viewModel.setManualHolding(ticker, shares, avgCost)
+                viewModel.onEvent(OpportunityUiEvent.SetManualHolding(ticker, shares, avgCost))
                 showSetHoldingDialog = false
             }
         )

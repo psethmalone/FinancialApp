@@ -2,25 +2,19 @@ package com.example.financehome.ui.travel
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
-import com.example.financehome.data.model.RefundableExpenseEntity
-import com.example.financehome.data.model.TravelInfoRecordEntity
-import com.example.financehome.data.model.TravelWeekEntity
 import com.example.financehome.data.repository.TravelRepository
-import com.example.financehome.domain.TravelBonusMode
 import com.example.financehome.domain.TravelCalculator
-import com.example.financehome.domain.TravelDashboardSummary
 import com.example.financehome.domain.TravelInfoType
 import com.example.financehome.domain.TravelPayConfig
-import com.example.financehome.domain.TravelWeekBreakdown
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.time.LocalDate
 import javax.inject.Inject
 
 @HiltViewModel
@@ -28,215 +22,138 @@ class TravelViewModel @Inject constructor(
     private val travelRepo: TravelRepository
 ) : ViewModel() {
 
-    val travelPayConfig: StateFlow<TravelPayConfig> = travelRepo.travelPayConfig
+    private val infoSearchQuery = MutableStateFlow("")
+    private val selectedInfoType = MutableStateFlow<TravelInfoType?>(null)
 
-    val summary: StateFlow<TravelDashboardSummary> =
-        travelRepo.summary
+    private val recordsFilterFlow = combine(
+        travelRepo.travelInfoRecords,
+        infoSearchQuery,
+        selectedInfoType
+    ) { records, query, typeFilter ->
+        val trimmed = query.trim()
+        val filtered = records.filter { rec ->
+            val matchesType = typeFilter == null || TravelInfoType.fromString(rec.recordType) == typeFilter
+            val matchesQuery = trimmed.isBlank() ||
+                rec.title.contains(trimmed, ignoreCase = true) ||
+                rec.providerName.contains(trimmed, ignoreCase = true) ||
+                rec.confirmationCode.contains(trimmed, ignoreCase = true) ||
+                rec.ticketNumber.contains(trimmed, ignoreCase = true) ||
+                rec.travelDateText.contains(trimmed, ignoreCase = true) ||
+                rec.secondaryDetails.contains(trimmed, ignoreCase = true) ||
+                (rec.notes?.contains(trimmed, ignoreCase = true) == true)
+            matchesType && matchesQuery
+        }
+        Triple(query, typeFilter, filtered)
+    }
+
+    val uiState: StateFlow<TravelUiState> =
+        combine(
+            travelRepo.travelPayConfig,
+            travelRepo.summary,
+            travelRepo.travelWeeks,
+            travelRepo.refundableExpenses,
+            recordsFilterFlow
+        ) { config, summary, weeks, expenses, recordState ->
+            TravelUiState(
+                travelPayConfig = config,
+                summary = summary,
+                weekBreakdowns = weeks.map { TravelCalculator.calculateWeekBreakdown(it) },
+                refundableExpenses = expenses,
+                infoSearchQuery = recordState.first,
+                selectedInfoType = recordState.second,
+                filteredInfoRecords = recordState.third
+            )
+        }
+            .flowOn(Dispatchers.Default)
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000),
-                initialValue = TravelDashboardSummary()
+                initialValue = TravelUiState()
             )
 
-    val weekBreakdowns: StateFlow<List<TravelWeekBreakdown>> =
-        travelRepo.travelWeeks
-            .map { weeks -> weeks.map { TravelCalculator.calculateWeekBreakdown(it) } }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList()
-            )
-
-    val refundableExpenses: StateFlow<List<RefundableExpenseEntity>> =
-        travelRepo.refundableExpenses
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList()
-            )
-
-    val infoSearchQuery = MutableStateFlow("")
-    val selectedInfoType = MutableStateFlow<TravelInfoType?>(null)
-
-    val filteredInfoRecords: StateFlow<List<TravelInfoRecordEntity>> =
-        combine(travelRepo.travelInfoRecords, infoSearchQuery, selectedInfoType) { records, query, typeFilter ->
-            val trimmed = query.trim()
-            records.filter { rec ->
-                val matchesType = typeFilter == null || TravelInfoType.fromString(rec.recordType) == typeFilter
-                val matchesQuery = trimmed.isBlank() ||
-                    rec.title.contains(trimmed, ignoreCase = true) ||
-                    rec.providerName.contains(trimmed, ignoreCase = true) ||
-                    rec.confirmationCode.contains(trimmed, ignoreCase = true) ||
-                    rec.ticketNumber.contains(trimmed, ignoreCase = true) ||
-                    rec.travelDateText.contains(trimmed, ignoreCase = true) ||
-                    rec.secondaryDetails.contains(trimmed, ignoreCase = true) ||
-                    (rec.notes?.contains(trimmed, ignoreCase = true) == true)
-                matchesType && matchesQuery
+    fun onEvent(event: TravelUiEvent) {
+        when (event) {
+            is TravelUiEvent.UpdateInfoSearchQuery -> infoSearchQuery.value = event.query
+            is TravelUiEvent.SelectInfoType -> selectedInfoType.value = event.type
+            is TravelUiEvent.UpdateDefaultConfig -> {
+                travelRepo.updateTravelPayConfig(
+                    TravelPayConfig(
+                        dailyPerDiemRate = maxOf(0.0, event.dailyPerDiemRate),
+                        weeklyBonusRate = maxOf(0.0, event.weeklyBonusRate),
+                        bonusMode = event.bonusMode,
+                        targetDaysForFullBonus = event.targetDaysForFullBonus.coerceIn(1, 7),
+                        includeActiveTravelIncomeInPaycheck = event.includeActiveInPaycheck
+                    )
+                )
             }
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-
-    fun setInfoSearchQuery(query: String) {
-        infoSearchQuery.value = query
-    }
-
-    fun setSelectedInfoType(type: TravelInfoType?) {
-        selectedInfoType.value = type
-    }
-
-    fun updateDefaultConfig(
-        dailyPerDiemRate: Double,
-        weeklyBonusRate: Double,
-        bonusMode: TravelBonusMode,
-        targetDaysForFullBonus: Int,
-        includeActiveInPaycheck: Boolean
-    ) {
-        travelRepo.updateTravelPayConfig(
-            TravelPayConfig(
-                dailyPerDiemRate = maxOf(0.0, dailyPerDiemRate),
-                weeklyBonusRate = maxOf(0.0, weeklyBonusRate),
-                bonusMode = bonusMode,
-                targetDaysForFullBonus = targetDaysForFullBonus.coerceIn(1, 7),
-                includeActiveTravelIncomeInPaycheck = includeActiveInPaycheck
-            )
-        )
-    }
-
-    fun saveTravelWeek(
-        id: String? = null,
-        weekStartDate: LocalDate,
-        daysOut: Int,
-        perDiemDailyRate: Double,
-        weeklyBonusRate: Double,
-        bonusMode: TravelBonusMode,
-        targetDaysForFullBonus: Int,
-        bonusOverrideAmount: Double? = null,
-        isIncludedInPaycheck: Boolean = true,
-        isPaidOut: Boolean = false,
-        notes: String? = null
-    ) {
-        viewModelScope.launch {
-            travelRepo.saveTravelWeek(
-                id = id,
-                weekStartDate = weekStartDate,
-                daysOut = daysOut,
-                perDiemDailyRate = perDiemDailyRate,
-                weeklyBonusRate = weeklyBonusRate,
-                bonusMode = bonusMode,
-                targetDaysForFullBonus = targetDaysForFullBonus,
-                bonusOverrideAmount = bonusOverrideAmount,
-                isIncludedInPaycheck = isIncludedInPaycheck,
-                isPaidOut = isPaidOut,
-                notes = notes
-            )
-        }
-    }
-
-    fun adjustWeekDaysOut(week: TravelWeekEntity, delta: Int) {
-        viewModelScope.launch {
-            travelRepo.updateWeekDaysOut(week, (week.daysOut + delta).coerceIn(0, 7))
-        }
-    }
-
-    fun toggleWeekPaidOut(week: TravelWeekEntity) {
-        viewModelScope.launch {
-            travelRepo.toggleWeekPaidOut(week)
-        }
-    }
-
-    fun toggleWeekIncludedInPaycheck(week: TravelWeekEntity) {
-        viewModelScope.launch {
-            travelRepo.toggleWeekIncludedInPaycheck(week)
-        }
-    }
-
-    fun deleteTravelWeek(week: TravelWeekEntity) {
-        viewModelScope.launch {
-            travelRepo.deleteTravelWeek(week)
-        }
-    }
-
-    fun addRefundableExpense(
-        merchant: String,
-        amount: Double,
-        category: String,
-        tripName: String,
-        notes: String?,
-        alsoLogBankTransaction: Boolean
-    ) {
-        viewModelScope.launch {
-            travelRepo.addRefundableExpense(
-                merchant = merchant,
-                amount = amount,
-                category = category,
-                tripName = tripName,
-                notes = notes,
-                alsoLogBankTransaction = alsoLogBankTransaction
-            )
-        }
-    }
-
-    fun updateRefundableStatus(
-        expense: RefundableExpenseEntity,
-        newStatus: String,
-        alsoLogReimbursementCredit: Boolean = false
-    ) {
-        viewModelScope.launch {
-            travelRepo.updateRefundableStatus(
-                expense = expense,
-                newStatus = newStatus,
-                reimbursedAmount = expense.amount,
-                alsoLogReimbursementCredit = alsoLogReimbursementCredit
-            )
-        }
-    }
-
-    fun deleteRefundableExpense(expense: RefundableExpenseEntity) {
-        viewModelScope.launch {
-            travelRepo.deleteRefundableExpense(expense)
-        }
-    }
-
-    fun saveTravelInfoRecord(
-        id: String? = null,
-        recordType: TravelInfoType,
-        title: String,
-        providerName: String,
-        confirmationCode: String,
-        ticketNumber: String,
-        travelDateText: String,
-        secondaryDetails: String,
-        notes: String? = null,
-        isPinned: Boolean = false
-    ) {
-        viewModelScope.launch {
-            travelRepo.saveTravelInfoRecord(
-                id = id,
-                recordType = recordType,
-                title = title,
-                providerName = providerName,
-                confirmationCode = confirmationCode,
-                ticketNumber = ticketNumber,
-                travelDateText = travelDateText,
-                secondaryDetails = secondaryDetails,
-                notes = notes,
-                isPinned = isPinned
-            )
-        }
-    }
-
-    fun toggleTravelInfoPinned(record: TravelInfoRecordEntity) {
-        viewModelScope.launch {
-            travelRepo.toggleTravelInfoPinned(record)
-        }
-    }
-
-    fun deleteTravelInfo(record: TravelInfoRecordEntity) {
-        viewModelScope.launch {
-            travelRepo.deleteTravelInfo(record)
+            is TravelUiEvent.SaveTravelWeek -> viewModelScope.launch {
+                travelRepo.saveTravelWeek(
+                    id = event.id,
+                    weekStartDate = event.weekStartDate,
+                    daysOut = event.daysOut,
+                    perDiemDailyRate = event.perDiemDailyRate,
+                    weeklyBonusRate = event.weeklyBonusRate,
+                    bonusMode = event.bonusMode,
+                    targetDaysForFullBonus = event.targetDaysForFullBonus,
+                    bonusOverrideAmount = event.bonusOverrideAmount,
+                    isIncludedInPaycheck = event.isIncludedInPaycheck,
+                    isPaidOut = event.isPaidOut,
+                    notes = event.notes
+                )
+            }
+            is TravelUiEvent.AdjustWeekDaysOut -> viewModelScope.launch {
+                travelRepo.updateWeekDaysOut(event.week, (event.week.daysOut + event.delta).coerceIn(0, 7))
+            }
+            is TravelUiEvent.ToggleWeekPaidOut -> viewModelScope.launch {
+                travelRepo.toggleWeekPaidOut(event.week)
+            }
+            is TravelUiEvent.ToggleWeekIncludedInPaycheck -> viewModelScope.launch {
+                travelRepo.toggleWeekIncludedInPaycheck(event.week)
+            }
+            is TravelUiEvent.DeleteTravelWeek -> viewModelScope.launch {
+                travelRepo.deleteTravelWeek(event.week)
+            }
+            is TravelUiEvent.AddRefundableExpense -> viewModelScope.launch {
+                travelRepo.addRefundableExpense(
+                    merchant = event.merchant,
+                    amount = event.amount,
+                    category = event.category,
+                    tripName = event.tripName,
+                    notes = event.notes,
+                    alsoLogBankTransaction = event.alsoLogBankTransaction
+                )
+            }
+            is TravelUiEvent.UpdateRefundableStatus -> viewModelScope.launch {
+                travelRepo.updateRefundableStatus(
+                    expense = event.expense,
+                    newStatus = event.newStatus,
+                    reimbursedAmount = event.expense.amount,
+                    alsoLogReimbursementCredit = event.alsoLogReimbursementCredit
+                )
+            }
+            is TravelUiEvent.DeleteRefundableExpense -> viewModelScope.launch {
+                travelRepo.deleteRefundableExpense(event.expense)
+            }
+            is TravelUiEvent.SaveTravelInfoRecord -> viewModelScope.launch {
+                travelRepo.saveTravelInfoRecord(
+                    id = event.id,
+                    recordType = event.recordType,
+                    title = event.title,
+                    providerName = event.providerName,
+                    confirmationCode = event.confirmationCode,
+                    ticketNumber = event.ticketNumber,
+                    travelDateText = event.travelDateText,
+                    secondaryDetails = event.secondaryDetails,
+                    notes = event.notes,
+                    isPinned = event.isPinned
+                )
+            }
+            is TravelUiEvent.ToggleTravelInfoPinned -> viewModelScope.launch {
+                travelRepo.toggleTravelInfoPinned(event.record)
+            }
+            is TravelUiEvent.DeleteTravelInfo -> viewModelScope.launch {
+                travelRepo.deleteTravelInfo(event.record)
+            }
         }
     }
 }

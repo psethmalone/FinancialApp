@@ -1,0 +1,146 @@
+package com.example.financehome.ui.debts
+
+import androidx.compose.runtime.Immutable
+import com.example.financehome.data.model.Bill
+import com.example.financehome.data.model.BillOccurrenceEntity
+import com.example.financehome.data.model.Debt
+import com.example.financehome.data.model.DebtType
+import com.example.financehome.data.model.UnrecognizedNotification
+import com.example.financehome.domain.CycleFilterMode
+import com.example.financehome.domain.CycleFilterState
+import com.example.financehome.domain.CycleFinancialSummary
+import com.example.financehome.domain.DebtCalculator
+import com.example.financehome.domain.MultiDebtComparison
+import com.example.financehome.domain.ObligationType
+import com.example.financehome.domain.PayFrequency
+import com.example.financehome.domain.PaycheckBreakdown
+import com.example.financehome.domain.PaycheckCalculator
+import com.example.financehome.domain.PaycheckConfig
+import com.example.financehome.domain.SafeToSpendStatus
+import com.example.financehome.domain.SpendingAlertConfig
+import com.example.financehome.domain.TravelDashboardSummary
+import com.example.financehome.domain.WageCalculator
+import com.example.financehome.domain.WageConfig
+import com.example.financehome.domain.WageEstimate
+import java.time.LocalDate
+
+@Immutable
+data class DebtsCashFlowUiState(
+    val debts: List<Debt> = emptyList(),
+    val totalDebt: Double = 0.0,
+    val extraMonthlyPayoffBudget: Double = 100.0,
+    val multiDebtComparison: MultiDebtComparison = DebtCalculator.compareMultiDebtPayoff(emptyList(), 100.0),
+    val bills: List<Bill> = emptyList(),
+    val occurrences: List<BillOccurrenceEntity> = emptyList(),
+    val totalMonthlyBills: Double = 0.0,
+    val totalMonthlyDebtMinimums: Double = 0.0,
+    val totalMonthlyFixedNut: Double = 0.0,
+    val paycheckConfig: PaycheckConfig = PaycheckConfig(),
+    val wageConfig: WageConfig = WageConfig(),
+    val wageEstimate: WageEstimate = WageCalculator.calculateEstimate(WageConfig()),
+    val baselineWageEstimate: WageEstimate = WageCalculator.calculateBaselineEstimate(WageConfig()),
+    val paycheckBreakdown: PaycheckBreakdown = PaycheckCalculator.calculateBreakdown(emptyList(), emptyList(), PaycheckConfig()),
+    val spendingAlertConfig: SpendingAlertConfig = SpendingAlertConfig(),
+    val safeToSpendStatus: SafeToSpendStatus = SafeToSpendStatus.empty(),
+    val cycleFilterState: CycleFilterState = CycleFilterState(),
+    val cycleFinancialSummary: CycleFinancialSummary = CycleFinancialSummary.empty(),
+    val travelSummary: TravelDashboardSummary = TravelDashboardSummary(),
+    val travelExtraIncomeIncluded: Double = 0.0,
+    val unrecognizedNotifications: List<UnrecognizedNotification> = emptyList(),
+    val unresolvedNotificationCount: Int = 0,
+    val projectedScenarioItems: List<ProjectedScenarioItem> = emptyList(),
+    val projectedSummary: ProjectedSummary = ProjectedSummary(
+        totalProjectedMonthlyNeed = 0.0,
+        totalActualMonthlyNeed = 0.0,
+        monthlyNeedDelta = 0.0,
+        projectedIncomePerPaycheck = 0.0,
+        payFrequency = PayFrequency.BI_WEEKLY,
+        neededPerPaycheck = 0.0,
+        savingsPerPaycheck = 0.0,
+        projectedMonthlySavings = 0.0,
+        projectedAnnualSavings = 0.0,
+        isSurplus = true,
+        deficitPerPaycheck = 0.0,
+        fixedNutPercentageOfIncome = 0.0,
+        enabledItemsCount = 0,
+        totalItemsCount = 0,
+        isCustomized = false
+    )
+)
+
+sealed interface DebtsCashFlowUiEvent {
+    data class SetExtraMonthlyPayoffBudget(val amount: Double) : DebtsCashFlowUiEvent
+    data class AddDebt(
+        val name: String,
+        val balance: Double,
+        val aprPercent: Double,
+        val minimumPayment: Double,
+        val type: DebtType,
+        val dueDayOfMonth: Int = 15
+    ) : DebtsCashFlowUiEvent
+    data class UpdateDebt(val debt: Debt) : DebtsCashFlowUiEvent
+    data class DeleteDebt(val debt: Debt) : DebtsCashFlowUiEvent
+    data class ToggleDebtPaid(val debt: Debt, val targetDate: LocalDate? = null) : DebtsCashFlowUiEvent
+    data class EditDebt(
+        val id: String,
+        val name: String,
+        val currentBalance: Double,
+        val originalBalance: Double,
+        val aprPercent: Double,
+        val minimumPayment: Double,
+        val dueDayOfMonth: Int,
+        val type: DebtType
+    ) : DebtsCashFlowUiEvent
+    data class PayDebt(val debt: Debt, val paymentAmount: Double) : DebtsCashFlowUiEvent
+    data class AddBill(
+        val name: String,
+        val amount: Double,
+        val dueDayOfMonth: Int,
+        val category: String,
+        val isAutoPay: Boolean = false,
+        val notes: String? = null
+    ) : DebtsCashFlowUiEvent
+    data class UpdateBill(val bill: Bill) : DebtsCashFlowUiEvent
+    data class DeleteBill(val bill: Bill) : DebtsCashFlowUiEvent
+    data class ToggleBillPaid(val bill: Bill, val targetDate: LocalDate? = null) : DebtsCashFlowUiEvent
+    data class PayBill(val bill: Bill, val targetDate: LocalDate? = null) : DebtsCashFlowUiEvent
+    data class UpdatePaycheckConfig(val config: PaycheckConfig) : DebtsCashFlowUiEvent
+    data class UpdateWageConfig(val config: WageConfig) : DebtsCashFlowUiEvent
+    data class SetHours(val week1: Double, val week2: Double) : DebtsCashFlowUiEvent
+    data class AdjustWeek1Hours(val delta: Double) : DebtsCashFlowUiEvent
+    data class AdjustWeek2Hours(val delta: Double) : DebtsCashFlowUiEvent
+    data class VerifyPaycheck(val actualAmount: Double) : DebtsCashFlowUiEvent
+    data object ResetPayPeriodHours : DebtsCashFlowUiEvent
+    data class SetCycleFilterMode(val mode: CycleFilterMode) : DebtsCashFlowUiEvent
+    data class SetCustomCycleRange(val start: LocalDate, val end: LocalDate) : DebtsCashFlowUiEvent
+    data class ResolveUnrecognizedNotification(val id: String) : DebtsCashFlowUiEvent
+    data class DeleteUnrecognizedNotification(val id: String) : DebtsCashFlowUiEvent
+    data class LogUnrecognizedAsTransaction(
+        val notificationId: String,
+        val amount: Double,
+        val merchant: String,
+        val category: String,
+        val isDiscretionary: Boolean,
+        val notes: String? = null
+    ) : DebtsCashFlowUiEvent
+    data class CreateRuleFromUnrecognized(
+        val merchantKeyword: String,
+        val category: String,
+        val isDiscretionary: Boolean,
+        val notificationId: String? = null
+    ) : DebtsCashFlowUiEvent
+    data class UpdateSpendingAlertConfig(val config: SpendingAlertConfig) : DebtsCashFlowUiEvent
+    data object SendTestSpendingAlert : DebtsCashFlowUiEvent
+    data class UpdateProjectedIncome(val newIncome: Double) : DebtsCashFlowUiEvent
+    data class UpdateProjectedFrequency(val frequency: PayFrequency) : DebtsCashFlowUiEvent
+    data class UpdateScenarioItemAmount(val id: String, val newAmount: Double) : DebtsCashFlowUiEvent
+    data class ToggleScenarioItemEnabled(val id: String) : DebtsCashFlowUiEvent
+    data class AddHypotheticalItem(
+        val name: String,
+        val amount: Double,
+        val type: ObligationType,
+        val dueDay: Int = 1
+    ) : DebtsCashFlowUiEvent
+    data class RemoveHypotheticalItem(val id: String) : DebtsCashFlowUiEvent
+    data object ResetScenarioToActuals : DebtsCashFlowUiEvent
+}

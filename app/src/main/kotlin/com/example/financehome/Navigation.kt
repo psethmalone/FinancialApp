@@ -20,7 +20,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.financehome.data.model.Debt
-import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.ui.cashflow.CashFlowScreen
 import com.example.financehome.ui.cashflow.CashFlowScreenTab
@@ -43,13 +42,12 @@ import com.example.financehome.ui.onboarding.OnboardingMode
 import com.example.financehome.ui.onboarding.OnboardingScreen
 import com.example.financehome.ui.onboarding.OnboardingViewModel
 import com.example.financehome.ui.transactions.AddTransactionScreen
-import com.example.financehome.ui.transactions.TransactionDetailSheet
+import com.example.financehome.ui.transactions.TransactionDetailSheetHost
 import com.example.financehome.ui.transactions.TransactionsScreen
+import com.example.financehome.ui.transactions.TransactionsUiEvent
 import com.example.financehome.ui.transactions.TransactionsViewModel
 import com.example.financehome.ui.travel.TravelScreen
 import com.example.financehome.ui.travel.TravelViewModel
-import java.text.NumberFormat
-import java.util.Locale
 
 enum class MainTab(val label: String, val icon: ImageVector) {
     DASHBOARD("Home", Icons.Default.Dashboard),
@@ -93,7 +91,8 @@ fun AppNavigation(
     }
     var showOnboardingScreen by remember { mutableStateOf(false) }
 
-    val allTransactions by transactionsViewModel.transactions.collectAsState()
+    val transactionsUiState by transactionsViewModel.uiState.collectAsState()
+    val allTransactions = transactionsUiState.transactions
     var deepLinkedTransaction by remember { mutableStateOf<Transaction?>(null) }
 
     // Handle initial tab routing from notifications
@@ -156,28 +155,28 @@ fun AppNavigation(
             )
         }
         showAddTransactionScreen -> {
-            val bills by transactionsViewModel.bills.collectAsState()
-            val debts by transactionsViewModel.debts.collectAsState()
             AddTransactionScreen(
                 onDismiss = { showAddTransactionScreen = false },
                 onSaveTransaction = { amount, merchant, category, type, notes, isDiscretionary, receiptUri, receiptItems, noReceiptNeeded, linkedBillId, linkedDebtId, isReimbursable ->
-                    transactionsViewModel.addTransactionWithReceipt(
-                        amount = amount,
-                        merchant = merchant,
-                        category = category,
-                        type = type,
-                        notes = notes,
-                        isDiscretionary = isDiscretionary,
-                        receiptImageUri = receiptUri,
-                        receiptItems = receiptItems,
-                        noReceiptNeeded = noReceiptNeeded,
-                        linkedBillId = linkedBillId,
-                        linkedDebtId = linkedDebtId,
-                        isReimbursable = isReimbursable
+                    transactionsViewModel.onEvent(
+                        TransactionsUiEvent.AddTransactionWithReceipt(
+                            amount = amount,
+                            merchant = merchant,
+                            category = category,
+                            type = type,
+                            notes = notes,
+                            isDiscretionary = isDiscretionary,
+                            receiptImageUri = receiptUri,
+                            receiptItems = receiptItems,
+                            noReceiptNeeded = noReceiptNeeded,
+                            linkedBillId = linkedBillId,
+                            linkedDebtId = linkedDebtId,
+                            isReimbursable = isReimbursable
+                        )
                     )
                 },
-                bills = bills,
-                debts = debts,
+                bills = transactionsUiState.bills,
+                debts = transactionsUiState.debts,
                 onCreateCaptureUri = { transactionsViewModel.createReceiptCaptureFile() },
                 onSavePickedUri = { uri -> transactionsViewModel.savePickedImageToInternalStorage(uri) },
                 onScanReceipt = { uriStr -> transactionsViewModel.scanReceiptOnly(uriStr) }
@@ -269,77 +268,10 @@ fun AppNavigation(
         }
     }
 
-    if (deepLinkedTransaction != null) {
-        val currentTx = deepLinkedTransaction!!
-        val receiptItems by transactionsViewModel.getReceiptItems(currentTx.id).collectAsState(initial = emptyList<ReceiptItem>())
-        val isScanning by transactionsViewModel.isScanningReceipt.collectAsState()
-        val bills by transactionsViewModel.bills.collectAsState()
-        val debts by transactionsViewModel.debts.collectAsState()
-
-        TransactionDetailSheet(
-            transaction = currentTx,
-            receiptItems = receiptItems,
-            isScanning = isScanning,
-            currencyFormat = NumberFormat.getCurrencyInstance(Locale.US),
-            bills = bills,
-            debts = debts,
-            onDismiss = { deepLinkedTransaction = null },
-            onUpdateCategory = { newCategory ->
-                transactionsViewModel.updateTransactionCategory(currentTx, newCategory)
-                deepLinkedTransaction = null
-            },
-            onToggleDiscretionary = { isDisc ->
-                transactionsViewModel.toggleDiscretionary(currentTx, isDisc)
-                deepLinkedTransaction = deepLinkedTransaction?.copy(isDiscretionary = isDisc)
-            },
-            onToggleReimbursable = { isReimb ->
-                transactionsViewModel.toggleReimbursable(currentTx, isReimb)
-                deepLinkedTransaction = deepLinkedTransaction?.copy(
-                    isReimbursable = isReimb,
-                    isDiscretionary = if (isReimb) false else currentTx.isDiscretionary
-                )
-            },
-            onDelete = {
-                transactionsViewModel.deleteTransaction(currentTx)
-                deepLinkedTransaction = null
-            },
-            onCreateCaptureUri = { transactionsViewModel.createReceiptCaptureFile() },
-            onSavePickedUri = { uri -> transactionsViewModel.savePickedImageToInternalStorage(uri) },
-            onAttachReceipt = { uriStr -> transactionsViewModel.attachReceipt(currentTx.id, uriStr) },
-            onAddItem = { item -> transactionsViewModel.addReceiptItem(item) },
-            onUpdateItem = { item -> transactionsViewModel.updateReceiptItem(item) },
-            onDeleteItem = { item -> transactionsViewModel.deleteReceiptItem(item) },
-            onRemoveReceipt = { transactionsViewModel.removeReceipt(currentTx.id) },
-            onToggleNoReceipt = {
-                val newNoReceipt = !currentTx.noReceiptNeeded
-                transactionsViewModel.markNoReceiptNeeded(currentTx.id, newNoReceipt)
-                deepLinkedTransaction = currentTx.copy(noReceiptNeeded = newNoReceipt)
-            },
-            onLinkToBill = { billId ->
-                transactionsViewModel.linkTransactionToBill(currentTx.id, billId)
-                deepLinkedTransaction = currentTx.copy(
-                    linkedBillId = billId,
-                    linkedDebtId = null,
-                    isDiscretionary = false,
-                    noReceiptNeeded = true
-                )
-            },
-            onLinkToDebt = { debtId, amount ->
-                transactionsViewModel.linkTransactionToDebt(currentTx.id, debtId, amount)
-                deepLinkedTransaction = currentTx.copy(
-                    linkedDebtId = debtId,
-                    linkedBillId = null,
-                    isDiscretionary = false,
-                    noReceiptNeeded = true
-                )
-            },
-            onUnlinkObligation = {
-                transactionsViewModel.unlinkTransactionObligation(currentTx.id)
-                deepLinkedTransaction = currentTx.copy(
-                    linkedBillId = null,
-                    linkedDebtId = null
-                )
-            }
-        )
-    }
+    TransactionDetailSheetHost(
+        transaction = deepLinkedTransaction,
+        viewModel = transactionsViewModel,
+        onDismiss = { deepLinkedTransaction = null },
+        onTransactionUpdated = { deepLinkedTransaction = it }
+    )
 }

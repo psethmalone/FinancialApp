@@ -46,22 +46,23 @@ fun SettingsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    val isCloudSyncEnabled by viewModel.isCloudSyncEnabled.collectAsState()
-    val hasNotificationPermission by viewModel.hasNotificationPermission.collectAsState()
-    val isPostNotificationsGranted by viewModel.isPostNotificationsGranted.collectAsState()
-    val isListenerConnected by viewModel.isListenerConnected.collectAsState()
-    val exportState by viewModel.exportState.collectAsState()
+    val uiState by viewModel.uiState.collectAsState()
+    val isCloudSyncEnabled = uiState.isCloudSyncEnabled
+    val hasNotificationPermission = uiState.hasNotificationPermission
+    val isPostNotificationsGranted = uiState.isPostNotificationsGranted
+    val isListenerConnected = uiState.isListenerConnected
+    val exportState = uiState.exportState
 
-    val updateCheckResult by viewModel.updateCheckResult.collectAsState()
-    val downloadState by viewModel.downloadState.collectAsState()
-    val updateRepo by viewModel.updateRepo.collectAsState()
-    val isAutoCheckUpdatesEnabled by viewModel.isAutoCheckUpdatesEnabled.collectAsState()
-    val showUpdateDialog by viewModel.showUpdateDialog.collectAsState()
+    val updateCheckResult = uiState.updateCheckResult
+    val downloadState = uiState.downloadState
+    val updateRepo = uiState.updateRepo
+    val isAutoCheckUpdatesEnabled = uiState.isAutoCheckUpdatesEnabled
+    val showUpdateDialog = uiState.showUpdateDialog
 
-    val notificationLogs by viewModel.notificationLogs.collectAsState()
-    val notificationFilterConfig by viewModel.notificationFilterConfig.collectAsState()
-    val spendingAlertConfig by viewModel.spendingAlertConfig.collectAsState()
-    val simulationFeedback by viewModel.simulationFeedback.collectAsState()
+    val notificationLogs = uiState.notificationLogs
+    val notificationFilterConfig = uiState.notificationFilterConfig
+    val spendingAlertConfig = uiState.spendingAlertConfig
+    val simulationFeedback = uiState.simulationFeedback
 
     var showCloudSyncDialog by remember { mutableStateOf(false) }
     var showEditRepoDialog by remember { mutableStateOf(false) }
@@ -72,11 +73,11 @@ fun SettingsScreen(
     var customSimulatorText by remember { mutableStateOf("") }
     var showLogsExpanded by remember { mutableStateOf(false) }
 
-    val backupState by viewModel.backupState.collectAsState()
-    val isBackingUp by viewModel.isBackingUp.collectAsState()
-    val isRestoring by viewModel.isRestoring.collectAsState()
-    val isResetting by viewModel.isResetting.collectAsState()
-    val parserTestResult by viewModel.parserTestResult.collectAsState()
+    val backupState = uiState.backupState
+    val isBackingUp = uiState.isBackingUp
+    val isRestoring = uiState.isRestoring
+    val isResetting = uiState.isResetting
+    val parserTestResult = uiState.parserTestResult
 
     var showResetDialog by remember { mutableStateOf(false) }
     var showSandboxDialog by remember { mutableStateOf(false) }
@@ -85,16 +86,18 @@ fun SettingsScreen(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
         uri?.let {
-            viewModel.restoreBackupFromUri(context, it) { summary ->
-                Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
-            }
+            viewModel.onEvent(
+                SettingsUiEvent.RestoreBackupFromUri(context, it) { summary ->
+                    Toast.makeText(context, summary, Toast.LENGTH_LONG).show()
+                }
+            )
         }
     }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                viewModel.loadSettings(context)
+                viewModel.onEvent(SettingsUiEvent.LoadSettings(context))
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -154,7 +157,7 @@ fun SettingsScreen(
                             }
                             if (hasNotificationPermission) {
                                 FilledTonalIconButton(
-                                    onClick = { viewModel.rebindListenerService(context) },
+                                    onClick = { viewModel.onEvent(SettingsUiEvent.RebindListenerService(context)) },
                                     modifier = Modifier.size(32.dp)
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = "Reconnect Listener", modifier = Modifier.size(16.dp))
@@ -272,7 +275,7 @@ fun SettingsScreen(
                                     }
                                 } else if (!isListenerConnected) {
                                     OutlinedButton(
-                                        onClick = { viewModel.rebindListenerService(context) },
+                                        onClick = { viewModel.onEvent(SettingsUiEvent.RebindListenerService(context)) },
                                         modifier = Modifier.fillMaxWidth(),
                                         shape = RoundedCornerShape(8.dp)
                                     ) {
@@ -304,7 +307,7 @@ fun SettingsScreen(
                         }
 
                         OutlinedButton(
-                            onClick = { viewModel.sendTestSpendingAlert() },
+                            onClick = { viewModel.onEvent(SettingsUiEvent.SendTestSpendingAlert()) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
@@ -370,7 +373,7 @@ fun SettingsScreen(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Button(
-                                onClick = { viewModel.simulateCashApp(context) },
+                                onClick = { viewModel.onEvent(SettingsUiEvent.SimulateCashApp(context)) },
                                 modifier = Modifier.weight(1f),
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                             ) {
@@ -378,7 +381,7 @@ fun SettingsScreen(
                             }
 
                             Button(
-                                onClick = { viewModel.simulateAllyBank(context) },
+                                onClick = { viewModel.onEvent(SettingsUiEvent.SimulateAllyBank(context)) },
                                 modifier = Modifier.weight(1f),
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                             ) {
@@ -386,7 +389,7 @@ fun SettingsScreen(
                             }
 
                             Button(
-                                onClick = { viewModel.simulateBankSms(context) },
+                                onClick = { viewModel.onEvent(SettingsUiEvent.SimulateBankSms(context)) },
                                 modifier = Modifier.weight(1f),
                                 contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
                             ) {
@@ -405,7 +408,7 @@ fun SettingsScreen(
                         }
 
                         OutlinedButton(
-                            onClick = { viewModel.sendTestSpendingAlert() },
+                            onClick = { viewModel.onEvent(SettingsUiEvent.SendTestSpendingAlert()) },
                             modifier = Modifier.fillMaxWidth()
                         ) {
                             Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
@@ -510,7 +513,7 @@ fun SettingsScreen(
                                     if (enable) {
                                         showCloudSyncDialog = true
                                     } else {
-                                        viewModel.setCloudSyncEnabled(context, false)
+                                        viewModel.onEvent(SettingsUiEvent.SetCloudSyncEnabled(context, false))
                                     }
                                 }
                             )
@@ -616,9 +619,11 @@ fun SettingsScreen(
                         // Full Backup (JSON)
                         Button(
                             onClick = {
-                                viewModel.exportFullBackup { file ->
-                                    shareJsonFile(context, file)
-                                }
+                                viewModel.onEvent(
+                                    SettingsUiEvent.ExportFullBackup { file ->
+                                        shareJsonFile(context, file)
+                                    }
+                                )
                             },
                             enabled = !isBackingUp,
                             modifier = Modifier.fillMaxWidth()
@@ -672,9 +677,11 @@ fun SettingsScreen(
                         // Export CSV Button
                         OutlinedButton(
                             onClick = {
-                                viewModel.exportTransactionsAsCsv(context) { file ->
-                                    shareCsvFile(context, file)
-                                }
+                                viewModel.onEvent(
+                                    SettingsUiEvent.ExportTransactionsAsCsv(context) { file ->
+                                        shareCsvFile(context, file)
+                                    }
+                                )
                             },
                             modifier = Modifier.fillMaxWidth()
                         ) {
@@ -784,7 +791,7 @@ fun SettingsScreen(
                             }
                             Switch(
                                 checked = isAutoCheckUpdatesEnabled,
-                                onCheckedChange = { viewModel.setAutoCheckUpdates(it) }
+                                onCheckedChange = { viewModel.onEvent(SettingsUiEvent.SetAutoCheckUpdates(it)) }
                             )
                         }
 
@@ -838,7 +845,7 @@ fun SettingsScreen(
                             }
                             is UpdateCheckResult.UpdateAvailable -> {
                                 Button(
-                                    onClick = { viewModel.showUpdateDialog.value = true },
+                                    onClick = { viewModel.onEvent(SettingsUiEvent.OpenUpdateDialog) },
                                     modifier = Modifier.fillMaxWidth(),
                                     colors = ButtonDefaults.buttonColors(
                                         containerColor = ColorIncome
@@ -852,7 +859,7 @@ fun SettingsScreen(
                             is UpdateCheckResult.UpToDate -> {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     OutlinedButton(
-                                        onClick = { viewModel.checkForUpdates() },
+                                        onClick = { viewModel.onEvent(SettingsUiEvent.CheckForUpdates) },
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Icon(Icons.Default.Refresh, contentDescription = null)
@@ -869,7 +876,7 @@ fun SettingsScreen(
                             is UpdateCheckResult.Error -> {
                                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                                     OutlinedButton(
-                                        onClick = { viewModel.checkForUpdates() },
+                                        onClick = { viewModel.onEvent(SettingsUiEvent.CheckForUpdates) },
                                         modifier = Modifier.fillMaxWidth()
                                     ) {
                                         Icon(Icons.Default.Refresh, contentDescription = null)
@@ -885,7 +892,7 @@ fun SettingsScreen(
                             }
                             is UpdateCheckResult.Idle -> {
                                 OutlinedButton(
-                                    onClick = { viewModel.checkForUpdates() },
+                                    onClick = { viewModel.onEvent(SettingsUiEvent.CheckForUpdates) },
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Icon(Icons.Default.Refresh, contentDescription = null)
@@ -942,7 +949,7 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         if (editingRepoText.isNotBlank()) {
-                            viewModel.setUpdateRepo(editingRepoText)
+                            viewModel.onEvent(SettingsUiEvent.SetUpdateRepo(editingRepoText))
                         }
                         showEditRepoDialog = false
                     }
@@ -963,8 +970,8 @@ fun SettingsScreen(
         UpdateDialog(
             updateInfo = info,
             downloadState = downloadState,
-            onStartDownload = { viewModel.startDownload(info.downloadUrl) },
-            onDismiss = { viewModel.dismissUpdateDialog() }
+            onStartDownload = { viewModel.onEvent(SettingsUiEvent.StartDownload(info.downloadUrl)) },
+            onDismiss = { viewModel.onEvent(SettingsUiEvent.DismissUpdateDialog) }
         )
     }
 
@@ -978,7 +985,7 @@ fun SettingsScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        viewModel.setCloudSyncEnabled(context, true)
+                        viewModel.onEvent(SettingsUiEvent.SetCloudSyncEnabled(context, true))
                         showCloudSyncDialog = false
                     }
                 ) {
@@ -1016,7 +1023,7 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         if (customSimulatorText.isNotBlank()) {
-                            viewModel.simulateCustom(context, customSimulatorText)
+                            viewModel.onEvent(SettingsUiEvent.SimulateCustom(context, customSimulatorText))
                         }
                         showCustomSimulatorDialog = false
                     }
@@ -1036,13 +1043,13 @@ fun SettingsScreen(
         MonitoredAppsDialog(
             config = notificationFilterConfig,
             onDismiss = { showAppFilterDialog = false },
-            onTogglePackage = { viewModel.toggleMonitoredPackage(it) },
-            onToggleSmsEnabled = { viewModel.setSmsEnabled(it) },
-            onToggleRequireDollar = { viewModel.setRequireDollarSignForSms(it) },
-            onAddKeyword = { viewModel.addSmsKeyword(it) },
-            onRemoveKeyword = { viewModel.removeSmsKeyword(it) },
-            onResetKeywords = { viewModel.resetSmsKeywords() },
-            onAddCustomPackage = { viewModel.setPackageMonitored(it, true) }
+            onTogglePackage = { viewModel.onEvent(SettingsUiEvent.ToggleMonitoredPackage(it)) },
+            onToggleSmsEnabled = { viewModel.onEvent(SettingsUiEvent.SetSmsEnabled(it)) },
+            onToggleRequireDollar = { viewModel.onEvent(SettingsUiEvent.SetRequireDollarSignForSms(it)) },
+            onAddKeyword = { viewModel.onEvent(SettingsUiEvent.AddSmsKeyword(it)) },
+            onRemoveKeyword = { viewModel.onEvent(SettingsUiEvent.RemoveSmsKeyword(it)) },
+            onResetKeywords = { viewModel.onEvent(SettingsUiEvent.ResetSmsKeywords) },
+            onAddCustomPackage = { viewModel.onEvent(SettingsUiEvent.SetPackageMonitored(it, true)) }
         )
     }
 
@@ -1051,11 +1058,11 @@ fun SettingsScreen(
             currentConfig = spendingAlertConfig,
             onDismiss = { showSpendingThresholdDialog = false },
             onSave = { newConfig ->
-                viewModel.updateSpendingAlertConfig(newConfig)
+                viewModel.onEvent(SettingsUiEvent.UpdateSpendingAlertConfig(newConfig))
                 showSpendingThresholdDialog = false
             },
             onSendTestAlert = {
-                viewModel.sendTestSpendingAlert()
+                viewModel.onEvent(SettingsUiEvent.SendTestSpendingAlert())
             }
         )
     }
@@ -1082,13 +1089,17 @@ fun SettingsScreen(
                 Button(
                     onClick = {
                         showResetDialog = false
-                        viewModel.exportFullBackup { file ->
-                            shareJsonFile(context, file)
-                            viewModel.resetAllData {
-                                Toast.makeText(context, "Data reset complete. Starting fresh!", Toast.LENGTH_SHORT).show()
-                                onDataReset()
+                        viewModel.onEvent(
+                            SettingsUiEvent.ExportFullBackup { file ->
+                                shareJsonFile(context, file)
+                                viewModel.onEvent(
+                                    SettingsUiEvent.ResetAllData {
+                                        Toast.makeText(context, "Data reset complete. Starting fresh!", Toast.LENGTH_SHORT).show()
+                                        onDataReset()
+                                    }
+                                )
                             }
-                        }
+                        )
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary)
                 ) {
@@ -1100,10 +1111,12 @@ fun SettingsScreen(
                     TextButton(
                         onClick = {
                             showResetDialog = false
-                            viewModel.resetAllData {
-                                Toast.makeText(context, "Data wiped. Starting fresh!", Toast.LENGTH_SHORT).show()
-                                onDataReset()
-                            }
+                            viewModel.onEvent(
+                                SettingsUiEvent.ResetAllData {
+                                    Toast.makeText(context, "Data wiped. Starting fresh!", Toast.LENGTH_SHORT).show()
+                                    onDataReset()
+                                }
+                            )
                         }
                     ) {
                         Text("Wipe Without Backup", color = MaterialTheme.colorScheme.error)
@@ -1121,7 +1134,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = {
                 showSandboxDialog = false
-                viewModel.clearParserTestResult()
+                viewModel.onEvent(SettingsUiEvent.ClearParserTestResult)
             },
             title = { Text("Notification Parser Sandbox", fontWeight = FontWeight.Bold) },
             text = {
@@ -1155,7 +1168,7 @@ fun SettingsScreen(
                         modifier = Modifier.fillMaxWidth()
                     )
                     Button(
-                        onClick = { viewModel.testParseNotification(testText) },
+                        onClick = { viewModel.onEvent(SettingsUiEvent.TestParseNotification(testText)) },
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         Text("Run Test Parse")
@@ -1180,7 +1193,7 @@ fun SettingsScreen(
             confirmButton = {
                 TextButton(onClick = {
                     showSandboxDialog = false
-                    viewModel.clearParserTestResult()
+                    viewModel.onEvent(SettingsUiEvent.ClearParserTestResult)
                 }) {
                     Text("Close")
                 }

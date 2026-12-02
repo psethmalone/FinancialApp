@@ -1,33 +1,38 @@
 package com.example.financehome.ui.transactions
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.data.repository.BillRepository
+import com.example.financehome.data.repository.DebtRepository
+import com.example.financehome.data.repository.ReceiptRepository
 import com.example.financehome.data.repository.TransactionRepository
+import com.example.financehome.data.repository.TravelRepository
+import com.example.financehome.domain.MerchantNormalizer
+import com.example.financehome.domain.isQualifiedSpending
+import com.example.financehome.service.ParsedReceipt
 import dagger.hilt.android.lifecycle.HiltViewModel
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.combine
-import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.flow.firstOrNull
+import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import com.example.financehome.domain.isQualifiedSpending
-import java.util.UUID
-import android.net.Uri
-import com.example.financehome.data.model.ReceiptItem
-import com.example.financehome.data.model.Bill
-import com.example.financehome.data.model.Debt
-import com.example.financehome.data.repository.BillRepository
-import com.example.financehome.data.repository.DebtRepository
-import com.example.financehome.data.repository.ReceiptRepository
-import com.example.financehome.data.repository.TravelRepository
-import com.example.financehome.service.ParsedReceipt
 import java.io.File
+import java.time.Instant
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import java.util.UUID
 import javax.inject.Inject
 
 @HiltViewModel
@@ -39,134 +44,141 @@ class TransactionsViewModel @Inject constructor(
     private val travelRepo: TravelRepository
 ) : ViewModel() {
 
-    val isScanningReceipt = MutableStateFlow(false)
-    val searchQuery = MutableStateFlow("")
-    val selectedCategory = MutableStateFlow<String?>(null)
+    private val isScanningReceipt = MutableStateFlow(false)
+    private val searchQuery = MutableStateFlow("")
+    private val selectedCategory = MutableStateFlow<String?>(null)
 
-    val bills: StateFlow<List<Bill>> =
-        billRepo.getAllBills()
+    private val filteredFlow = combine(
+        transactionRepo.getAllTransactions(),
+        searchQuery,
+        selectedCategory
+    ) { list, query, category ->
+        val filtered = list.filter { item ->
+            try {
+                val merch = item.merchant
+                val cat = item.category
+                val note = item.notes.orEmpty()
+                val matchesQuery = query.isBlank() ||
+                    merch.contains(query, ignoreCase = true) ||
+                    cat.contains(query, ignoreCase = true) ||
+                    note.contains(query, ignoreCase = true)
+                val matchesCategory = category == null || cat.equals(category, ignoreCase = true)
+                matchesQuery && matchesCategory
+            } catch (_: Throwable) {
+                true
+            }
+        }
+        val qualifiedTotal = try {
+            filtered.filter { it.isQualifiedSpending() }.sumOf { it.amount }
+        } catch (_: Throwable) {
+            0.0
+        }
+        TransactionFilterSnapshot(
+            transactions = list,
+            filteredTransactions = filtered,
+            searchQuery = query,
+            selectedCategory = category,
+            qualifiedSpendingTotal = qualifiedTotal
+        )
+    }
+
+    val uiState: StateFlow<TransactionsUiState> =
+        combine(
+            filteredFlow,
+            billRepo.getAllBills(),
+            debtRepo.getAllDebts(),
+            isScanningReceipt
+        ) { filterSnap, bills, debts, scanning ->
+            TransactionsUiState(
+                transactions = filterSnap.transactions,
+                filteredTransactions = filterSnap.filteredTransactions,
+                bills = bills,
+                debts = debts,
+                searchQuery = filterSnap.searchQuery,
+                selectedCategory = filterSnap.selectedCategory,
+                qualifiedSpendingTotal = filterSnap.qualifiedSpendingTotal,
+                isScanningReceipt = scanning
+            )
+        }
+            .flowOn(Dispatchers.Default)
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList()
+                initialValue = TransactionsUiState()
             )
 
-    val debts: StateFlow<List<Debt>> =
-        debtRepo.getAllDebts()
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList()
-            )
-
-    val transactions: StateFlow<List<Transaction>> =
-        transactionRepo.getAllTransactions()
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList()
-            )
-
-    val filteredTransactions: StateFlow<List<Transaction>> =
-        combine(transactions, searchQuery, selectedCategory) { list, query, category ->
-            list.filter { item ->
+    fun onEvent(event: TransactionsUiEvent) {
+        when (event) {
+            is TransactionsUiEvent.UpdateSearchQuery -> searchQuery.value = event.query
+            is TransactionsUiEvent.SelectCategory -> {
+                selectedCategory.value = if (selectedCategory.value == event.category) null else event.category
+            }
+            is TransactionsUiEvent.UpdateTransactionCategory -> viewModelScope.launch {
+                transactionRepo.updateTransaction(event.transaction.copy(category = event.newCategory))
+            }
+            is TransactionsUiEvent.ToggleDiscretionary -> viewModelScope.launch {
+                transactionRepo.updateTransaction(event.transaction.copy(isDiscretionary = event.isDiscretionary))
+            }
+            is TransactionsUiEvent.ToggleReimbursable -> viewModelScope.launch {
+                travelRepo.syncTransactionReimbursableFlag(event.transaction, event.isReimbursable)
+            }
+            is TransactionsUiEvent.DeleteTransaction -> viewModelScope.launch {
+                transactionRepo.deleteTransaction(event.transaction)
+            }
+            is TransactionsUiEvent.MarkNoReceiptNeeded -> viewModelScope.launch {
+                transactionRepo.markNoReceiptNeeded(event.transactionId, event.noReceipt)
+            }
+            is TransactionsUiEvent.AddManualTransaction -> viewModelScope.launch {
+                val transaction = Transaction(
+                    id = UUID.randomUUID().toString(),
+                    amount = event.amount,
+                    merchant = event.merchant.trim(),
+                    category = event.category.trim().ifEmpty { "Uncategorized" },
+                    type = event.type,
+                    source = TransactionSource.MANUAL,
+                    timestampMillis = System.currentTimeMillis(),
+                    rawNotificationText = null,
+                    notes = event.notes?.trim()?.ifEmpty { null },
+                    isDiscretionary = event.isDiscretionary,
+                    isSynced = false
+                )
+                transactionRepo.insertTransaction(transaction)
+            }
+            is TransactionsUiEvent.AddTransactionWithReceipt -> addTransactionWithReceiptInternal(event)
+            is TransactionsUiEvent.AttachReceipt -> viewModelScope.launch {
+                isScanningReceipt.value = true
                 try {
-                    val merch = (item.merchant as String?).orEmpty()
-                    val cat = (item.category as String?).orEmpty()
-                    val note = (item.notes as String?).orEmpty()
-
-                    val matchesQuery = query.isBlank() ||
-                            merch.contains(query, ignoreCase = true) ||
-                            cat.contains(query, ignoreCase = true) ||
-                            note.contains(query, ignoreCase = true)
-
-                    val matchesCategory = category == null || cat.equals(category, ignoreCase = true)
-
-                    matchesQuery && matchesCategory
-                } catch (_: Throwable) {
-                    true
+                    val parsed = receiptRepo.processAndAttachReceipt(event.imageUriString, event.transactionId)
+                    event.onDone?.invoke(Result.success(parsed))
+                } catch (e: Exception) {
+                    event.onDone?.invoke(Result.failure(e))
+                } finally {
+                    isScanningReceipt.value = false
                 }
             }
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-
-    val qualifiedSpendingTotal: StateFlow<Double> =
-        filteredTransactions.map { list ->
-            try {
-                list.filter { it.isQualifiedSpending() }.sumOf { it.amount }
-            } catch (_: Throwable) {
-                0.0
+            is TransactionsUiEvent.AddReceiptItem -> viewModelScope.launch {
+                receiptRepo.addReceiptItem(event.item)
             }
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = 0.0
-        )
-
-    fun onSearchQueryChange(query: String) {
-        searchQuery.value = query
-    }
-
-    fun onCategorySelect(category: String?) {
-        selectedCategory.value = if (selectedCategory.value == category) null else category
-    }
-
-    fun updateTransactionCategory(transaction: Transaction, newCategory: String) {
-        viewModelScope.launch {
-            transactionRepo.updateTransaction(transaction.copy(category = newCategory))
-        }
-    }
-
-    fun toggleDiscretionary(transaction: Transaction, isDiscretionary: Boolean) {
-        viewModelScope.launch {
-            transactionRepo.updateTransaction(transaction.copy(isDiscretionary = isDiscretionary))
-        }
-    }
-
-    fun toggleReimbursable(transaction: Transaction, isReimbursable: Boolean) {
-        viewModelScope.launch {
-            travelRepo.syncTransactionReimbursableFlag(transaction, isReimbursable)
-        }
-    }
-
-    fun deleteTransaction(transaction: Transaction) {
-        viewModelScope.launch {
-            transactionRepo.deleteTransaction(transaction)
-        }
-    }
-
-    fun markNoReceiptNeeded(transactionId: String, noReceipt: Boolean = true) {
-        viewModelScope.launch {
-            transactionRepo.markNoReceiptNeeded(transactionId, noReceipt)
-        }
-    }
-
-    fun addManualTransaction(
-        amount: Double,
-        merchant: String,
-        category: String,
-        type: TransactionType,
-        notes: String?,
-        isDiscretionary: Boolean
-    ) {
-        viewModelScope.launch {
-            val transaction = Transaction(
-                id = UUID.randomUUID().toString(),
-                amount = amount,
-                merchant = merchant.trim(),
-                category = category.trim().ifEmpty { "Uncategorized" },
-                type = type,
-                source = TransactionSource.MANUAL,
-                timestampMillis = System.currentTimeMillis(),
-                rawNotificationText = null,
-                notes = notes?.trim()?.ifEmpty { null },
-                isDiscretionary = isDiscretionary,
-                isSynced = false
-            )
-            transactionRepo.insertTransaction(transaction)
+            is TransactionsUiEvent.UpdateReceiptItem -> viewModelScope.launch {
+                receiptRepo.updateReceiptItem(event.item)
+            }
+            is TransactionsUiEvent.DeleteReceiptItem -> viewModelScope.launch {
+                receiptRepo.deleteReceiptItem(event.item)
+            }
+            is TransactionsUiEvent.RemoveReceipt -> viewModelScope.launch {
+                receiptRepo.removeReceipt(event.transactionId)
+            }
+            is TransactionsUiEvent.LinkTransactionToBill -> linkTransactionToBillInternal(event.transactionId, event.billId)
+            is TransactionsUiEvent.LinkTransactionToDebt -> linkTransactionToDebtInternal(event.transactionId, event.debtId, event.amount)
+            is TransactionsUiEvent.UnlinkTransactionObligation -> viewModelScope.launch {
+                transactionRepo.updateTransactionLinks(
+                    id = event.transactionId,
+                    billId = null,
+                    debtId = null,
+                    isDiscretionary = true,
+                    noReceiptNeeded = false
+                )
+            }
         }
     }
 
@@ -179,74 +191,30 @@ class TransactionsViewModel @Inject constructor(
     suspend fun savePickedImageToInternalStorage(uri: Uri): String =
         receiptRepo.savePickedImageToInternalStorage(uri)
 
-    fun attachReceipt(transactionId: String, imageUriString: String, onDone: ((Result<ParsedReceipt>) -> Unit)? = null) {
-        viewModelScope.launch {
-            isScanningReceipt.value = true
-            try {
-                val parsed = receiptRepo.processAndAttachReceipt(imageUriString, transactionId)
-                onDone?.invoke(Result.success(parsed))
-            } catch (e: Exception) {
-                onDone?.invoke(Result.failure(e))
-            } finally {
-                isScanningReceipt.value = false
-            }
-        }
-    }
+    suspend fun scanReceiptOnly(imageUriString: String): ParsedReceipt =
+        receiptRepo.parseReceiptFromUri(imageUriString)
 
-    fun addReceiptItem(item: ReceiptItem) {
-        viewModelScope.launch { receiptRepo.addReceiptItem(item) }
-    }
-
-    fun updateReceiptItem(item: ReceiptItem) {
-        viewModelScope.launch { receiptRepo.updateReceiptItem(item) }
-    }
-
-    fun deleteReceiptItem(item: ReceiptItem) {
-        viewModelScope.launch { receiptRepo.deleteReceiptItem(item) }
-    }
-
-    fun removeReceipt(transactionId: String) {
-        viewModelScope.launch { receiptRepo.removeReceipt(transactionId) }
-    }
-
-    suspend fun scanReceiptOnly(imageUriString: String): ParsedReceipt {
-        return receiptRepo.parseReceiptFromUri(imageUriString)
-    }
-
-    fun addTransactionWithReceipt(
-        amount: Double,
-        merchant: String,
-        category: String,
-        type: TransactionType,
-        notes: String?,
-        isDiscretionary: Boolean,
-        receiptImageUri: String?,
-        receiptItems: List<ReceiptItem>,
-        noReceiptNeeded: Boolean = false,
-        linkedBillId: String? = null,
-        linkedDebtId: String? = null,
-        isReimbursable: Boolean = false
-    ) {
+    private fun addTransactionWithReceiptInternal(event: TransactionsUiEvent.AddTransactionWithReceipt) {
         viewModelScope.launch {
             val transactionId = UUID.randomUUID().toString()
-            val effectiveReimbursable = isReimbursable && type == TransactionType.DEBIT
+            val effectiveReimbursable = event.isReimbursable && event.type == TransactionType.DEBIT
             val transaction = Transaction(
                 id = transactionId,
-                amount = amount,
-                merchant = merchant.trim(),
-                category = category.trim().ifEmpty { "Uncategorized" },
-                type = type,
+                amount = event.amount,
+                merchant = event.merchant.trim(),
+                category = event.category.trim().ifEmpty { "Uncategorized" },
+                type = event.type,
                 source = TransactionSource.MANUAL,
                 timestampMillis = System.currentTimeMillis(),
                 rawNotificationText = null,
-                notes = notes?.trim()?.ifEmpty { null },
-                isDiscretionary = if (effectiveReimbursable) false else isDiscretionary,
+                notes = event.notes?.trim()?.ifEmpty { null },
+                isDiscretionary = if (effectiveReimbursable) false else event.isDiscretionary,
                 isSynced = false,
-                receiptImageUri = receiptImageUri,
-                hasItemizedReceipt = receiptItems.isNotEmpty(),
-                noReceiptNeeded = noReceiptNeeded,
-                linkedBillId = linkedBillId,
-                linkedDebtId = linkedDebtId,
+                receiptImageUri = event.receiptImageUri,
+                hasItemizedReceipt = event.receiptItems.isNotEmpty(),
+                noReceiptNeeded = event.noReceiptNeeded,
+                linkedBillId = event.linkedBillId,
+                linkedDebtId = event.linkedDebtId,
                 isReimbursable = effectiveReimbursable
             )
             transactionRepo.insertTransaction(transaction)
@@ -254,8 +222,8 @@ class TransactionsViewModel @Inject constructor(
                 travelRepo.syncTransactionReimbursableFlag(transaction, true)
             }
 
-            if (receiptItems.isNotEmpty()) {
-                val itemsWithId = receiptItems.map {
+            if (event.receiptItems.isNotEmpty()) {
+                val itemsWithId = event.receiptItems.map {
                     it.copy(
                         id = UUID.randomUUID().toString(),
                         transactionId = transactionId
@@ -264,53 +232,37 @@ class TransactionsViewModel @Inject constructor(
                 receiptRepo.insertReceiptItems(itemsWithId)
             }
 
-            // Auto-update linked bill or debt
-            if (linkedBillId != null) {
-                val normalized = com.example.financehome.domain.MerchantNormalizer.normalize(merchant)
+            val txDate = LocalDate.now()
+            if (event.linkedBillId != null) {
+                val normalized = MerchantNormalizer.normalize(event.merchant)
                 if (normalized.isNotEmpty()) {
-                    billRepo.saveMerchantRule(normalized, linkedBillId, isDebt = false)
+                    billRepo.saveMerchantRule(normalized, event.linkedBillId, isDebt = false)
                 }
-                val txDate = java.time.LocalDate.now()
                 val billsList = billRepo.getAllBills().firstOrNull() ?: emptyList()
-                val bill = billsList.find { it.id == linkedBillId }
+                val bill = billsList.find { it.id == event.linkedBillId }
                 if (bill != null) {
-                    val candidateMonths = listOf(
-                        java.time.YearMonth.from(txDate).minusMonths(1),
-                        java.time.YearMonth.from(txDate),
-                        java.time.YearMonth.from(txDate).plusMonths(1)
-                    )
-                    val nearestDue = candidateMonths.map { ym ->
-                        ym.atDay(minOf(bill.dueDayOfMonth, ym.lengthOfMonth()))
-                    }.minByOrNull { kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(txDate, it)) } ?: txDate
+                    val nearestDue = findNearestDueDate(txDate, bill.dueDayOfMonth)
                     billRepo.toggleOccurrencePaid(bill, nearestDue, matchedTxId = transactionId, currentDate = txDate)
                 } else {
-                    billRepo.markBillPaid(linkedBillId, true)
+                    billRepo.markBillPaid(event.linkedBillId, true)
                 }
-            } else if (linkedDebtId != null) {
-                val normalized = com.example.financehome.domain.MerchantNormalizer.normalize(merchant)
+            } else if (event.linkedDebtId != null) {
+                val normalized = MerchantNormalizer.normalize(event.merchant)
                 if (normalized.isNotEmpty()) {
-                    billRepo.saveMerchantRule(normalized, linkedDebtId, isDebt = true)
+                    billRepo.saveMerchantRule(normalized, event.linkedDebtId, isDebt = true)
                 }
-                val txDate = java.time.LocalDate.now()
-                val debt = debtRepo.getDebtById(linkedDebtId)
+                val debt = debtRepo.getDebtById(event.linkedDebtId)
                 if (debt != null) {
-                    val candidateMonths = listOf(
-                        java.time.YearMonth.from(txDate).minusMonths(1),
-                        java.time.YearMonth.from(txDate),
-                        java.time.YearMonth.from(txDate).plusMonths(1)
-                    )
-                    val nearestDue = candidateMonths.map { ym ->
-                        ym.atDay(minOf(debt.dueDayOfMonth, ym.lengthOfMonth()))
-                    }.minByOrNull { kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(txDate, it)) } ?: txDate
-                    debtRepo.payDebt(linkedDebtId, amount, targetDate = nearestDue, currentDate = txDate)
+                    val nearestDue = findNearestDueDate(txDate, debt.dueDayOfMonth)
+                    debtRepo.payDebt(event.linkedDebtId, event.amount, targetDate = nearestDue, currentDate = txDate)
                 } else {
-                    debtRepo.payDebt(linkedDebtId, amount)
+                    debtRepo.payDebt(event.linkedDebtId, event.amount)
                 }
             }
         }
     }
 
-    fun linkTransactionToBill(transactionId: String, billId: String) {
+    private fun linkTransactionToBillInternal(transactionId: String, billId: String) {
         viewModelScope.launch {
             val tx = transactionRepo.getTransactionById(transactionId)
             transactionRepo.updateTransactionLinks(
@@ -321,23 +273,14 @@ class TransactionsViewModel @Inject constructor(
                 noReceiptNeeded = true
             )
             if (tx != null) {
-                val normalized = com.example.financehome.domain.MerchantNormalizer.normalize(tx.merchant)
+                val normalized = MerchantNormalizer.normalize(tx.merchant)
                 if (normalized.isNotEmpty()) {
                     billRepo.saveMerchantRule(normalized, billId, isDebt = false)
                 }
-                val txDate = java.time.Instant.ofEpochMilli(tx.timestampMillis)
-                    .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
-                val billsList = billRepo.getAllBills().firstOrNull() ?: emptyList()
-                val bill = billsList.find { it.id == billId }
+                val txDate = Instant.ofEpochMilli(tx.timestampMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+                val bill = (billRepo.getAllBills().firstOrNull() ?: emptyList()).find { it.id == billId }
                 if (bill != null) {
-                    val candidateMonths = listOf(
-                        java.time.YearMonth.from(txDate).minusMonths(1),
-                        java.time.YearMonth.from(txDate),
-                        java.time.YearMonth.from(txDate).plusMonths(1)
-                    )
-                    val nearestDue = candidateMonths.map { ym ->
-                        ym.atDay(minOf(bill.dueDayOfMonth, ym.lengthOfMonth()))
-                    }.minByOrNull { kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(txDate, it)) } ?: txDate
+                    val nearestDue = findNearestDueDate(txDate, bill.dueDayOfMonth)
                     billRepo.toggleOccurrencePaid(bill, nearestDue, matchedTxId = transactionId, currentDate = txDate)
                 } else {
                     billRepo.markBillPaid(billId, true)
@@ -348,7 +291,7 @@ class TransactionsViewModel @Inject constructor(
         }
     }
 
-    fun linkTransactionToDebt(transactionId: String, debtId: String, amount: Double) {
+    private fun linkTransactionToDebtInternal(transactionId: String, debtId: String, amount: Double) {
         viewModelScope.launch {
             val tx = transactionRepo.getTransactionById(transactionId)
             transactionRepo.updateTransactionLinks(
@@ -359,22 +302,14 @@ class TransactionsViewModel @Inject constructor(
                 noReceiptNeeded = true
             )
             if (tx != null) {
-                val normalized = com.example.financehome.domain.MerchantNormalizer.normalize(tx.merchant)
+                val normalized = MerchantNormalizer.normalize(tx.merchant)
                 if (normalized.isNotEmpty()) {
                     billRepo.saveMerchantRule(normalized, debtId, isDebt = true)
                 }
-                val txDate = java.time.Instant.ofEpochMilli(tx.timestampMillis)
-                    .atZone(java.time.ZoneId.systemDefault()).toLocalDate()
+                val txDate = Instant.ofEpochMilli(tx.timestampMillis).atZone(ZoneId.systemDefault()).toLocalDate()
                 val debt = debtRepo.getDebtById(debtId)
                 if (debt != null) {
-                    val candidateMonths = listOf(
-                        java.time.YearMonth.from(txDate).minusMonths(1),
-                        java.time.YearMonth.from(txDate),
-                        java.time.YearMonth.from(txDate).plusMonths(1)
-                    )
-                    val nearestDue = candidateMonths.map { ym ->
-                        ym.atDay(minOf(debt.dueDayOfMonth, ym.lengthOfMonth()))
-                    }.minByOrNull { kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(txDate, it)) } ?: txDate
+                    val nearestDue = findNearestDueDate(txDate, debt.dueDayOfMonth)
                     debtRepo.payDebt(debtId, amount, targetDate = nearestDue, currentDate = txDate)
                 } else {
                     debtRepo.payDebt(debtId, amount)
@@ -385,15 +320,22 @@ class TransactionsViewModel @Inject constructor(
         }
     }
 
-    fun unlinkTransactionObligation(transactionId: String) {
-        viewModelScope.launch {
-            transactionRepo.updateTransactionLinks(
-                id = transactionId,
-                billId = null,
-                debtId = null,
-                isDiscretionary = true,
-                noReceiptNeeded = false
-            )
-        }
+    private fun findNearestDueDate(referenceDate: LocalDate, dueDayOfMonth: Int): LocalDate {
+        val candidateMonths = listOf(
+            YearMonth.from(referenceDate).minusMonths(1),
+            YearMonth.from(referenceDate),
+            YearMonth.from(referenceDate).plusMonths(1)
+        )
+        return candidateMonths.map { ym ->
+            ym.atDay(minOf(dueDayOfMonth, ym.lengthOfMonth()))
+        }.minByOrNull { kotlin.math.abs(ChronoUnit.DAYS.between(referenceDate, it)) } ?: referenceDate
     }
+
+    private data class TransactionFilterSnapshot(
+        val transactions: List<Transaction>,
+        val filteredTransactions: List<Transaction>,
+        val searchQuery: String,
+        val selectedCategory: String?,
+        val qualifiedSpendingTotal: Double
+    )
 }

@@ -1,0 +1,634 @@
+package com.example.financehome.ui.cashflow
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.example.financehome.data.model.Bill
+import com.example.financehome.data.model.BillOccurrenceEntity
+import com.example.financehome.data.model.Debt
+import com.example.financehome.data.model.isBillPaidForDate
+import com.example.financehome.domain.ObligationType
+import com.example.financehome.domain.PayPeriodSchedule
+import com.example.financehome.domain.PaycheckBreakdown
+import com.example.financehome.domain.PaycheckCalculator
+import com.example.financehome.domain.PaycheckConfig
+import com.example.financehome.domain.SafeToSpendStatus
+import com.example.financehome.domain.UpcomingObligationItem
+import com.example.financehome.domain.WageEstimate
+import com.example.financehome.ui.theme.ColorExpense
+import com.example.financehome.ui.theme.ColorIncome
+import com.example.financehome.ui.theme.ColorWarning
+import java.text.NumberFormat
+import java.time.LocalDate
+import java.time.YearMonth
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+@Composable
+fun CashFlowCalendarCard(
+    bills: List<Bill>,
+    debts: List<Debt>,
+    occurrences: List<BillOccurrenceEntity> = emptyList(),
+    paycheckConfig: PaycheckConfig,
+    breakdown: PaycheckBreakdown,
+    safeToSpendStatus: SafeToSpendStatus,
+    wageEstimate: WageEstimate?,
+    currencyFormat: NumberFormat,
+    onToggleBillPaid: (Bill, LocalDate) -> Unit,
+    onToggleDebtPaid: (Debt, LocalDate) -> Unit,
+    onToggleObligationPaid: (UpcomingObligationItem) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    var displayedMonth by remember { mutableStateOf(YearMonth.now()) }
+    var selectedDay by remember { mutableStateOf<Int?>(LocalDate.now().dayOfMonth) }
+    var selectedSchedulePeriodIdx by remember { mutableStateOf<Int?>(null) }
+
+    val paidEpochDays = remember(occurrences) {
+        occurrences.filter { it.isPaid }.map { it.dueDateEpochDay }.toSet()
+    }
+    val anchorDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
+    val payDays = remember(displayedMonth, anchorDate, paycheckConfig.frequency) {
+        PaycheckCalculator.getPayDatesForMonth(
+            year = displayedMonth.year,
+            month = displayedMonth.monthValue,
+            anchorPayDate = anchorDate,
+            frequency = paycheckConfig.frequency
+        )
+    }
+    val billDays = remember(bills) { bills.groupBy { it.dueDayOfMonth } }
+    val debtDays = remember(debts) { debts.filter { it.currentBalance > 0.0 && it.minimumPayment > 0.0 }.groupBy { it.dueDayOfMonth } }
+    val threeCheckCountdown = remember(anchorDate, paycheckConfig.frequency) {
+        PaycheckCalculator.calculateThreePaycheckCountdown(anchorDate, paycheckConfig.frequency)
+    }
+
+    Card(
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = { displayedMonth = displayedMonth.minusMonths(1) }) {
+                    Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Month")
+                }
+                Text(
+                    text = displayedMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+                IconButton(onClick = { displayedMonth = displayedMonth.plusMonths(1) }) {
+                    Icon(Icons.Default.ChevronRight, contentDescription = "Next Month")
+                }
+            }
+
+            if (threeCheckCountdown != null) {
+                val isViewingTarget = displayedMonth == threeCheckCountdown.targetYearMonth
+                val bannerBg = if (threeCheckCountdown.isCurrentMonth || isViewingTarget) {
+                    ColorIncome.copy(alpha = 0.15f)
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
+                }
+                val contentColor = if (threeCheckCountdown.isCurrentMonth || isViewingTarget) ColorIncome else MaterialTheme.colorScheme.primary
+                Surface(shape = RoundedCornerShape(10.dp), color = bannerBg, modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (threeCheckCountdown.isCurrentMonth || isViewingTarget) Icons.Default.Celebration else Icons.Default.Event,
+                            contentDescription = null,
+                            tint = contentColor,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Column {
+                            Text(
+                                text = when {
+                                    threeCheckCountdown.isCurrentMonth -> "3-Paycheck Month Active!"
+                                    isViewingTarget -> "Viewing 3-Paycheck Month (${threeCheckCountdown.formattedMonth})"
+                                    else -> "Next 3-Paycheck Month: ${threeCheckCountdown.formattedMonth}"
+                                },
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = contentColor
+                            )
+                            Text(
+                                text = "In ${threeCheckCountdown.monthsRemaining} mo (${threeCheckCountdown.daysRemaining}d) • Paydays: ${threeCheckCountdown.payDates.joinToString(", ")}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                CalendarLegendDot("Payday", ColorIncome)
+                CalendarLegendDot("Bills", ColorWarning)
+                CalendarLegendDot("Debts", ColorExpense)
+            }
+
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                listOf("S", "M", "T", "W", "T", "F", "S").forEach { dayLabel ->
+                    Text(
+                        text = dayLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.outline,
+                        modifier = Modifier.width(36.dp),
+                        textAlign = TextAlign.Center
+                    )
+                }
+            }
+
+            val firstDayOfWeek = displayedMonth.atDay(1).dayOfWeek.value % 7
+            val daysInMonth = displayedMonth.lengthOfMonth()
+            val totalCells = ((firstDayOfWeek + daysInMonth + 6) / 7) * 7
+
+            for (week in 0 until (totalCells / 7)) {
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
+                    for (dayOfWeek in 0..6) {
+                        val dayNumber = (week * 7 + dayOfWeek) - firstDayOfWeek + 1
+                        if (dayNumber in 1..daysInMonth) {
+                            val dayDate = displayedMonth.atDay(dayNumber)
+                            val isPayday = payDays.contains(dayNumber)
+                            val thisDayBills = billDays[dayNumber] ?: emptyList()
+                            val thisDayDebts = debtDays[dayNumber] ?: emptyList()
+                            val hasBills = thisDayBills.isNotEmpty()
+                            val hasDebts = thisDayDebts.isNotEmpty()
+                            val isAllBillsPaid = hasBills && thisDayBills.all {
+                                occurrences.isBillPaidForDate(it.id, dayDate) ?: (paidEpochDays.contains(dayDate.toEpochDay()) || it.isPaidForDate(dayDate))
+                            }
+                            val isAllDebtsPaid = hasDebts && thisDayDebts.all { it.isPaidForDate(dayDate) }
+                            val isAllObligationsPaid = (hasBills || hasDebts) && (!hasBills || isAllBillsPaid) && (!hasDebts || isAllDebtsPaid)
+                            val isSelected = selectedDay == dayNumber
+                            val isToday = displayedMonth == YearMonth.now() && dayNumber == LocalDate.now().dayOfMonth
+
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        when {
+                                            isSelected -> MaterialTheme.colorScheme.primary
+                                            isToday -> MaterialTheme.colorScheme.primaryContainer
+                                            isAllObligationsPaid -> ColorIncome.copy(alpha = 0.18f)
+                                            else -> androidx.compose.ui.graphics.Color.Transparent
+                                        }
+                                    )
+                                    .clickable { selectedDay = dayNumber },
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                    Text(
+                                        text = "$dayNumber",
+                                        style = MaterialTheme.typography.bodySmall.copy(
+                                            fontWeight = if (isSelected || isToday || isPayday || isAllObligationsPaid) FontWeight.Bold else FontWeight.Normal,
+                                            color = when {
+                                                isSelected -> MaterialTheme.colorScheme.onPrimary
+                                                isToday -> MaterialTheme.colorScheme.primary
+                                                isAllObligationsPaid -> ColorIncome
+                                                else -> MaterialTheme.colorScheme.onSurface
+                                            }
+                                        )
+                                    )
+                                    Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                        if (isPayday) {
+                                            Box(modifier = Modifier.size(4.dp).clip(CircleShape).background(if (isSelected) MaterialTheme.colorScheme.onPrimary else ColorIncome))
+                                        }
+                                        if (hasBills) {
+                                            Box(
+                                                modifier = Modifier.size(4.dp).clip(CircleShape).background(
+                                                    if (isSelected) MaterialTheme.colorScheme.onPrimary else if (isAllBillsPaid) ColorIncome else ColorWarning
+                                                )
+                                            )
+                                        }
+                                        if (hasDebts) {
+                                            Box(
+                                                modifier = Modifier.size(4.dp).clip(CircleShape).background(
+                                                    if (isSelected) MaterialTheme.colorScheme.onPrimary else if (isAllDebtsPaid) ColorIncome else ColorExpense
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Spacer(modifier = Modifier.size(36.dp))
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            selectedDay?.let { day ->
+                val isPayday = payDays.contains(day)
+                val dayDate = displayedMonth.atDay(day)
+                val dayBills = billDays[day] ?: emptyList()
+                val dayDebts = debtDays[day] ?: emptyList()
+                val totalDue = dayBills.sumOf { it.amount } + dayDebts.sumOf { it.minimumPayment }
+
+                Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = dayDate.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                        if (totalDue > 0.0) {
+                            Text(
+                                text = "Total Due: ${currencyFormat.format(totalDue)}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = ColorExpense
+                            )
+                        }
+                    }
+
+                    if (isPayday) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = ColorIncome.copy(alpha = 0.15f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                Icon(Icons.Default.MonetizationOn, contentDescription = null, tint = ColorIncome, modifier = Modifier.size(20.dp))
+                                Column {
+                                    Text("Payday Estimated Deposit", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold), color = ColorIncome)
+                                    Text(
+                                        "${currencyFormat.format(wageEstimate?.effectiveTakeHomePay ?: paycheckConfig.typicalTakeHomePay)} (${paycheckConfig.frequency.displayName})",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (dayBills.isEmpty() && dayDebts.isEmpty() && !isPayday) {
+                        Text(
+                            text = "No bills or debt payments scheduled for this date.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.outline
+                        )
+                    }
+
+                    dayBills.forEach { bill ->
+                        val isPaid = occurrences.isBillPaidForDate(bill.id, dayDate)
+                            ?: (paidEpochDays.contains(dayDate.toEpochDay()) || bill.isPaidForDate(dayDate))
+                        CalendarDayObligationRow(
+                            title = bill.name,
+                            subtitle = "Bill • ${bill.category}",
+                            amount = bill.amount,
+                            isPaid = isPaid,
+                            currencyFormat = currencyFormat,
+                            onClick = { onToggleBillPaid(bill, dayDate) }
+                        )
+                    }
+
+                    dayDebts.forEach { debt ->
+                        val isPaid = debt.isPaidForDate(dayDate, LocalDate.now())
+                        CalendarDayObligationRow(
+                            title = debt.name,
+                            subtitle = "Debt Min • ${debt.type.name.replace('_', ' ').lowercase()}",
+                            amount = debt.minimumPayment,
+                            isPaid = isPaid,
+                            currencyFormat = currencyFormat,
+                            onClick = { onToggleDebtPaid(debt, dayDate) }
+                        )
+                    }
+                }
+            }
+
+            // Progressive Disclosure strip for Upcoming Paychecks -> Opens Bottom Sheet on Tap
+            if (breakdown.upcomingPayPeriods.size > 1) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                ForwardPaycheckStrip(
+                    breakdown = breakdown,
+                    safeToSpendStatus = safeToSpendStatus,
+                    currencyFormat = currencyFormat,
+                    onSelectPeriod = { selectedSchedulePeriodIdx = it }
+                )
+            }
+        }
+    }
+
+    val activePeriod = breakdown.upcomingPayPeriods.find { it.periodIndex == selectedSchedulePeriodIdx }
+    if (activePeriod != null) {
+        ForwardPaycheckScheduleSheet(
+            period = activePeriod,
+            occurrences = occurrences,
+            currencyFormat = currencyFormat,
+            onToggleObligationPaid = onToggleObligationPaid,
+            onDismiss = { selectedSchedulePeriodIdx = null }
+        )
+    }
+}
+
+@Composable
+private fun CalendarLegendDot(label: String, color: androidx.compose.ui.graphics.Color) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(color))
+        Text(label, style = MaterialTheme.typography.labelSmall)
+    }
+}
+
+@Composable
+private fun CalendarDayObligationRow(
+    title: String,
+    subtitle: String,
+    amount: Double,
+    isPaid: Boolean,
+    currencyFormat: NumberFormat,
+    onClick: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(8.dp))
+            .background(MaterialTheme.colorScheme.surface)
+            .clickable(onClick = onClick)
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(
+                imageVector = if (isPaid) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                contentDescription = null,
+                tint = if (isPaid) ColorIncome else MaterialTheme.colorScheme.outline,
+                modifier = Modifier.size(18.dp)
+            )
+            Column {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Text(
+                        text = title,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.SemiBold,
+                            textDecoration = if (isPaid) TextDecoration.LineThrough else TextDecoration.None
+                        )
+                    )
+                    if (isPaid) {
+                        Surface(color = ColorIncome.copy(alpha = 0.15f), shape = RoundedCornerShape(4.dp)) {
+                            Text(
+                                text = "PAID",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                color = ColorIncome,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
+                }
+                Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+            }
+        }
+        Text(
+            text = currencyFormat.format(amount),
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontWeight = FontWeight.Bold,
+                textDecoration = if (isPaid) TextDecoration.LineThrough else TextDecoration.None
+            ),
+            color = if (isPaid) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+private fun ForwardPaycheckStrip(
+    breakdown: PaycheckBreakdown,
+    safeToSpendStatus: SafeToSpendStatus,
+    currencyFormat: NumberFormat,
+    onSelectPeriod: (Int) -> Unit
+) {
+    val dtf = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text(
+            text = "Upcoming Paychecks (Tap for Bills Sheet)",
+            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+        )
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            breakdown.upcomingPayPeriods.forEach { period ->
+                val hasDeficit = period.unfundedDeficit < -0.001 || period.safeToSpend <= 0.001
+                val displaySafe = if (hasDeficit) 0.0 else {
+                    if (period.isCurrentPeriod && !period.payDate.isAfter(LocalDate.now())) {
+                        minOf(safeToSpendStatus.remainingSafeToSpend, period.safeToSpend).coerceAtLeast(0.0)
+                    } else period.safeToSpend.coerceAtLeast(0.0)
+                }
+                val safeColor = when {
+                    period.unfundedDeficit < -0.001 -> ColorExpense
+                    displaySafe > 0.001 -> ColorIncome
+                    else -> MaterialTheme.colorScheme.primary
+                }
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = if (period.isCurrentPeriod) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f)
+                    else MaterialTheme.colorScheme.surface,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(10.dp))
+                        .clickable { onSelectPeriod(period.periodIndex) }
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (period.isCurrentPeriod) "Next" else "Pay #${period.periodIndex}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = if (period.isCurrentPeriod) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(period.payDate.format(dtf), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text("${currencyFormat.format(period.totalObligations)} due", style = MaterialTheme.typography.labelSmall, color = ColorExpense)
+                        Text("${currencyFormat.format(displaySafe)} safe", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = safeColor)
+                        Text(
+                            text = "${period.obligations.size} bills ›",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ForwardPaycheckScheduleSheet(
+    period: PayPeriodSchedule,
+    occurrences: List<BillOccurrenceEntity>,
+    currencyFormat: NumberFormat,
+    onToggleObligationPaid: (UpcomingObligationItem) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val dtf = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 32.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column {
+                    Text(
+                        text = if (period.isCurrentPeriod) "Pay #1 (Upcoming) Obligations" else "Pay #${period.periodIndex} Obligations",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "${period.payDate.format(dtf)} – ${period.nextPayDate.format(dtf)}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = currencyFormat.format(period.totalObligations),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = ColorExpense
+                )
+            }
+
+            if (!period.deficitNote.isNullOrBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = period.deficitNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+            }
+
+            HorizontalDivider()
+
+            if (period.obligations.isEmpty()) {
+                Text(
+                    text = "No bills or debts due in this pay window! All take-home pay goes straight to your cushion.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                period.obligations.forEach { item ->
+                    val isItemPaid = item.isPaid || occurrences.any {
+                        it.billId == item.id && it.dueDateEpochDay == item.dueDate.toEpochDay() && it.isPaid
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable(enabled = period.isCurrentPeriod) { onToggleObligationPaid(item) }
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(if (item.type == ObligationType.BILL) "📄" else "💳", fontSize = 16.sp)
+                                Column {
+                                    Text(
+                                        text = item.name,
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            textDecoration = if (isItemPaid) TextDecoration.LineThrough else null
+                                        ),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "Due ${item.dueDate.format(dtf)}" + if (item.subtitle.isNotBlank()) " • ${item.subtitle}" else "",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                if (isItemPaid) {
+                                    Surface(shape = RoundedCornerShape(4.dp), color = ColorIncome.copy(alpha = 0.15f)) {
+                                        Text(
+                                            text = "PAID",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                            color = ColorIncome,
+                                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                Text(
+                                    text = currencyFormat.format(item.amount),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                                    textAlign = TextAlign.End
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

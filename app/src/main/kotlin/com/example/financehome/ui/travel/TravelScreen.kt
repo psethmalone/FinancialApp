@@ -61,13 +61,14 @@ fun TravelScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val config by viewModel.travelPayConfig.collectAsState()
-    val summary by viewModel.summary.collectAsState()
-    val weekBreakdowns by viewModel.weekBreakdowns.collectAsState()
-    val refundableExpenses by viewModel.refundableExpenses.collectAsState()
-    val infoSearchQuery by viewModel.infoSearchQuery.collectAsState()
-    val selectedInfoType by viewModel.selectedInfoType.collectAsState()
-    val filteredInfoRecords by viewModel.filteredInfoRecords.collectAsState()
+    val uiState by viewModel.uiState.collectAsState()
+    val config = uiState.travelPayConfig
+    val summary = uiState.summary
+    val weekBreakdowns = uiState.weekBreakdowns
+    val refundableExpenses = uiState.refundableExpenses
+    val infoSearchQuery = uiState.infoSearchQuery
+    val selectedInfoType = uiState.selectedInfoType
+    val filteredInfoRecords = uiState.filteredInfoRecords
 
     var activeTab by remember { mutableStateOf(TravelTab.PER_DIEM_BONUS) }
     var showEditRatesDialog by remember { mutableStateOf(false) }
@@ -224,22 +225,32 @@ fun TravelScreen(
                         currencyFormat = currencyFormat,
                         onEditRates = { showEditRatesDialog = true },
                         onToggleAutoInclude = { checked ->
-                            viewModel.updateDefaultConfig(
-                                config.dailyPerDiemRate,
-                                config.weeklyBonusRate,
-                                config.bonusMode,
-                                config.targetDaysForFullBonus,
-                                checked
+                            viewModel.onEvent(
+                                TravelUiEvent.UpdateDefaultConfig(
+                                    config.dailyPerDiemRate,
+                                    config.weeklyBonusRate,
+                                    config.bonusMode,
+                                    config.targetDaysForFullBonus,
+                                    checked
+                                )
                             )
                         },
-                        onAdjustDays = { week, delta -> viewModel.adjustWeekDaysOut(week, delta) },
+                        onAdjustDays = { week, delta ->
+                            viewModel.onEvent(TravelUiEvent.AdjustWeekDaysOut(week, delta))
+                        },
                         onEditWeek = { week ->
                             editingWeek = week
                             showNewWeekDialog = true
                         },
-                        onToggleIncluded = { week -> viewModel.toggleWeekIncludedInPaycheck(week) },
-                        onTogglePaidOut = { week -> viewModel.toggleWeekPaidOut(week) },
-                        onDeleteWeek = { week -> viewModel.deleteTravelWeek(week) }
+                        onToggleIncluded = { week ->
+                            viewModel.onEvent(TravelUiEvent.ToggleWeekIncludedInPaycheck(week))
+                        },
+                        onTogglePaidOut = { week ->
+                            viewModel.onEvent(TravelUiEvent.ToggleWeekPaidOut(week))
+                        },
+                        onDeleteWeek = { week ->
+                            viewModel.onEvent(TravelUiEvent.DeleteTravelWeek(week))
+                        }
                     )
                 }
 
@@ -250,12 +261,16 @@ fun TravelScreen(
                         onSelectStatusFilter = { refundableFilter = it },
                         currencyFormat = currencyFormat,
                         onMarkSubmitted = { expense ->
-                            viewModel.updateRefundableStatus(expense, RefundableStatus.SUBMITTED)
+                            viewModel.onEvent(
+                                TravelUiEvent.UpdateRefundableStatus(expense, RefundableStatus.SUBMITTED)
+                            )
                         },
                         onMarkReimbursedClick = { expense ->
                             reimbursingExpense = expense
                         },
-                        onDeleteExpense = { expense -> viewModel.deleteRefundableExpense(expense) }
+                        onDeleteExpense = { expense ->
+                            viewModel.onEvent(TravelUiEvent.DeleteRefundableExpense(expense))
+                        }
                     )
                 }
 
@@ -263,18 +278,26 @@ fun TravelScreen(
                     TravelInfoVaultTab(
                         records = filteredInfoRecords,
                         searchQuery = infoSearchQuery,
-                        onSearchQueryChange = { viewModel.setInfoSearchQuery(it) },
+                        onSearchQueryChange = {
+                            viewModel.onEvent(TravelUiEvent.UpdateInfoSearchQuery(it))
+                        },
                         selectedType = selectedInfoType,
-                        onSelectType = { viewModel.setSelectedInfoType(it) },
+                        onSelectType = {
+                            viewModel.onEvent(TravelUiEvent.SelectInfoType(it))
+                        },
                         onCopy = { label, value ->
                             copyToClipboard(context, label, value)
                         },
-                        onTogglePin = { rec -> viewModel.toggleTravelInfoPinned(rec) },
+                        onTogglePin = { rec ->
+                            viewModel.onEvent(TravelUiEvent.ToggleTravelInfoPinned(rec))
+                        },
                         onEditRecord = { rec ->
                             editingInfoRecord = rec
                             showNewInfoDialog = true
                         },
-                        onDeleteRecord = { rec -> viewModel.deleteTravelInfo(rec) }
+                        onDeleteRecord = { rec ->
+                            viewModel.onEvent(TravelUiEvent.DeleteTravelInfo(rec))
+                        }
                     )
                 }
             }
@@ -286,7 +309,9 @@ fun TravelScreen(
             initial = config,
             onDismiss = { showEditRatesDialog = false },
             onSave = { perDiem, bonusRate, mode, targetDays, includeInCheck ->
-                viewModel.updateDefaultConfig(perDiem, bonusRate, mode, targetDays, includeInCheck)
+                viewModel.onEvent(
+                    TravelUiEvent.UpdateDefaultConfig(perDiem, bonusRate, mode, targetDays, includeInCheck)
+                )
                 showEditRatesDialog = false
             }
         )
@@ -298,18 +323,20 @@ fun TravelScreen(
             defaultConfig = config,
             onDismiss = { showNewWeekDialog = false },
             onSave = { startDate, daysOut, perDiemRate, bonusRate, bonusMode, targetDays, bonusOverride, includeInCheck, isPaidOut, notes ->
-                viewModel.saveTravelWeek(
-                    id = editingWeek?.id,
-                    weekStartDate = startDate,
-                    daysOut = daysOut,
-                    perDiemDailyRate = perDiemRate,
-                    weeklyBonusRate = bonusRate,
-                    bonusMode = bonusMode,
-                    targetDaysForFullBonus = targetDays,
-                    bonusOverrideAmount = bonusOverride,
-                    isIncludedInPaycheck = includeInCheck,
-                    isPaidOut = isPaidOut,
-                    notes = notes
+                viewModel.onEvent(
+                    TravelUiEvent.SaveTravelWeek(
+                        id = editingWeek?.id,
+                        weekStartDate = startDate,
+                        daysOut = daysOut,
+                        perDiemDailyRate = perDiemRate,
+                        weeklyBonusRate = bonusRate,
+                        bonusMode = bonusMode,
+                        targetDaysForFullBonus = targetDays,
+                        bonusOverrideAmount = bonusOverride,
+                        isIncludedInPaycheck = includeInCheck,
+                        isPaidOut = isPaidOut,
+                        notes = notes
+                    )
                 )
                 showNewWeekDialog = false
             }
@@ -320,7 +347,9 @@ fun TravelScreen(
         AddRefundableExpenseDialog(
             onDismiss = { showAddRefundableDialog = false },
             onSave = { merchant, amount, category, tripName, notes, logBankTx ->
-                viewModel.addRefundableExpense(merchant, amount, category, tripName, notes, logBankTx)
+                viewModel.onEvent(
+                    TravelUiEvent.AddRefundableExpense(merchant, amount, category, tripName, notes, logBankTx)
+                )
                 showAddRefundableDialog = false
             }
         )
@@ -338,7 +367,13 @@ fun TravelScreen(
             },
             confirmButton = {
                 Button(onClick = {
-                    viewModel.updateRefundableStatus(expense, RefundableStatus.REIMBURSED, alsoLogReimbursementCredit = true)
+                    viewModel.onEvent(
+                        TravelUiEvent.UpdateRefundableStatus(
+                            expense,
+                            RefundableStatus.REIMBURSED,
+                            alsoLogReimbursementCredit = true
+                        )
+                    )
                     reimbursingExpense = null
                 }) {
                     Text("Mark & Credit Bank")
@@ -347,7 +382,13 @@ fun TravelScreen(
             dismissButton = {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     TextButton(onClick = {
-                        viewModel.updateRefundableStatus(expense, RefundableStatus.REIMBURSED, alsoLogReimbursementCredit = false)
+                        viewModel.onEvent(
+                            TravelUiEvent.UpdateRefundableStatus(
+                                expense,
+                                RefundableStatus.REIMBURSED,
+                                alsoLogReimbursementCredit = false
+                            )
+                        )
                         reimbursingExpense = null
                     }) {
                         Text("Status Only")
@@ -365,17 +406,19 @@ fun TravelScreen(
             initial = editingInfoRecord,
             onDismiss = { showNewInfoDialog = false },
             onSave = { type, title, provider, conf, ticket, dateText, details, notes, isPinned ->
-                viewModel.saveTravelInfoRecord(
-                    id = editingInfoRecord?.id,
-                    recordType = type,
-                    title = title,
-                    providerName = provider,
-                    confirmationCode = conf,
-                    ticketNumber = ticket,
-                    travelDateText = dateText,
-                    secondaryDetails = details,
-                    notes = notes,
-                    isPinned = isPinned
+                viewModel.onEvent(
+                    TravelUiEvent.SaveTravelInfoRecord(
+                        id = editingInfoRecord?.id,
+                        recordType = type,
+                        title = title,
+                        providerName = provider,
+                        confirmationCode = conf,
+                        ticketNumber = ticket,
+                        travelDateText = dateText,
+                        secondaryDetails = details,
+                        notes = notes,
+                        isPinned = isPinned
+                    )
                 )
                 showNewInfoDialog = false
             }

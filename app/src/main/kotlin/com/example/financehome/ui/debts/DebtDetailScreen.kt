@@ -328,7 +328,7 @@ fun DebtDetailScreen(
             debt = debt,
             onDismiss = { showEditDialog = false },
             onSave = { name, curBal, origBal, apr, minPay, dueDay, type ->
-                viewModel.editDebt(debt.id, name, curBal, origBal, apr, minPay, dueDay, type)
+                viewModel.onEvent(DebtsCashFlowUiEvent.EditDebt(debt.id, name, curBal, origBal, apr, minPay, dueDay, type))
                 showEditDialog = false
             },
             onDelete = {
@@ -344,7 +344,7 @@ fun DebtDetailScreen(
             currencyFormat = currencyFormat,
             onDismiss = { showPayDialog = false },
             onConfirmPayment = { amount ->
-                viewModel.payDebt(debt, amount)
+                viewModel.onEvent(DebtsCashFlowUiEvent.PayDebt(debt, amount))
                 showPayDialog = false
             }
         )
@@ -355,7 +355,7 @@ fun DebtDetailScreen(
             debtName = debt.name,
             onConfirm = {
                 showDeleteConfirm = false
-                viewModel.deleteDebt(debt)
+                viewModel.onEvent(DebtsCashFlowUiEvent.DeleteDebt(debt))
                 onBack()
             },
             onDismiss = { showDeleteConfirm = false }

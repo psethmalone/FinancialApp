@@ -1,55 +1,67 @@
 package com.example.financehome.ui.dashboard
 
+import android.net.Uri
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.financehome.data.local.CategoryTotal
+import com.example.financehome.data.model.AppUpdateInfo
+import com.example.financehome.data.model.Bill
+import com.example.financehome.data.model.Debt
+import com.example.financehome.data.model.DownloadState
+import com.example.financehome.data.model.PortfolioHolding
+import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
-import com.example.financehome.data.model.AppUpdateInfo
-import com.example.financehome.data.model.DownloadState
+import com.example.financehome.data.model.TravelInfoRecordEntity
+import com.example.financehome.data.model.isBillPaidForDate
 import com.example.financehome.data.repository.AppUpdateRepository
+import com.example.financehome.data.repository.BillRepository
 import com.example.financehome.data.repository.DebtRepository
+import com.example.financehome.data.repository.HomeModulesRepository
+import com.example.financehome.data.repository.MarketDataRepository
+import com.example.financehome.data.repository.PortfolioRepository
+import com.example.financehome.data.repository.ReceiptRepository
+import com.example.financehome.data.repository.SpendingAlertRepository
 import com.example.financehome.data.repository.TransactionRepository
+import com.example.financehome.data.repository.TravelRepository
+import com.example.financehome.data.repository.WageRepository
 import com.example.financehome.domain.AnalyticsEngine
 import com.example.financehome.domain.AnalyticsPeriod
 import com.example.financehome.domain.AnalyticsReport
+import com.example.financehome.domain.HomeModuleType
+import com.example.financehome.domain.InvestmentProjector
+import com.example.financehome.domain.MonthlyEventItem
+import com.example.financehome.domain.ObligationType
+import com.example.financehome.domain.OutlookStatusLevel
+import com.example.financehome.domain.PaycheckCalculator
+import com.example.financehome.domain.PaycheckConfig
+import com.example.financehome.domain.SafeToSpendStatus
+import com.example.financehome.domain.SpendingAlertConfig
+import com.example.financehome.domain.TravelDashboardSummary
+import com.example.financehome.domain.UpcomingObligationItem
+import com.example.financehome.domain.WageCalculator
+import com.example.financehome.domain.WageConfig
+import com.example.financehome.domain.isInternalTransfer
+import com.example.financehome.domain.isQualifiedSpending
+import com.example.financehome.service.ParsedReceipt
+import com.example.financehome.service.SpendingAlertManager
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import java.time.LocalDate
-import android.net.Uri
-import com.example.financehome.data.model.ReceiptItem
-import com.example.financehome.data.repository.ReceiptRepository
-import com.example.financehome.data.model.Bill
-import com.example.financehome.data.model.BillOccurrenceEntity
-import com.example.financehome.data.model.Debt
-import com.example.financehome.data.model.PortfolioHolding
-import com.example.financehome.data.model.TravelInfoRecordEntity
-import com.example.financehome.data.model.isBillPaidForDate
-import com.example.financehome.data.repository.BillRepository
-import com.example.financehome.data.repository.HomeModulesRepository
-import com.example.financehome.data.repository.MarketDataRepository
-import com.example.financehome.data.repository.PortfolioRepository
-import com.example.financehome.data.repository.SpendingAlertRepository
-import com.example.financehome.data.repository.TravelRepository
-import com.example.financehome.data.repository.WageRepository
-import com.example.financehome.domain.*
-import com.example.financehome.service.SpendingAlertManager
-import com.example.financehome.service.ParsedReceipt
 import kotlinx.coroutines.withContext
+import java.io.File
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
-import java.io.File
 import javax.inject.Inject
 
 @HiltViewModel
@@ -68,108 +80,160 @@ class DashboardViewModel @Inject constructor(
     private val travelRepo: TravelRepository
 ) : ViewModel() {
 
-    val travelSummary: StateFlow<TravelDashboardSummary> =
-        travelRepo.summary
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = TravelDashboardSummary()
-            )
+    private val isScanningReceipt = MutableStateFlow(false)
+    private val availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
+    private val downloadState = MutableStateFlow<DownloadState>(DownloadState.Idle)
+    private val showUpdateDialog = MutableStateFlow(false)
+    private val selectedMonthOffset = MutableStateFlow(0)
+    private val selectedPeriod = MutableStateFlow(AnalyticsPeriod.THIS_MONTH)
+    private val livePrices = MutableStateFlow<Map<String, Double>>(emptyMap())
+    private val isRefreshingStocks = MutableStateFlow(false)
+    private val lastStockRefreshMillis = MutableStateFlow(0L)
+    private val searchQuery = MutableStateFlow("")
+    private val selectedCategory = MutableStateFlow<String?>(null)
+    private val showMissingReceiptsBanner = MutableStateFlow(true)
 
-    val pinnedTravelInfos: StateFlow<List<TravelInfoRecordEntity>> =
-        travelRepo.travelInfoRecords
-            .map { records ->
-                records.filter { it.isPinned }.ifEmpty { records.take(3) }
-            }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList()
-            )
-
-    val isScanningReceipt = MutableStateFlow(false)
-    val availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
-    val downloadState = MutableStateFlow<DownloadState>(DownloadState.Idle)
-    val showUpdateDialog = MutableStateFlow(false)
-
-    val spendingAlertConfig = spendingAlertRepo.config
-
-    val currentCashBalance: StateFlow<Double> = billRepo.currentCashBalance
-    val cashBufferState: StateFlow<LiveCashBufferState> = billRepo.cashBufferState
-
-    val homeModules: StateFlow<List<HomeModuleType>> = homeModulesRepo.activeModules
-
-    fun addHomeModule(type: HomeModuleType) = homeModulesRepo.addModule(type)
-    fun removeHomeModule(type: HomeModuleType) = homeModulesRepo.removeModule(type)
-    fun moveHomeModuleUp(type: HomeModuleType) = homeModulesRepo.moveModuleUp(type)
-    fun moveHomeModuleDown(type: HomeModuleType) = homeModulesRepo.moveModuleDown(type)
-    fun moveHomeModule(fromIndex: Int, toIndex: Int) = homeModulesRepo.moveModule(fromIndex, toIndex)
-    fun resetHomeModules() = homeModulesRepo.resetToDefaults()
-
-    fun updateCurrentCashBalance(balance: Double) {
-        billRepo.updateCurrentCashBalance(balance)
+    private val payCoreFlow = combine(
+        billRepo.paycheckConfig,
+        wageRepo.wageConfig,
+        spendingAlertRepo.config,
+        billRepo.currentCashBalance,
+        travelRepo.activeIncludedTravelExtraIncome
+    ) { pConfig, wConfig, alertCfg, cashBal, travelExtra ->
+        PayCoreSnapshot(pConfig, wConfig, alertCfg, cashBal, travelExtra)
     }
 
-    val bills: StateFlow<List<Bill>> =
-        billRepo.getAllBills()
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList()
-            )
+    private val obligationsAndTxFlow = combine(
+        billRepo.getAllBills(),
+        debtRepo.getAllDebts(),
+        billRepo.allOccurrences,
+        transactionRepo.getAllTransactions()
+    ) { bills, debts, occurrences, txs ->
+        ObligationsTxSnapshot(bills, debts, occurrences, txs)
+    }
 
-    val debts: StateFlow<List<Debt>> =
-        debtRepo.getAllDebts()
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList()
+    private val stockMarketFlow = combine(
+        portfolioRepo.holdings,
+        livePrices,
+        isRefreshingStocks,
+        lastStockRefreshMillis
+    ) { holdings, priceMap, refreshing, lastUpdated ->
+        val targetTickers = if (holdings.isNotEmpty()) {
+            holdings
+        } else {
+            listOf("SPY", "VOO", "QQQ").map { PortfolioHolding(it, 0.0, 0.0, 0.0) }
+        }
+        val quotes = targetTickers.map { h ->
+            val price = priceMap[h.ticker] ?: MarketDataRepository.FALLBACK_PRICES[h.ticker] ?: h.averageBuyPrice
+            val marketVal = h.totalShares * price
+            val gainLoss = marketVal - h.totalCostBasis
+            val gainLossPct = if (h.totalCostBasis > 0.0) (gainLoss / h.totalCostBasis) * 100.0 else 0.0
+            HomeStockQuote(
+                ticker = h.ticker,
+                price = price,
+                sharesOwned = h.totalShares,
+                marketValue = marketVal,
+                gainLoss = gainLoss,
+                gainLossPercent = gainLossPct
             )
+        }
+        val totalVal = quotes.sumOf { it.marketValue }
+        val totalCost = targetTickers.sumOf { it.totalCostBasis }
+        val totalGain = totalVal - totalCost
+        val totalGainPct = if (totalCost > 0.0) (totalGain / totalCost) * 100.0 else 0.0
+        StockWatchlistState(
+            quotes = quotes,
+            totalPortfolioValue = totalVal,
+            totalPortfolioGainLoss = totalGain,
+            totalPortfolioGainPercent = totalGainPct,
+            hasHoldingsWithShares = targetTickers.any { it.totalShares > 0.0 },
+            isRefreshing = refreshing,
+            lastUpdatedMillis = lastUpdated
+        )
+    }
 
-    val safeToSpendStatus: StateFlow<SafeToSpendStatus> =
+    private val controlsFlow = combine(
+        selectedMonthOffset,
+        selectedPeriod,
+        searchQuery,
+        selectedCategory,
+        showMissingReceiptsBanner
+    ) { monthOffset, period, query, cat, showReceipts ->
+        ControlsSnapshot(monthOffset, period, query, cat, showReceipts)
+    }
+
+    private val updatesFlow = combine(
+        isScanningReceipt,
+        availableUpdate,
+        downloadState,
+        showUpdateDialog
+    ) { scanning, update, dl, showDlg ->
+        UpdateBannerSnapshot(scanning, update, dl, showDlg)
+    }
+
+    private val travelAndMetaFlow = combine(
+        billRepo.cashBufferState,
+        homeModulesRepo.activeModules,
+        travelRepo.summary,
+        travelRepo.travelInfoRecords,
+        transactionRepo.getUncategorizedTransactions(),
+        transactionRepo.getSpendingTotalByCategory(),
+        transactionRepo.getTransactionsMissingReceipts(limit = 6)
+    ) { args ->
+        val buffer = args[0] as com.example.financehome.domain.LiveCashBufferState
+        @Suppress("UNCHECKED_CAST")
+        val modules = args[1] as List<HomeModuleType>
+        val travelSum = args[2] as TravelDashboardSummary
+        @Suppress("UNCHECKED_CAST")
+        val infoRecords = args[3] as List<TravelInfoRecordEntity>
+        @Suppress("UNCHECKED_CAST")
+        val uncategorized = args[4] as List<Transaction>
+        @Suppress("UNCHECKED_CAST")
+        val catTotals = args[5] as List<CategoryTotal>
+        @Suppress("UNCHECKED_CAST")
+        val missingReceipts = args[6] as List<Transaction>
+
+        TravelMetaSnapshot(
+            cashBufferState = buffer,
+            homeModules = modules,
+            travelSummary = travelSum,
+            pinnedTravelInfos = infoRecords.filter { it.isPinned }.ifEmpty { infoRecords.take(3) },
+            uncategorizedCount = uncategorized.size,
+            categoryTotals = catTotals,
+            transactionsMissingReceipts = missingReceipts
+        )
+    }
+
+    val uiState: StateFlow<DashboardUiState> =
         combine(
-            billRepo.paycheckConfig,
-            billRepo.getAllBills(),
-            debtRepo.getAllDebts(),
-            wageRepo.wageConfig,
-            spendingAlertRepo.config,
-            transactionRepo.getAllTransactions(),
-            billRepo.allOccurrences,
-            travelRepo.activeIncludedTravelExtraIncome
+            payCoreFlow,
+            obligationsAndTxFlow,
+            stockMarketFlow,
+            controlsFlow,
+            updatesFlow,
+            travelAndMetaFlow
         ) { args ->
-            val paycheckConfig = args[0] as PaycheckConfig
-            @Suppress("UNCHECKED_CAST")
-            val bills = args[1] as List<Bill>
-            @Suppress("UNCHECKED_CAST")
-            val debts = args[2] as List<Debt>
-            val wageConfig = args[3] as WageConfig
-            val alertConfig = args[4] as SpendingAlertConfig
-            @Suppress("UNCHECKED_CAST")
-            val allTxs = args[5] as List<Transaction>
-            @Suppress("UNCHECKED_CAST")
-            val occurrences = args[6] as List<BillOccurrenceEntity>
-            val travelExtra = args[7] as Double
+            val payCore = args[0] as PayCoreSnapshot
+            val obTx = args[1] as ObligationsTxSnapshot
+            val stocks = args[2] as StockWatchlistState
+            val ctrl = args[3] as ControlsSnapshot
+            val upd = args[4] as UpdateBannerSnapshot
+            val meta = args[5] as TravelMetaSnapshot
 
             val currentDate = LocalDate.now()
-            val wageEst = WageCalculator.calculateEstimate(wageConfig, paycheckConfig.frequency)
-            val baseWageEst = WageCalculator.calculateBaselineEstimate(wageConfig, paycheckConfig.frequency)
+            val pConfig = payCore.paycheckConfig
+            val wConfig = payCore.wageConfig
+            val wageEst = WageCalculator.calculateEstimate(wConfig, pConfig.frequency)
+            val baseWageEst = WageCalculator.calculateBaselineEstimate(wConfig, pConfig.frequency)
 
-            val baseCurrentTakeHome = if (wageConfig.autoSyncPaycheckPlanner) {
-                wageEst.effectiveTakeHomePay
-            } else {
-                paycheckConfig.typicalTakeHomePay
-            }
-            val currentTakeHome = baseCurrentTakeHome + travelExtra
-            val baselineTakeHome = if (wageConfig.autoSyncPaycheckPlanner) {
-                baseWageEst.effectiveTakeHomePay
-            } else {
-                paycheckConfig.typicalTakeHomePay
-            }
+            val baseCurrentTakeHome = if (wConfig.autoSyncPaycheckPlanner) wageEst.effectiveTakeHomePay else pConfig.typicalTakeHomePay
+            val currentTakeHome = baseCurrentTakeHome + payCore.travelExtra
+            val baselineTakeHome = if (wConfig.autoSyncPaycheckPlanner) baseWageEst.effectiveTakeHomePay else pConfig.typicalTakeHomePay
 
             val breakdown = PaycheckCalculator.calculateBreakdown(
-                bills = bills,
-                debts = debts,
-                config = paycheckConfig,
+                bills = obTx.bills,
+                debts = obTx.debts,
+                config = pConfig,
                 currentDate = currentDate,
                 currentTakeHomePay = currentTakeHome,
                 baselineTakeHomePay = baselineTakeHome,
@@ -177,90 +241,44 @@ class DashboardViewModel @Inject constructor(
                 currentPeriodOvertimeHours = wageEst.overtimeHours
             )
 
-            val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
-            val payPeriodRange = DateRangeHelper.getPayPeriodRange(
+            val anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay)
+            val payPeriodRange = com.example.financehome.domain.DateRangeHelper.getPayPeriodRange(
                 anchorPayDate = anchorPayDate,
-                frequency = paycheckConfig.frequency,
+                frequency = pConfig.frequency,
                 currentDate = currentDate
             )
-
-            val paidOccurrenceTxIds = occurrences.mapNotNull { it.matchedTransactionId }.toSet()
-
-            // Strictly bounded to the active pay cycle window using DateRangeHelper
-            val cycleTxs = allTxs.filter { payPeriodRange.containsMillis(it.timestampMillis) }
-
-            // Cleanly filter out fixed obligations (bills, rent, debts, non-discretionary)
+            val cycleStartMs = payPeriodRange.startDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val cycleEndMs = payPeriodRange.endDate.atTime(23, 59, 59).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val paidOccurrenceTxIds = obTx.occurrences.mapNotNull { it.matchedTransactionId }.toSet()
+            val cycleTxs = obTx.transactions.filter { it.timestampMillis in cycleStartMs until cycleEndMs }
             val discretionaryTxs = cycleTxs.filter { tx ->
-                !PaycheckCalculator.isFixedObligationTransaction(
-                    transaction = tx,
-                    bills = bills,
-                    debts = debts,
-                    paidOccurrenceTxIds = paidOccurrenceTxIds
-                )
+                !PaycheckCalculator.isFixedObligationTransaction(tx, obTx.bills, obTx.debts, paidOccurrenceTxIds)
             }
-
-            // Net discretionary debits against discretionary credits/refunds using isQualifiedSpending()
             val debits = discretionaryTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
             val credits = discretionaryTxs.filter { it.type == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
-            val spentThisCycle = maxOf(0.0, debits - credits)
-
-            PaycheckCalculator.calculateSafeToSpendStatus(
+            val safeToSpend = PaycheckCalculator.calculateSafeToSpendStatus(
                 breakdown = breakdown,
-                config = paycheckConfig,
-                spentThisCycle = spentThisCycle,
-                alertConfig = alertConfig,
+                config = pConfig,
+                spentThisCycle = maxOf(0.0, debits - credits),
+                alertConfig = payCore.spendingAlertConfig,
                 currentDate = currentDate,
                 cycleStartDate = payPeriodRange.startDate,
                 nextPayDate = payPeriodRange.endDate
             )
-        }.flowOn(Dispatchers.Default)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = SafeToSpendStatus.empty()
-        )
 
-    val selectedMonthOffset = MutableStateFlow(0)
-
-    fun selectMonthOffset(offset: Int) {
-        selectedMonthOffset.value = offset.coerceAtLeast(0)
-    }
-
-    private data class OutlookInput(
-        val monthOffset: Int,
-        val cashBalance: Double,
-        val billsList: List<Bill>,
-        val debtsList: List<Debt>
-    )
-
-    val monthlyOutlook: StateFlow<DashboardMonthlyOutlook> =
-        combine(
-            combine(selectedMonthOffset, billRepo.currentCashBalance, bills, debts) { offset, cashBalance, b, d ->
-                OutlookInput(offset, cashBalance, b, d)
-            },
-            billRepo.paycheckConfig,
-            wageRepo.wageConfig,
-            billRepo.allOccurrences
-        ) { input, pConfig, wConfig, occurrences ->
-            val today = LocalDate.now()
-            val wageEst = WageCalculator.calculateEstimate(wConfig, pConfig.frequency)
-            val effectiveTakeHome = if (wConfig.autoSyncPaycheckPlanner) wageEst.effectiveTakeHomePay else pConfig.typicalTakeHomePay
-
-            val paidEpochDays = occurrences.filter { it.isPaid }.map { it.dueDateEpochDay }.toSet()
-
+            val paidEpochDays = obTx.occurrences.filter { it.isPaid }.map { it.dueDateEpochDay }.toSet()
             val outlookResult = PaycheckCalculator.calculateMultiMonthOutlook(
-                currentBalance = input.cashBalance,
-                bills = input.billsList,
-                debts = input.debtsList,
+                currentBalance = payCore.currentCashBalance,
+                bills = obTx.bills,
+                debts = obTx.debts,
                 config = pConfig,
-                takeHomePay = effectiveTakeHome,
-                targetMonthOffset = input.monthOffset,
-                currentDate = today,
-                occurrences = occurrences,
+                takeHomePay = baseCurrentTakeHome,
+                targetMonthOffset = ctrl.monthOffset,
+                currentDate = currentDate,
+                occurrences = obTx.occurrences,
                 paidOccurrenceEpochDays = paidEpochDays
             )
-
-            DashboardMonthlyOutlook(
+            val monthlyOutlook = DashboardMonthlyOutlook(
                 selectedYearMonth = outlookResult.targetYearMonth,
                 monthOffset = outlookResult.monthOffset,
                 currentAvailableBalance = outlookResult.startingBalance,
@@ -272,446 +290,49 @@ class DashboardViewModel @Inject constructor(
                 chronologicalEvents = outlookResult.chronologicalEvents,
                 immediateNextEvent = outlookResult.immediateNextEvent
             )
-        }.flowOn(Dispatchers.Default)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = DashboardMonthlyOutlook(
-                selectedYearMonth = java.time.YearMonth.now(),
-                monthOffset = 0,
-                currentAvailableBalance = 0.0,
-                expectedInflows = 0.0,
-                remainingBills = 0.0,
-                projectedEndOfMonthBalance = 0.0,
-                statusLevel = OutlookStatusLevel.ON_TRACK,
-                bufferCoverageRatio = 1.0f,
-                chronologicalEvents = emptyList(),
-                immediateNextEvent = null
-            )
-        )
 
-    fun toggleBillPaid(bill: Bill) {
-        viewModelScope.launch {
-            billRepo.toggleBillPaid(bill)
-        }
-    }
-
-    fun updateSpendingAlertConfig(config: SpendingAlertConfig) {
-        spendingAlertRepo.updateConfig(config)
-    }
-
-    fun sendTestSpendingAlert() {
-        spendingAlertManager.sendTestAlert()
-    }
-
-    // Analytics state
-    private val _selectedPeriod = MutableStateFlow(AnalyticsPeriod.THIS_MONTH)
-    val selectedPeriod: StateFlow<AnalyticsPeriod> = _selectedPeriod.asStateFlow()
-
-    fun setAnalyticsPeriod(period: AnalyticsPeriod) {
-        _selectedPeriod.value = period
-    }
-
-    val analyticsReport: StateFlow<AnalyticsReport> =
-        combine(transactionRepo.getAllTransactions(), _selectedPeriod) { transactions, period ->
-            AnalyticsEngine.generateReport(transactions, period)
-        }.flowOn(Dispatchers.Default)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = AnalyticsEngine.generateReport(emptyList(), AnalyticsPeriod.THIS_MONTH)
-        )
-
-    // ── Modular Dashboard States ───────────────────────────────────────────────
-
-    val billsThisCheck: StateFlow<BillsThisCheckState> =
-        combine(
-            billRepo.paycheckConfig,
-            bills,
-            debts,
-            wageRepo.wageConfig,
-            billRepo.allOccurrences
-        ) { pConfig, billList, debtList, wConfig, occurrences ->
-            val currentDate = LocalDate.now()
-            val wageEst = WageCalculator.calculateEstimate(wConfig, pConfig.frequency)
-            val takeHome = if (wConfig.autoSyncPaycheckPlanner) wageEst.effectiveTakeHomePay else pConfig.typicalTakeHomePay
-            val breakdown = PaycheckCalculator.calculateBreakdown(
-                bills = billList,
-                debts = debtList,
-                config = pConfig,
-                currentDate = currentDate,
-                currentTakeHomePay = takeHome,
-                baselineTakeHomePay = takeHome
-            )
-            // Merge bill_occurrences paid status so tapping Mark Paid updates seamlessly
             val syncedItems = breakdown.obligationsDueInPeriod.map { item ->
                 if (item.type == ObligationType.BILL) {
-                    val occPaid = occurrences.isBillPaidForDate(item.id, item.dueDate)
+                    val occPaid = obTx.occurrences.isBillPaidForDate(item.id, item.dueDate)
                     if (occPaid != null) item.copy(isPaid = occPaid) else item
                 } else {
                     item
                 }
             }
-            val unpaidTotal = syncedItems.filter { !it.isPaid }.sumOf { it.amount }
-            val totalDue = syncedItems.sumOf { it.amount }
-            val paidCount = syncedItems.count { it.isPaid }
-            BillsThisCheckState(
+            val billsThisCheck = BillsThisCheckState(
                 payDate = breakdown.currentPayDate,
                 followingPayDate = breakdown.followingPayDate,
                 obligations = syncedItems,
-                totalDue = totalDue,
-                unpaidTotal = unpaidTotal,
-                paidCount = paidCount,
+                totalDue = syncedItems.sumOf { it.amount },
+                unpaidTotal = syncedItems.filter { !it.isPaid }.sumOf { it.amount },
+                paidCount = syncedItems.count { it.isPaid },
                 totalCount = syncedItems.size,
                 takeHomePay = breakdown.currentTakeHomePay
             )
-        }.flowOn(Dispatchers.Default)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = BillsThisCheckState()
-        )
 
-    private val _livePrices = MutableStateFlow<Map<String, Double>>(emptyMap())
-    private val _isRefreshingStocks = MutableStateFlow(false)
-    private val _lastStockRefreshMillis = MutableStateFlow(0L)
-
-    val stockWatchlistState: StateFlow<StockWatchlistState> =
-        combine(
-            portfolioRepo.holdings,
-            _livePrices,
-            _isRefreshingStocks,
-            _lastStockRefreshMillis
-        ) { holdings, priceMap, refreshing, lastUpdated ->
-            val targetTickers = if (holdings.isNotEmpty()) {
-                holdings
-            } else {
-                listOf("SPY", "VOO", "QQQ").map {
-                    PortfolioHolding(it, 0.0, 0.0, 0.0)
-                }
-            }
-            val quotes = targetTickers.map { h ->
-                val price = priceMap[h.ticker] ?: MarketDataRepository.FALLBACK_PRICES[h.ticker] ?: h.averageBuyPrice
-                val marketVal = h.totalShares * price
-                val gainLoss = marketVal - h.totalCostBasis
-                val gainLossPct = if (h.totalCostBasis > 0.0) (gainLoss / h.totalCostBasis) * 100.0 else 0.0
-                HomeStockQuote(
-                    ticker = h.ticker,
-                    price = price,
-                    sharesOwned = h.totalShares,
-                    marketValue = marketVal,
-                    gainLoss = gainLoss,
-                    gainLossPercent = gainLossPct
-                )
-            }
-            val totalVal = quotes.sumOf { it.marketValue }
-            val totalCost = targetTickers.sumOf { it.totalCostBasis }
-            val totalGain = totalVal - totalCost
-            val totalGainPct = if (totalCost > 0.0) (totalGain / totalCost) * 100.0 else 0.0
-
-            StockWatchlistState(
-                quotes = quotes,
-                totalPortfolioValue = totalVal,
-                totalPortfolioGainLoss = totalGain,
-                totalPortfolioGainPercent = totalGainPct,
-                hasHoldingsWithShares = targetTickers.any { it.totalShares > 0.0 },
-                isRefreshing = refreshing,
-                lastUpdatedMillis = lastUpdated
-            )
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = StockWatchlistState()
-        )
-
-    fun refreshStockPrices(forceRefresh: Boolean = true) {
-        viewModelScope.launch {
-            _isRefreshingStocks.value = true
-            try {
-                val tickers = (portfolioRepo.holdings.firstOrNull() ?: emptyList())
-                    .map { it.ticker }
-                    .ifEmpty { listOf("SPY", "VOO", "QQQ") }
-                val cachedMap = withContext(Dispatchers.IO) {
-                    val map = mutableMapOf<String, Double>()
-                    for (t in tickers.distinct()) {
-                        val cached = marketDataRepo.getCachedOrFallbackPrice(t)
-                        if (cached != null && cached > 0.0) {
-                            map[t] = cached
-                        }
-                    }
-                    map
-                }
-                if (cachedMap.isNotEmpty() && _livePrices.value.isEmpty()) {
-                    _livePrices.value = cachedMap
-                }
-
-                val updated = withContext(Dispatchers.IO) {
-                    val map = mutableMapOf<String, Double>()
-                    for (t in tickers.distinct()) {
-                        val p = marketDataRepo.getCurrentPrice(t, forceRefresh = forceRefresh)
-                        if (p != null && p > 0.0) {
-                            map[t] = p
-                        }
-                    }
-                    map
-                }
-                if (updated.isNotEmpty()) {
-                    _livePrices.value = _livePrices.value + updated
-                    _lastStockRefreshMillis.value = System.currentTimeMillis()
-                }
-            } catch (_: Exception) {
-                // Fall back cleanly to cached or baseline prices if refresh fails
-            } finally {
-                _isRefreshingStocks.value = false
-            }
-        }
-    }
-
-    private fun observeNewHoldingsForPrices() {
-        viewModelScope.launch {
-            portfolioRepo.holdings.collect { holdings ->
-                val missingTickers = holdings
-                    .map { it.ticker.uppercase().trim() }
-                    .distinct()
-                    .filter { it.isNotBlank() && !_livePrices.value.containsKey(it) }
-                if (missingTickers.isNotEmpty()) {
-                    val fetched = withContext(Dispatchers.IO) {
-                        val map = mutableMapOf<String, Double>()
-                        for (t in missingTickers) {
-                            val p = marketDataRepo.getCurrentPrice(t, forceRefresh = false)
-                            if (p != null && p > 0.0) {
-                                map[t] = p
-                            }
-                        }
-                        map
-                    }
-                    if (fetched.isNotEmpty()) {
-                        _livePrices.value = _livePrices.value + fetched
-                        _lastStockRefreshMillis.value = System.currentTimeMillis()
-                    }
-                }
-            }
-        }
-    }
-
-    fun addWatchlistTicker(ticker: String) {
-        val clean = ticker.trim().uppercase()
-        if (clean.isBlank()) return
-        viewModelScope.launch {
-            portfolioRepo.addWatchlistTicker(clean)
-            val price = withContext(Dispatchers.IO) { marketDataRepo.getCurrentPrice(clean, forceRefresh = true) }
-            if (price != null && price > 0.0) {
-                _livePrices.value = _livePrices.value + (clean to price)
-                _lastStockRefreshMillis.value = System.currentTimeMillis()
-            }
-        }
-    }
-
-    fun removeWatchlistTicker(ticker: String) {
-        viewModelScope.launch {
-            val h = (portfolioRepo.holdings.firstOrNull() ?: emptyList()).firstOrNull { it.ticker == ticker }
-            if (h != null && h.totalShares <= 0.0) {
-                portfolioRepo.deleteHoldingByTicker(ticker)
-            }
-        }
-    }
-
-    val projectedValuesState: StateFlow<ProjectedValuesState> =
-        combine(
-            billRepo.paycheckConfig,
-            bills,
-            debts,
-            wageRepo.wageConfig,
-            monthlyOutlook,
-            stockWatchlistState
-        ) { args ->
-            val pConfig = args[0] as PaycheckConfig
-            @Suppress("UNCHECKED_CAST")
-            val billList = args[1] as List<Bill>
-            @Suppress("UNCHECKED_CAST")
-            val debtList = args[2] as List<Debt>
-            val wConfig = args[3] as WageConfig
-            val outlook = args[4] as DashboardMonthlyOutlook
-            val stocks = args[5] as StockWatchlistState
-
-            val wageEst = WageCalculator.calculateEstimate(wConfig, pConfig.frequency)
-            val takeHome = if (wConfig.autoSyncPaycheckPlanner) wageEst.effectiveTakeHomePay else pConfig.typicalTakeHomePay
-            val breakdown = PaycheckCalculator.calculateBreakdown(
-                bills = billList,
-                debts = debtList,
-                config = pConfig,
-                currentTakeHomePay = takeHome,
-                baselineTakeHomePay = takeHome
-            )
             val monthlySurplus = (breakdown.perPaycheckSafeToSpend * pConfig.frequency.paychecksPerYear) / 12.0
             val investableMonthly = maxOf(0.0, monthlySurplus)
             val portfolioBase = stocks.totalPortfolioValue
-            val fv1Y = InvestmentProjector.futureValue(portfolioBase, 0.07, 1) +
-                InvestmentProjector.dcaFutureValue(investableMonthly, 0.07, 1)
-            val fv5Y = InvestmentProjector.futureValue(portfolioBase, 0.07, 5) +
-                InvestmentProjector.dcaFutureValue(investableMonthly, 0.07, 5)
-            val fv10Y = InvestmentProjector.futureValue(portfolioBase, 0.07, 10) +
-                InvestmentProjector.dcaFutureValue(investableMonthly, 0.07, 10)
-
-            ProjectedValuesState(
-                projectedEndOfMonthBuffer = outlook.projectedEndOfMonthBalance,
+            val projectedValues = ProjectedValuesState(
+                projectedEndOfMonthBuffer = monthlyOutlook.projectedEndOfMonthBalance,
                 projectedMonthlySurplus = monthlySurplus,
                 projectedAnnualSurplus = monthlySurplus * 12.0,
-                projected1YearWealth = fv1Y,
-                projected5YearWealth = fv5Y,
-                projected10YearWealth = fv10Y,
+                projected1YearWealth = InvestmentProjector.futureValue(portfolioBase, 0.07, 1) + InvestmentProjector.dcaFutureValue(investableMonthly, 0.07, 1),
+                projected5YearWealth = InvestmentProjector.futureValue(portfolioBase, 0.07, 5) + InvestmentProjector.dcaFutureValue(investableMonthly, 0.07, 5),
+                projected10YearWealth = InvestmentProjector.futureValue(portfolioBase, 0.07, 10) + InvestmentProjector.dcaFutureValue(investableMonthly, 0.07, 10),
                 assumedRatePercent = 7.0
             )
-        }.flowOn(Dispatchers.Default)
-        .stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = ProjectedValuesState()
-        )
 
-    fun checkUpdatesOnStartup() {
-        if (!appUpdateRepo.isAutoCheckEnabled()) return
-        viewModelScope.launch {
-            val result = appUpdateRepo.checkForUpdate()
-            result.onSuccess { info ->
-                if (info != null && info.isNewer) {
-                    availableUpdate.value = info
-                }
-            }
-        }
-    }
-
-    fun openUpdateDialog() {
-        val update = availableUpdate.value
-        val cached = appUpdateRepo.getCachedApk(update?.versionName)
-        if (cached != null) {
-            downloadState.value = DownloadState.Success(cached)
-        }
-        showUpdateDialog.value = true
-    }
-
-    fun dismissUpdateDialog() {
-        showUpdateDialog.value = false
-    }
-
-    fun dismissUpdateBanner() {
-        availableUpdate.value = null
-    }
-
-    fun startDownload(downloadUrl: String) {
-        viewModelScope.launch {
-            appUpdateRepo.downloadApk(downloadUrl).collect { state ->
-                downloadState.value = state
-            }
-        }
-    }
-
-    val uncategorizedCount: StateFlow<Int> =
-        transactionRepo.getUncategorizedTransactions()
-            .map { it.size }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = 0
-            )
-
-    // Transaction Search & Filter state
-    val searchQuery = MutableStateFlow("")
-    val selectedCategory = MutableStateFlow<String?>(null)
-
-    val allTransactions: StateFlow<List<Transaction>> =
-        transactionRepo.getAllTransactions()
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList()
-            )
-
-    val filteredTransactions: StateFlow<List<Transaction>> =
-        combine(allTransactions, searchQuery, selectedCategory) { list, query, category ->
-            list.filter { item ->
-                val matchesQuery = query.isBlank() ||
-                        item.merchant.contains(query, ignoreCase = true) ||
-                        item.category.contains(query, ignoreCase = true) ||
-                        (item.notes != null && item.notes.contains(query, ignoreCase = true))
-
-                val matchesCategory = category == null || item.category.equals(category, ignoreCase = true)
-
-                matchesQuery && matchesCategory
-            }
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = emptyList()
-        )
-
-    fun onSearchQueryChange(query: String) {
-        searchQuery.value = query
-    }
-
-    fun onCategorySelect(category: String?) {
-        selectedCategory.value = if (selectedCategory.value == category) null else category
-    }
-
-    fun updateTransactionCategory(transaction: Transaction, newCategory: String) {
-        viewModelScope.launch {
-            transactionRepo.updateTransaction(transaction.copy(category = newCategory))
-        }
-    }
-
-    fun toggleDiscretionary(transaction: Transaction, isDiscretionary: Boolean) {
-        viewModelScope.launch {
-            transactionRepo.updateTransaction(transaction.copy(isDiscretionary = isDiscretionary))
-        }
-    }
-
-    fun deleteTransaction(transaction: Transaction) {
-        viewModelScope.launch {
-            transactionRepo.deleteTransaction(transaction)
-        }
-    }
-
-    val recentTransactions: StateFlow<List<Transaction>> =
-        transactionRepo.getAllTransactions()
-            .map { list -> list.take(5) }
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList()
-            )
-
-    val categoryTotals: StateFlow<List<CategoryTotal>> =
-        transactionRepo.getSpendingTotalByCategory()
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList()
-            )
-
-    private val now = LocalDate.now()
-
-    val monthlySpendTotal: StateFlow<Double> =
-        combine(
-            transactionRepo.getAllTransactions(),
-            billRepo.allOccurrences,
-            billRepo.getAllBills()
-        ) { allTxs, occurrences, billsList ->
-            val now = LocalDate.now()
-            val startYm = YearMonth.of(now.year, now.monthValue)
+            val startYm = YearMonth.of(currentDate.year, currentDate.monthValue)
             val startMs = startYm.atDay(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
             val endMs = startYm.atEndOfMonth().atTime(23, 59, 59).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-
-            val monthTxs = allTxs.filter { it.type == TransactionType.DEBIT && it.timestampMillis in startMs..endMs }
-            val txSpend = monthTxs.sumOf { it.amount }
-
-            val monthStartEpoch = startYm.atDay(1).toEpochDay()
-            val monthEndEpoch = startYm.atEndOfMonth().toEpochDay()
+            val monthTxs = obTx.transactions.filter { it.type == TransactionType.DEBIT && it.timestampMillis in startMs..endMs }
             val txIds = monthTxs.map { it.id }.toSet()
             val linkedBillIds = monthTxs.mapNotNull { it.linkedBillId }.toSet()
-            val billsMap = billsList.associateBy { it.id }
-
-            // Deduplicate: sum paid bill occurrences that are NOT already accounted for in transactions
-            val unlinkedPaidBillSpend = occurrences.filter {
+            val billsMap = obTx.bills.associateBy { it.id }
+            val monthStartEpoch = startYm.atDay(1).toEpochDay()
+            val monthEndEpoch = startYm.atEndOfMonth().toEpochDay()
+            val unlinkedPaidBillSpend = obTx.occurrences.filter {
                 it.isPaid && it.dueDateEpochDay in monthStartEpoch..monthEndEpoch
             }.filter { occ ->
                 val hasMatchingTx = occ.matchedTransactionId != null && txIds.contains(occ.matchedTransactionId)
@@ -720,65 +341,162 @@ class DashboardViewModel @Inject constructor(
             }.sumOf { occ ->
                 if (occ.amount > 0.0) occ.amount else (billsMap[occ.billId]?.amount ?: 0.0)
             }
+            val monthlySpendTotal = monthTxs.sumOf { it.amount } + unlinkedPaidBillSpend
 
-            txSpend + unlinkedPaidBillSpend
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = 0.0
-        )
+            val totalDebt = obTx.debts.sumOf { it.currentBalance }
+            val totalIncome = obTx.transactions.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+            val totalExpense = obTx.transactions.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
+            val netPosition = (totalIncome - totalExpense) - totalDebt
 
-    val totalDebt: StateFlow<Double> =
-        debtRepo.getAllDebts()
-            .map { debts -> debts.sumOf { it.currentBalance } }
+            val filteredTxs = obTx.transactions.filter { item ->
+                val matchesQuery = ctrl.searchQuery.isBlank() ||
+                    item.merchant.contains(ctrl.searchQuery, ignoreCase = true) ||
+                    item.category.contains(ctrl.searchQuery, ignoreCase = true) ||
+                    (item.notes != null && item.notes.contains(ctrl.searchQuery, ignoreCase = true))
+                val matchesCategory = ctrl.selectedCategory == null || item.category.equals(ctrl.selectedCategory, ignoreCase = true)
+                matchesQuery && matchesCategory
+            }
+
+            DashboardUiState(
+                currentCashBalance = payCore.currentCashBalance,
+                cashBufferState = meta.cashBufferState,
+                homeModules = meta.homeModules,
+                safeToSpendStatus = safeToSpend,
+                monthlyOutlook = monthlyOutlook,
+                billsThisCheck = billsThisCheck,
+                stockWatchlistState = stocks,
+                projectedValuesState = projectedValues,
+                travelSummary = meta.travelSummary,
+                pinnedTravelInfos = meta.pinnedTravelInfos,
+                spendingAlertConfig = payCore.spendingAlertConfig,
+                bills = obTx.bills,
+                debts = obTx.debts,
+                searchQuery = ctrl.searchQuery,
+                selectedCategory = ctrl.selectedCategory,
+                allTransactions = obTx.transactions,
+                filteredTransactions = filteredTxs,
+                uncategorizedCount = meta.uncategorizedCount,
+                recentTransactions = obTx.transactions.take(5),
+                categoryTotals = meta.categoryTotals,
+                monthlySpendTotal = monthlySpendTotal,
+                totalDebt = totalDebt,
+                showMissingReceiptsBanner = ctrl.showMissingReceiptsBanner,
+                transactionsMissingReceipts = meta.transactionsMissingReceipts,
+                netPosition = netPosition,
+                selectedPeriod = ctrl.selectedPeriod,
+                analyticsReport = AnalyticsEngine.generateReport(obTx.transactions, ctrl.selectedPeriod),
+                isScanningReceipt = upd.isScanningReceipt,
+                availableUpdate = upd.availableUpdate,
+                downloadState = upd.downloadState,
+                showUpdateDialog = upd.showUpdateDialog
+            )
+        }
+            .flowOn(Dispatchers.Default)
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000),
-                initialValue = 0.0
+                initialValue = DashboardUiState()
             )
 
-    val showMissingReceiptsBanner = MutableStateFlow(true)
-
-    val transactionsMissingReceipts: StateFlow<List<Transaction>> =
-        transactionRepo.getTransactionsMissingReceipts(limit = 6)
-            .stateIn(
-                scope = viewModelScope,
-                started = SharingStarted.WhileSubscribed(5000),
-                initialValue = emptyList()
-            )
-
-    fun dismissMissingReceiptsBanner(markAllAsNoReceipt: Boolean = false) {
-        showMissingReceiptsBanner.value = false
-        if (markAllAsNoReceipt) {
-            viewModelScope.launch {
-                transactionRepo.markAllMissingAsNoReceipt()
+    fun onEvent(event: DashboardUiEvent) {
+        when (event) {
+            is DashboardUiEvent.AddHomeModule -> homeModulesRepo.addModule(event.type)
+            is DashboardUiEvent.RemoveHomeModule -> homeModulesRepo.removeModule(event.type)
+            is DashboardUiEvent.MoveHomeModuleUp -> homeModulesRepo.moveModuleUp(event.type)
+            is DashboardUiEvent.MoveHomeModuleDown -> homeModulesRepo.moveModuleDown(event.type)
+            is DashboardUiEvent.MoveHomeModule -> homeModulesRepo.moveModule(event.fromIndex, event.toIndex)
+            DashboardUiEvent.ResetHomeModules -> homeModulesRepo.resetToDefaults()
+            is DashboardUiEvent.UpdateCurrentCashBalance -> billRepo.updateCurrentCashBalance(event.balance)
+            is DashboardUiEvent.SelectMonthOffset -> selectedMonthOffset.value = event.offset.coerceAtLeast(0)
+            is DashboardUiEvent.ToggleBillPaid -> viewModelScope.launch {
+                billRepo.toggleBillPaid(event.bill, event.targetDate)
+            }
+            is DashboardUiEvent.ToggleDebtPaid -> viewModelScope.launch {
+                debtRepo.toggleDebtPaid(event.debt, event.targetDate)
+            }
+            is DashboardUiEvent.UpdateSpendingAlertConfig -> spendingAlertRepo.updateConfig(event.config)
+            DashboardUiEvent.SendTestSpendingAlert -> spendingAlertManager.sendTestAlert()
+            is DashboardUiEvent.SetAnalyticsPeriod -> selectedPeriod.value = event.period
+            is DashboardUiEvent.RefreshStockPrices -> refreshStockPricesInternal(event.forceRefresh)
+            is DashboardUiEvent.AddWatchlistTicker -> {
+                val clean = event.ticker.trim().uppercase()
+                if (clean.isNotBlank()) {
+                    viewModelScope.launch {
+                        portfolioRepo.addWatchlistTicker(clean)
+                        val price = withContext(Dispatchers.IO) { marketDataRepo.getCurrentPrice(clean, forceRefresh = true) }
+                        if (price != null && price > 0.0) {
+                            livePrices.value = livePrices.value + (clean to price)
+                            lastStockRefreshMillis.value = System.currentTimeMillis()
+                        }
+                    }
+                }
+            }
+            is DashboardUiEvent.RemoveWatchlistTicker -> viewModelScope.launch {
+                val h = (portfolioRepo.holdings.firstOrNull() ?: emptyList()).firstOrNull { it.ticker == event.ticker }
+                if (h != null && h.totalShares <= 0.0) {
+                    portfolioRepo.deleteHoldingByTicker(event.ticker)
+                }
+            }
+            DashboardUiEvent.OpenUpdateDialog -> {
+                val update = availableUpdate.value
+                val cached = appUpdateRepo.getCachedApk(update?.versionName)
+                if (cached != null) downloadState.value = DownloadState.Success(cached)
+                showUpdateDialog.value = true
+            }
+            DashboardUiEvent.DismissUpdateDialog -> showUpdateDialog.value = false
+            DashboardUiEvent.DismissUpdateBanner -> availableUpdate.value = null
+            is DashboardUiEvent.StartDownload -> viewModelScope.launch {
+                appUpdateRepo.downloadApk(event.downloadUrl).collect { state -> downloadState.value = state }
+            }
+            is DashboardUiEvent.UpdateSearchQuery -> searchQuery.value = event.query
+            is DashboardUiEvent.SelectCategory -> {
+                selectedCategory.value = if (selectedCategory.value == event.category) null else event.category
+            }
+            is DashboardUiEvent.UpdateTransactionCategory -> viewModelScope.launch {
+                transactionRepo.updateTransaction(event.transaction.copy(category = event.newCategory))
+            }
+            is DashboardUiEvent.ToggleDiscretionary -> viewModelScope.launch {
+                transactionRepo.updateTransaction(event.transaction.copy(isDiscretionary = event.isDiscretionary))
+            }
+            is DashboardUiEvent.DeleteTransaction -> viewModelScope.launch {
+                transactionRepo.deleteTransaction(event.transaction)
+            }
+            is DashboardUiEvent.DismissMissingReceiptsBanner -> {
+                showMissingReceiptsBanner.value = false
+                if (event.markAllAsNoReceipt) {
+                    viewModelScope.launch { transactionRepo.markAllMissingAsNoReceipt() }
+                }
+            }
+            is DashboardUiEvent.MarkNoReceiptNeeded -> viewModelScope.launch {
+                transactionRepo.markNoReceiptNeeded(event.transactionId, event.noReceipt)
+            }
+            is DashboardUiEvent.AttachReceipt -> viewModelScope.launch {
+                isScanningReceipt.value = true
+                try {
+                    val parsed = receiptRepo.processAndAttachReceipt(event.imageUriString, event.transactionId)
+                    event.onDone?.invoke(Result.success(parsed))
+                } catch (e: Exception) {
+                    event.onDone?.invoke(Result.failure(e))
+                } finally {
+                    isScanningReceipt.value = false
+                }
+            }
+            is DashboardUiEvent.AddReceiptItem -> viewModelScope.launch { receiptRepo.addReceiptItem(event.item) }
+            is DashboardUiEvent.UpdateReceiptItem -> viewModelScope.launch { receiptRepo.updateReceiptItem(event.item) }
+            is DashboardUiEvent.DeleteReceiptItem -> viewModelScope.launch { receiptRepo.deleteReceiptItem(event.item) }
+            is DashboardUiEvent.RemoveReceipt -> viewModelScope.launch { receiptRepo.removeReceipt(event.transactionId) }
+            is DashboardUiEvent.LinkTransactionToBill -> viewModelScope.launch {
+                transactionRepo.updateTransactionLinks(event.transactionId, event.billId, null, false, true)
+                billRepo.markBillPaid(event.billId, true)
+            }
+            is DashboardUiEvent.LinkTransactionToDebt -> viewModelScope.launch {
+                transactionRepo.updateTransactionLinks(event.transactionId, null, event.debtId, false, true)
+                debtRepo.payDebt(event.debtId, event.amount)
+            }
+            is DashboardUiEvent.UnlinkTransactionObligation -> viewModelScope.launch {
+                transactionRepo.updateTransactionLinks(event.transactionId, null, null, true, false)
             }
         }
-    }
-
-    fun markNoReceiptNeeded(transactionId: String, noReceipt: Boolean = true) {
-        viewModelScope.launch {
-            transactionRepo.markNoReceiptNeeded(transactionId, noReceipt)
-        }
-    }
-
-    val netPosition: StateFlow<Double> =
-        combine(transactionRepo.getAllTransactions(), totalDebt) { transactions, debt ->
-            val totalIncome = transactions.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
-            val totalExpense = transactions.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
-            (totalIncome - totalExpense) - debt
-        }.stateIn(
-            scope = viewModelScope,
-            started = SharingStarted.WhileSubscribed(5000),
-            initialValue = 0.0
-        )
-
-    // Keep init after all property and StateFlow declarations so viewModelScope launches
-    // cannot observe uninitialized backing fields on Dispatchers.Main.immediate.
-    init {
-        checkUpdatesOnStartup()
-        refreshStockPrices(forceRefresh = true)
-        observeNewHoldingsForPrices()
     }
 
     fun getReceiptItems(transactionId: String): Flow<List<ReceiptItem>> =
@@ -790,98 +508,137 @@ class DashboardViewModel @Inject constructor(
     suspend fun savePickedImageToInternalStorage(uri: Uri): String =
         receiptRepo.savePickedImageToInternalStorage(uri)
 
-    fun attachReceipt(transactionId: String, imageUriString: String, onDone: ((Result<ParsedReceipt>) -> Unit)? = null) {
+    private fun refreshStockPricesInternal(forceRefresh: Boolean = true) {
         viewModelScope.launch {
-            isScanningReceipt.value = true
+            isRefreshingStocks.value = true
             try {
-                val parsed = receiptRepo.processAndAttachReceipt(imageUriString, transactionId)
-                onDone?.invoke(Result.success(parsed))
-            } catch (e: Exception) {
-                onDone?.invoke(Result.failure(e))
+                val tickers = (portfolioRepo.holdings.firstOrNull() ?: emptyList())
+                    .map { it.ticker }
+                    .ifEmpty { listOf("SPY", "VOO", "QQQ") }
+                val cachedMap = withContext(Dispatchers.IO) {
+                    val map = mutableMapOf<String, Double>()
+                    for (t in tickers.distinct()) {
+                        val cached = marketDataRepo.getCachedOrFallbackPrice(t)
+                        if (cached != null && cached > 0.0) map[t] = cached
+                    }
+                    map
+                }
+                if (cachedMap.isNotEmpty() && livePrices.value.isEmpty()) {
+                    livePrices.value = cachedMap
+                }
+
+                val updated = withContext(Dispatchers.IO) {
+                    val map = mutableMapOf<String, Double>()
+                    for (t in tickers.distinct()) {
+                        val p = marketDataRepo.getCurrentPrice(t, forceRefresh = forceRefresh)
+                        if (p != null && p > 0.0) map[t] = p
+                    }
+                    map
+                }
+                if (updated.isNotEmpty()) {
+                    livePrices.value = livePrices.value + updated
+                    lastStockRefreshMillis.value = System.currentTimeMillis()
+                }
+            } catch (_: Exception) {
             } finally {
-                isScanningReceipt.value = false
+                isRefreshingStocks.value = false
             }
         }
     }
 
-    fun addReceiptItem(item: ReceiptItem) {
-        viewModelScope.launch { receiptRepo.addReceiptItem(item) }
-    }
-
-    fun updateReceiptItem(item: ReceiptItem) {
-        viewModelScope.launch { receiptRepo.updateReceiptItem(item) }
-    }
-
-    fun deleteReceiptItem(item: ReceiptItem) {
-        viewModelScope.launch { receiptRepo.deleteReceiptItem(item) }
-    }
-
-    fun removeReceipt(transactionId: String) {
-        viewModelScope.launch { receiptRepo.removeReceipt(transactionId) }
-    }
-
-    fun linkTransactionToBill(transactionId: String, billId: String) {
+    private fun observeNewHoldingsForPrices() {
         viewModelScope.launch {
-            transactionRepo.updateTransactionLinks(
-                id = transactionId,
-                billId = billId,
-                debtId = null,
-                isDiscretionary = false,
-                noReceiptNeeded = true
-            )
-            billRepo.markBillPaid(billId, true)
+            portfolioRepo.holdings.collect { holdings ->
+                val missingTickers = holdings
+                    .map { it.ticker.uppercase().trim() }
+                    .distinct()
+                    .filter { it.isNotBlank() && !livePrices.value.containsKey(it) }
+                if (missingTickers.isNotEmpty()) {
+                    val fetched = withContext(Dispatchers.IO) {
+                        val map = mutableMapOf<String, Double>()
+                        for (t in missingTickers) {
+                            val p = marketDataRepo.getCurrentPrice(t, forceRefresh = false)
+                            if (p != null && p > 0.0) map[t] = p
+                        }
+                        map
+                    }
+                    if (fetched.isNotEmpty()) {
+                        livePrices.value = livePrices.value + fetched
+                        lastStockRefreshMillis.value = System.currentTimeMillis()
+                    }
+                }
+            }
         }
     }
 
-    fun linkTransactionToDebt(transactionId: String, debtId: String, amount: Double) {
+    private fun checkUpdatesOnStartup() {
+        if (!appUpdateRepo.isAutoCheckEnabled()) return
         viewModelScope.launch {
-            transactionRepo.updateTransactionLinks(
-                id = transactionId,
-                billId = null,
-                debtId = debtId,
-                isDiscretionary = false,
-                noReceiptNeeded = true
-            )
-            debtRepo.payDebt(debtId, amount)
+            val result = appUpdateRepo.checkForUpdate()
+            result.onSuccess { info ->
+                if (info != null && info.isNewer) availableUpdate.value = info
+            }
         }
     }
 
-    fun unlinkTransactionObligation(transactionId: String) {
-        viewModelScope.launch {
-            transactionRepo.updateTransactionLinks(
-                id = transactionId,
-                billId = null,
-                debtId = null,
-                isDiscretionary = true,
-                noReceiptNeeded = false
-            )
-        }
+    init {
+        checkUpdatesOnStartup()
+        refreshStockPricesInternal(forceRefresh = true)
+        observeNewHoldingsForPrices()
     }
 
-    fun toggleBillPaid(bill: Bill, targetDate: LocalDate? = null) {
-        viewModelScope.launch {
-            billRepo.toggleBillPaid(bill, targetDate)
-        }
-    }
+    private data class PayCoreSnapshot(
+        val paycheckConfig: PaycheckConfig,
+        val wageConfig: WageConfig,
+        val spendingAlertConfig: SpendingAlertConfig,
+        val currentCashBalance: Double,
+        val travelExtra: Double
+    )
 
-    fun toggleDebtPaid(debt: Debt, targetDate: LocalDate? = null) {
-        viewModelScope.launch {
-            debtRepo.toggleDebtPaid(debt, targetDate)
-        }
-    }
+    private data class ObligationsTxSnapshot(
+        val bills: List<Bill>,
+        val debts: List<Debt>,
+        val occurrences: List<com.example.financehome.data.model.BillOccurrenceEntity>,
+        val transactions: List<Transaction>
+    )
+
+    private data class ControlsSnapshot(
+        val monthOffset: Int,
+        val selectedPeriod: AnalyticsPeriod,
+        val searchQuery: String,
+        val selectedCategory: String?,
+        val showMissingReceiptsBanner: Boolean
+    )
+
+    private data class UpdateBannerSnapshot(
+        val isScanningReceipt: Boolean,
+        val availableUpdate: AppUpdateInfo?,
+        val downloadState: DownloadState,
+        val showUpdateDialog: Boolean
+    )
+
+    private data class TravelMetaSnapshot(
+        val cashBufferState: com.example.financehome.domain.LiveCashBufferState,
+        val homeModules: List<HomeModuleType>,
+        val travelSummary: TravelDashboardSummary,
+        val pinnedTravelInfos: List<TravelInfoRecordEntity>,
+        val uncategorizedCount: Int,
+        val categoryTotals: List<CategoryTotal>,
+        val transactionsMissingReceipts: List<Transaction>
+    )
 }
 
 data class DashboardMonthlyOutlook(
-    val selectedYearMonth: java.time.YearMonth = java.time.YearMonth.now(),
+    val selectedYearMonth: YearMonth = YearMonth.now(),
     val monthOffset: Int = 0,
-    val currentAvailableBalance: Double,
-    val expectedInflows: Double,
-    val remainingBills: Double,
-    val projectedEndOfMonthBalance: Double,
-    val statusLevel: OutlookStatusLevel,
-    val bufferCoverageRatio: Float,
-    val chronologicalEvents: List<MonthlyEventItem>,
-    val immediateNextEvent: MonthlyEventItem?
+    val currentAvailableBalance: Double = 0.0,
+    val expectedInflows: Double = 0.0,
+    val remainingBills: Double = 0.0,
+    val projectedEndOfMonthBalance: Double = 0.0,
+    val statusLevel: OutlookStatusLevel = OutlookStatusLevel.ON_TRACK,
+    val bufferCoverageRatio: Float = 1.0f,
+    val chronologicalEvents: List<MonthlyEventItem> = emptyList(),
+    val immediateNextEvent: MonthlyEventItem? = null
 )
 
 data class BillsThisCheckState(
