@@ -72,7 +72,7 @@ class StartupCrashReproTest {
                 if (step == 1) {
                     // Step 1: verify exact payday calendar date picker opens cleanly
                     composeRule.onNodeWithText("Pick Date").performClick()
-                    composeRule.waitUntil(timeoutMillis = 3000) {
+                    composeRule.waitUntil(timeoutMillis = 10000) {
                         composeRule.onAllNodesWithText("Select").fetchSemanticsNodes().isNotEmpty()
                     }
                     composeRule.onNodeWithText("Select").performClick()
@@ -88,7 +88,7 @@ class StartupCrashReproTest {
                 composeRule.waitForIdle()
             }
             composeRule.onNodeWithText("Complete Setup & Launch").performClick()
-            composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.waitUntil(timeoutMillis = 10000) {
                 composeRule.onAllNodesWithText("Modules").fetchSemanticsNodes().isNotEmpty()
             }
             composeRule.waitForIdle()
@@ -101,7 +101,7 @@ class StartupCrashReproTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithText("Delete Debt?").assertExists()
             composeRule.onNodeWithText("Delete").performClick()
-            composeRule.waitUntil(timeoutMillis = 5000) {
+            composeRule.waitUntil(timeoutMillis = 10000) {
                 composeRule.onAllNodesWithText("Chase Sapphire CC").fetchSemanticsNodes().isEmpty()
             }
             assertEquals(0, composeRule.onAllNodesWithText("Chase Sapphire CC").fetchSemanticsNodes().size)

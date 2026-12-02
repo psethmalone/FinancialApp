@@ -14,8 +14,8 @@ android {
         applicationId = "com.financehome.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 41
-        versionName = "1.0.40"
+        versionCode = 42
+        versionName = "1.0.41"
     }
 
     signingConfigs {
@@ -58,6 +58,9 @@ android {
     testOptions {
         unitTests {
             isIncludeAndroidResources = true
+            all {
+                it.maxHeapSize = "1536m"
+            }
         }
     }
 }

@@ -36,6 +36,21 @@ jobs:
       - name: Run Unit Tests
         run: ./gradlew testDebugUnitTest
 
+      - name: Report Test Failures
+        if: failure()
+        run: |
+          python3 -c '
+          import glob, xml.etree.ElementTree as ET
+          for p in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
+              root = ET.parse(p).getroot()
+              for tc in root.findall("testcase"):
+                  for tag in ("failure", "error"):
+                      el = tc.find(tag)
+                      if el is not None:
+                          msg = (el.get("message") or "").replace("\n", " ")[:400]
+                          print(f"::error title={tc.get(\"classname\")}.{tc.get(\"name\")}::{msg}")
+          '
+
       - name: Build Debug APK
         run: ./gradlew assembleDebug
 

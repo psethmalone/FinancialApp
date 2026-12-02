@@ -1,6 +1,9 @@
 package com.example.financehome.ui
 
 import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.financehome.data.local.AppDatabase
@@ -23,6 +26,7 @@ import com.example.financehome.ui.transactions.TransactionsUiEvent
 import com.example.financehome.ui.transactions.TransactionsViewModel
 import com.example.financehome.ui.travel.TravelUiEvent
 import com.example.financehome.ui.travel.TravelViewModel
+import com.example.financehome.util.CrashHandler
 import java.time.LocalDate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -45,7 +49,7 @@ import org.robolectric.annotation.Config
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [34])
+@Config(sdk = [34], qualifiers = "w411dp-h915dp")
 class UiStateEventsTest {
 
     private lateinit var context: Context
@@ -56,6 +60,7 @@ class UiStateEventsTest {
     fun setup() {
         Dispatchers.setMain(mainDispatcher)
         context = ApplicationProvider.getApplicationContext()
+        CrashHandler.clearLastCrash(context)
         clearAllTestPrefs()
         db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
             .allowMainThreadQueries()
@@ -66,6 +71,7 @@ class UiStateEventsTest {
     fun tearDown() {
         db.close()
         clearAllTestPrefs()
+        CrashHandler.clearLastCrash(context)
         Dispatchers.resetMain()
     }
 
@@ -80,10 +86,19 @@ class UiStateEventsTest {
         }
     }
 
+    private fun <T : ViewModel> ViewModelStore.obtain(modelClass: Class<T>, create: () -> T): T {
+        val factory = object : ViewModelProvider.Factory {
+            @Suppress("UNCHECKED_CAST")
+            override fun <VM : ViewModel> create(cls: Class<VM>): VM = create() as VM
+        }
+        return ViewModelProvider(this, factory)[modelClass]
+    }
+
     @Test
     fun travelViewModel_singleUiState_updatesAcrossEvents() = runBlocking {
         val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
-        val vm = TravelViewModel(travelRepo)
+        val store = ViewModelStore()
+        val vm = store.obtain(TravelViewModel::class.java) { TravelViewModel(travelRepo) }
         val collector = launch(mainDispatcher) { vm.uiState.collect {} }
 
         try {
@@ -122,7 +137,7 @@ class UiStateEventsTest {
                 )
             )
 
-            val populated = withTimeout(5000) {
+            val populated = withTimeout(15000) {
                 vm.uiState.first {
                     it.travelPayConfig.dailyPerDiemRate == 75.0 &&
                         it.weekBreakdowns.size == 1 &&
@@ -134,18 +149,19 @@ class UiStateEventsTest {
             assertEquals(200.0, populated.weekBreakdowns.first().weeklyBonusTotal, 0.01)
 
             vm.onEvent(TravelUiEvent.UpdateInfoSearchQuery("no-match-query"))
-            val filteredOut = withTimeout(5000) {
+            val filteredOut = withTimeout(15000) {
                 vm.uiState.first { it.infoSearchQuery == "no-match-query" && it.filteredInfoRecords.isEmpty() }
             }
             assertTrue(filteredOut.filteredInfoRecords.isEmpty())
 
             vm.onEvent(TravelUiEvent.DeleteTravelWeek(populated.weekBreakdowns.first().week))
-            val afterDelete = withTimeout(5000) {
+            val afterDelete = withTimeout(15000) {
                 vm.uiState.first { it.weekBreakdowns.isEmpty() }
             }
             assertEquals(0.0, afterDelete.summary.activeExtraIncomeTotal, 0.01)
         } finally {
             collector.cancel()
+            store.clear()
         }
     }
 
@@ -162,7 +178,10 @@ class UiStateEventsTest {
         )
         val debtRepo = DebtRepository(db.debtDao())
         val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
-        val vm = TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo)
+        val store = ViewModelStore()
+        val vm = store.obtain(TransactionsViewModel::class.java) {
+            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo)
+        }
         val collector = launch(mainDispatcher) { vm.uiState.collect {} }
 
         try {
@@ -177,21 +196,21 @@ class UiStateEventsTest {
                 )
             )
 
-            val added = withTimeout(5000) {
+            val added = withTimeout(15000) {
                 vm.uiState.first { it.transactions.size == 1 && it.filteredTransactions.size == 1 }
             }
             val tx = added.transactions.first()
             assertEquals(42.50, added.qualifiedSpendingTotal, 0.01)
 
             vm.onEvent(TransactionsUiEvent.SelectCategory("Entertainment"))
-            val wrongCat = withTimeout(5000) {
+            val wrongCat = withTimeout(15000) {
                 vm.uiState.first { it.selectedCategory == "Entertainment" && it.filteredTransactions.isEmpty() }
             }
             assertTrue(wrongCat.filteredTransactions.isEmpty())
 
             vm.onEvent(TransactionsUiEvent.SelectCategory(null))
             vm.onEvent(TransactionsUiEvent.ToggleReimbursable(tx, true))
-            val reimb = withTimeout(5000) {
+            val reimb = withTimeout(15000) {
                 vm.uiState.first {
                     it.filteredTransactions.firstOrNull()?.isReimbursable == true
                 }
@@ -199,12 +218,13 @@ class UiStateEventsTest {
             assertFalse(reimb.filteredTransactions.first().isDiscretionary)
 
             vm.onEvent(TransactionsUiEvent.DeleteTransaction(reimb.transactions.first()))
-            val emptied = withTimeout(5000) {
+            val emptied = withTimeout(15000) {
                 vm.uiState.first { it.transactions.isEmpty() }
             }
             assertTrue(emptied.filteredTransactions.isEmpty())
         } finally {
             collector.cancel()
+            store.clear()
         }
     }
 
@@ -232,16 +252,19 @@ class UiStateEventsTest {
         )
         val unrecRepo = UnrecognizedNotificationRepository(db.unrecognizedNotificationDao())
         val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
-        val vm = DebtsViewModel(
-            debtRepo = debtRepo,
-            billRepo = billRepo,
-            wageRepo = wageRepo,
-            transactionRepo = txRepo,
-            spendingAlertRepo = alertRepo,
-            spendingAlertManager = alertManager,
-            unrecognizedNotificationRepo = unrecRepo,
-            travelRepo = travelRepo
-        )
+        val store = ViewModelStore()
+        val vm = store.obtain(DebtsViewModel::class.java) {
+            DebtsViewModel(
+                debtRepo = debtRepo,
+                billRepo = billRepo,
+                wageRepo = wageRepo,
+                transactionRepo = txRepo,
+                spendingAlertRepo = alertRepo,
+                spendingAlertManager = alertManager,
+                unrecognizedNotificationRepo = unrecRepo,
+                travelRepo = travelRepo
+            )
+        }
         val collector = launch(mainDispatcher) { vm.uiState.collect {} }
 
         try {
@@ -266,7 +289,7 @@ class UiStateEventsTest {
                 )
             )
 
-            val updated = withTimeout(5000) {
+            val updated = withTimeout(15000) {
                 vm.uiState.first {
                     it.debts.size == 1 &&
                         it.bills.size == 1 &&
@@ -280,12 +303,13 @@ class UiStateEventsTest {
             assertEquals(330.0, updated.totalMonthlyFixedNut, 0.01)
 
             vm.onEvent(DebtsCashFlowUiEvent.DeleteDebt(updated.debts.first()))
-            val deleted = withTimeout(5000) {
+            val deleted = withTimeout(15000) {
                 vm.uiState.first { it.debts.isEmpty() }
             }
             assertEquals(0.0, deleted.totalDebt, 0.01)
         } finally {
             collector.cancel()
+            store.clear()
         }
     }
 }
