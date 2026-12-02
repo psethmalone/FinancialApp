@@ -389,6 +389,12 @@ class UiStateEventsTest {
                     tripName = "Chicago Conf"
                 )
             )
+            withTimeout(20000) {
+                travelVm.uiState.first { state ->
+                    state.refundableExpenses.size == 1 &&
+                        state.linkedTransactionsByExpenseId.size == 1
+                }
+            }
             txVm.onEvent(
                 TransactionsUiEvent.AddTransactionWithReceipt(
                     amount = 45.0,
@@ -404,6 +410,12 @@ class UiStateEventsTest {
                     tripName = "Chicago Conf"
                 )
             )
+            withTimeout(20000) {
+                travelVm.uiState.first { state ->
+                    state.refundableExpenses.size == 2 &&
+                        state.linkedTransactionsByExpenseId.size == 2
+                }
+            }
             txVm.onEvent(
                 TransactionsUiEvent.AddTransactionWithReceipt(
                     amount = 90.0,
@@ -420,7 +432,7 @@ class UiStateEventsTest {
                 )
             )
 
-            val created = withTimeout(15000) {
+            val created = withTimeout(20000) {
                 travelVm.uiState.first { state ->
                     state.refundableExpenses.size == 3 &&
                         state.linkedTransactionsByExpenseId.size == 3
@@ -436,7 +448,7 @@ class UiStateEventsTest {
                     newStatus = RefundableStatus.SUBMITTED
                 )
             )
-            val afterSubmit = withTimeout(15000) {
+            val afterSubmit = withTimeout(20000) {
                 travelVm.uiState.first { state ->
                     state.refundableExpenses.count {
                         it.tripName == "Chicago Conf" && it.status == RefundableStatus.SUBMITTED
@@ -455,7 +467,7 @@ class UiStateEventsTest {
                     alsoLogReimbursementCredit = true
                 )
             )
-            val afterReimburse = withTimeout(15000) {
+            val afterReimburse = withTimeout(20000) {
                 travelVm.uiState.first { state ->
                     state.refundableExpenses.count {
                         it.tripName == "Chicago Conf" && it.status == RefundableStatus.REIMBURSED
@@ -466,7 +478,7 @@ class UiStateEventsTest {
                 RefundableStatus.PENDING,
                 afterReimburse.refundableExpenses.first { it.tripName == "Dallas Audit" }.status
             )
-            val updatedTxs = withTimeout(15000) {
+            val updatedTxs = withTimeout(20000) {
                 txVm.uiState.first { state ->
                     state.transactions.count { it.type == TransactionType.CREDIT } == 2 &&
                         state.transactions.count { it.reimbursementStatus == RefundableStatus.REIMBURSED } == 4

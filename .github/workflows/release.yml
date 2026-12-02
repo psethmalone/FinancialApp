@@ -28,28 +28,34 @@ jobs:
           java-version: '21'
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
 
       - name: Make gradlew executable
         run: chmod +x gradlew
 
       - name: Run Unit Tests
-        run: ./gradlew testDebugUnitTest
+        run: ./gradlew testDebugUnitTest --stacktrace
 
       - name: Report Test Failures
         if: failure()
         run: |
-          python3 -c '
+          python3 - <<'EOF'
           import glob, xml.etree.ElementTree as ET
+          found_failure = False
           for p in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
               root = ET.parse(p).getroot()
               for tc in root.findall("testcase"):
+                  cls = tc.get("classname") or ""
+                  name = tc.get("name") or ""
                   for tag in ("failure", "error"):
                       el = tc.find(tag)
                       if el is not None:
-                          msg = (el.get("message") or "").replace("\n", " ")[:400]
-                          print(f"::error title={tc.get(\"classname\")}.{tc.get(\"name\")}::{msg}")
-          '
+                          found_failure = True
+                          msg = (el.get("message") or el.text or "").replace("\n", " ")[:400]
+                          print(f"::error title={cls}.{name}::{msg}")
+          if not found_failure:
+              print("::error::Unit test task failed before generating failure XML reports (see Run Unit Tests log).")
+          EOF
 
       - name: Build Debug APK
         run: ./gradlew assembleDebug

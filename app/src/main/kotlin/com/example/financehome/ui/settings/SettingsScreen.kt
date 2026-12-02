@@ -489,13 +489,13 @@ fun SettingsScreen(
 
                         if (backupState != null) {
                             Text(
-                                text = backupState ?: "",
+                                text = backupState,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
                         } else if (exportState != null) {
                             Text(
-                                text = exportState ?: "",
+                                text = exportState,
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.primary
                             )
@@ -763,7 +763,7 @@ fun SettingsScreen(
                                     modifier = Modifier.fillMaxWidth()
                                 ) {
                                     Text(
-                                        text = simulationFeedback ?: "",
+                                        text = simulationFeedback,
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                         color = MaterialTheme.colorScheme.onPrimaryContainer,
                                         modifier = Modifier.padding(10.dp)
@@ -986,7 +986,7 @@ fun SettingsScreen(
     }
 
     if (showUpdateDialog && updateCheckResult is UpdateCheckResult.UpdateAvailable) {
-        val info = (updateCheckResult as UpdateCheckResult.UpdateAvailable).updateInfo
+        val info = updateCheckResult.updateInfo
         UpdateDialog(
             updateInfo = info,
             downloadState = downloadState,
@@ -1195,7 +1195,7 @@ fun SettingsScreen(
                     }
 
                     if (parserTestResult != null) {
-                        val res = parserTestResult!!
+                        val res = parserTestResult
                         Card(
                             modifier = Modifier.fillMaxWidth(),
                             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
