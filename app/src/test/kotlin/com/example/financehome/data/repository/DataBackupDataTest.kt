@@ -5,12 +5,19 @@ import com.example.financehome.data.model.BillRecurrence
 import com.example.financehome.data.model.CategoryRule
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.DebtType
+import com.example.financehome.data.model.RefundableExpenseEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.data.model.TravelInfoRecordEntity
+import com.example.financehome.data.model.TravelWeekEntity
 import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PaycheckConfig
+import com.example.financehome.domain.RefundableStatus
 import com.example.financehome.domain.SpendingAlertConfig
+import com.example.financehome.domain.TravelBonusMode
+import com.example.financehome.domain.TravelInfoType
+import com.example.financehome.domain.TravelPayConfig
 import com.example.financehome.domain.WageConfig
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
@@ -89,7 +96,44 @@ class DataBackupDataTest {
             monitoredPackages = setOf("com.chase.sig.android", "com.squareup.cash"),
             smsKeywords = setOf("chase", "card", "purchase"),
             isSmsEnabled = true,
-            hasCompletedOnboarding = true
+            hasCompletedOnboarding = true,
+            travelPayConfig = TravelPayConfig(dailyPerDiemRate = 75.0, weeklyBonusRate = 60.0),
+            travelWeeks = listOf(
+                TravelWeekEntity(
+                    id = "tw-1",
+                    weekStartEpochDay = 20000L,
+                    weekLabel = "Oct 7 – Oct 13",
+                    daysOut = 4,
+                    perDiemDailyRate = 75.0,
+                    weeklyBonusRate = 60.0,
+                    bonusMode = TravelBonusMode.PER_DAY_OUT.name,
+                    targetDaysForFullBonus = 5
+                )
+            ),
+            refundableExpenses = listOf(
+                RefundableExpenseEntity(
+                    id = "re-1",
+                    merchant = "Delta",
+                    amount = 350.0,
+                    category = "Flight",
+                    tripName = "Chicago",
+                    expenseDateMillis = 1700000000000L,
+                    status = RefundableStatus.SUBMITTED
+                )
+            ),
+            travelInfoRecords = listOf(
+                TravelInfoRecordEntity(
+                    id = "ti-1",
+                    recordType = TravelInfoType.FLIGHT.name,
+                    title = "ORD -> DFW",
+                    providerName = "Delta Air Lines",
+                    confirmationCode = "DL999X",
+                    ticketNumber = "0062345678901",
+                    travelDateText = "Nov 12",
+                    secondaryDetails = "Seat 14A",
+                    isPinned = true
+                )
+            )
         )
 
         val json = gson.toJson(original)
@@ -115,5 +159,9 @@ class DataBackupDataTest {
         assertEquals(150.0, restored.spendingAlertConfig?.lowCushionThreshold ?: 0.0, 0.001)
         assertTrue(restored.monitoredPackages.contains("com.chase.sig.android"))
         assertTrue(restored.hasCompletedOnboarding)
+        assertEquals(75.0, restored.travelPayConfig?.dailyPerDiemRate ?: 0.0, 0.001)
+        assertEquals(1, restored.travelWeeks.size)
+        assertEquals(1, restored.refundableExpenses.size)
+        assertEquals("0062345678901", restored.travelInfoRecords.firstOrNull()?.ticketNumber)
     }
 }

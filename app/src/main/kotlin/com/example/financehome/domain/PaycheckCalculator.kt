@@ -1271,13 +1271,20 @@ object PaycheckCalculator {
         // Filter transactions strictly within the window using DateRangeHelper
         val cycleTxs = transactions.filter { dateRange.containsMillis(it.timestampMillis) }
 
-        // Partition into fixed vs discretionary
-        val fixedTxs = cycleTxs.filter { tx ->
+        // Partition into reimbursable work expenses, fixed obligations, vs personal discretionary
+        val reimbursableTxs = cycleTxs.filter { tx -> tx.isWorkReimbursable() }
+        val nonReimbursableCycleTxs = cycleTxs.filterNot { tx -> tx.isWorkReimbursable() }
+
+        val fixedTxs = nonReimbursableCycleTxs.filter { tx ->
             isFixedObligationTransaction(tx, bills, debts, paidOccurrenceTxIds)
         }
-        val discretionaryTxs = cycleTxs.filter { tx ->
+        val discretionaryTxs = nonReimbursableCycleTxs.filter { tx ->
             !isFixedObligationTransaction(tx, bills, debts, paidOccurrenceTxIds)
         }
+
+        val reimbursableTotal = reimbursableTxs
+            .filter { (it.type as TransactionType?) == TransactionType.DEBIT }
+            .sumOf { it.amount }
 
         val fixedDebits = fixedTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
         val fixedCredits = fixedTxs.filter { (it.type as TransactionType?) == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
@@ -1344,7 +1351,9 @@ object PaycheckCalculator {
             alertLevel = alertLevel,
             fixedTransactions = fixedTxs,
             discretionaryTransactions = discretionaryTxs,
-            upcomingObligationsInWindow = upcomingInWindow
+            upcomingObligationsInWindow = upcomingInWindow,
+            reimbursableTransactions = reimbursableTxs,
+            reimbursableTotal = reimbursableTotal
         )
     } catch (_: Throwable) {
         CycleFinancialSummary.empty()

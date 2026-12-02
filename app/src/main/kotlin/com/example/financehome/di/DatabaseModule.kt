@@ -54,4 +54,7 @@ object DatabaseModule {
 
     @Provides
     fun provideUnrecognizedNotificationDao(db: AppDatabase): com.example.financehome.data.local.UnrecognizedNotificationDao = db.unrecognizedNotificationDao()
+
+    @Provides
+    fun provideTravelDao(db: AppDatabase): com.example.financehome.data.local.TravelDao = db.travelDao()
 }

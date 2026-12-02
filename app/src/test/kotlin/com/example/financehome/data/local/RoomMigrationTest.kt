@@ -85,4 +85,30 @@ class RoomMigrationTest {
         assertTrue("Must create table unrecognized_notifications", createStatement != null)
         assertTrue("Must NOT have DEFAULT 0 in DDL", !createStatement!!.contains("DEFAULT 0"))
     }
+
+    @Test
+    fun testMigration13To14AddsReimbursableColumnAndTravelTables() {
+        val recorder = RecordingDatabase()
+        val db = recorder.createProxy()
+
+        AppDatabase.MIGRATION_13_14.migrate(db)
+
+        val statements = recorder.executedSql
+        assertTrue(
+            "Must alter transactions to add isReimbursable column",
+            statements.any { it.contains("ALTER TABLE transactions ADD COLUMN isReimbursable INTEGER NOT NULL DEFAULT 0") }
+        )
+        assertTrue(
+            "Must create travel_weeks table",
+            statements.any { it.contains("CREATE TABLE IF NOT EXISTS `travel_weeks`") && it.contains("`bonusOverrideAmount` REAL") }
+        )
+        assertTrue(
+            "Must create refundable_expenses table",
+            statements.any { it.contains("CREATE TABLE IF NOT EXISTS `refundable_expenses`") && it.contains("`linkedTransactionId` TEXT") }
+        )
+        assertTrue(
+            "Must create travel_info_records table",
+            statements.any { it.contains("CREATE TABLE IF NOT EXISTS `travel_info_records`") && it.contains("`ticketNumber` TEXT NOT NULL") }
+        )
+    }
 }

@@ -24,17 +24,19 @@ import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
-import kotlinx.coroutines.withTimeoutOrNull
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.Debt
+import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.domain.HomeModuleType
 import com.example.financehome.domain.LiveCashBufferState
 import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.SafeToSpendAlertLevel
 import com.example.financehome.domain.SafeToSpendStatus
+import com.example.financehome.domain.TravelDashboardSummary
+import com.example.financehome.ui.travel.copyToClipboard
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.os.Build
@@ -785,6 +787,136 @@ fun DebtFocusHomeCard(
     }
 }
 
+@Composable
+fun WorkTravelHomeCard(
+    summary: TravelDashboardSummary,
+    pinnedInfos: List<TravelInfoRecordEntity>,
+    currencyFormat: NumberFormat,
+    onOpenTravel: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val totalPendingRefund = summary.pendingReimbursementTotal + summary.submittedReimbursementTotal
+
+    Card(
+        onClick = onOpenTravel,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Icon(Icons.Default.FlightTakeoff, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
+                    Text("Work Travel & Per Diem", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
+                }
+                Text(
+                    text = "${summary.activeDaysOutTotal} days out",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text("Per Diem & Bonus", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = "+${currencyFormat.format(summary.activeExtraIncomeTotal)}",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                        color = ColorIncome
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), horizontalAlignment = Alignment.End) {
+                    Text("Refundable Due", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(
+                        text = currencyFormat.format(totalPendingRefund),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                        color = if (totalPendingRefund > 0) ColorWarning else MaterialTheme.colorScheme.onSurface
+                    )
+                }
+            }
+
+            if (pinnedInfos.isNotEmpty()) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                pinnedInfos.take(2).forEach { info ->
+                    val primaryCopy = info.confirmationCode.ifBlank { info.ticketNumber }
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    text = listOf(info.providerName, info.title).filter { it.isNotBlank() }.distinct().joinToString(" • "),
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                val detailText = listOfNotNull(
+                                    info.confirmationCode.takeIf { it.isNotBlank() }?.let { "Conf: $it" },
+                                    info.ticketNumber.takeIf { it.isNotBlank() }?.let { "Tkt/ID: $it" },
+                                    info.travelDateText.takeIf { it.isNotBlank() }
+                                ).joinToString(" • ")
+                                if (detailText.isNotBlank()) {
+                                    Text(
+                                        text = detailText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (primaryCopy.isNotBlank()) {
+                                TextButton(
+                                    onClick = { copyToClipboard(context, "Travel Code", primaryCopy) },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                ) {
+                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Text(
+                    text = "Manage Travel, Bonuses & Vault →",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeModulesCustomizeSheet(
@@ -821,13 +953,22 @@ fun HomeModulesCustomizeSheet(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "Long-press any card on Home to drag & reorder, or customize below.",
+                        text = "Hold any card (~1s) on Home to drag & reorder, or customize below.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                TextButton(onClick = onResetDefaults) {
-                    Text("Reset")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = onResetDefaults) {
+                        Text("Reset")
+                    }
+                    Button(
+                        onClick = onDismiss,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Text("Done", style = MaterialTheme.typography.labelMedium)
+                    }
                 }
             }
 
@@ -1015,7 +1156,7 @@ fun Modifier.detectModuleLongPress(
     if (!enabled) return this
     return this.pointerInput(enabled) {
         val touchSlop = viewConfiguration.touchSlop
-        val longPressTimeoutMs = viewConfiguration.longPressTimeoutMillis
+        val longPressTimeoutMs = maxOf(viewConfiguration.longPressTimeoutMillis * 2L, 850L)
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             var cancelled = false

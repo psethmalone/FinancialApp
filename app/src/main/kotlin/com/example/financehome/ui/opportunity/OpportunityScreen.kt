@@ -70,10 +70,14 @@ fun OpportunityScreen(
     val simulatedMonthly by viewModel.simulatedMonthlyContribution.collectAsState()
     val actualMonthlySpend by viewModel.thisMonthDiscretionarySpend.collectAsState()
     val projections by viewModel.projections.collectAsState()
+    val projectionFunds by viewModel.projectionIndexOptions.collectAsState()
+    val selectedProjectionTicker by viewModel.selectedProjectionTicker.collectAsState()
+    val includePortfolio by viewModel.includePortfolioInProjections.collectAsState()
 
     val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)
-    var showAddTickerDialog by remember { mutableStateOf(false) }
-    var newTickerText by remember { mutableStateOf("") }
+    var showAddFundDialog by remember { mutableStateOf(false) }
+    var newFundTickerText by remember { mutableStateOf("") }
+    var newFundReturnText by remember { mutableStateOf("10.0") }
 
     Scaffold(
         topBar = {
@@ -140,66 +144,37 @@ fun OpportunityScreen(
                 }
             }
 
-            // Asset selector bar for Fake Portfolio / What If tab
+            // Fixed S&P 500 benchmark indicator for Fake Portfolio ('What If')
             if (selectedTabIndex == 1) {
-                Column(
+                Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                        .padding(vertical = 8.dp)
+                        .padding(horizontal = 16.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 2.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Tracked Asset / Fake Portfolio:",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            text = "S&P 500 Opportunity Cost Tracker",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = "Compares discretionary spending against S&P 500 (SPY)",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
-                            text = selectedTicker,
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = MaterialTheme.colorScheme.primary
-                        )
                     }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .horizontalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 4.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
                     ) {
-                        availableAssets.forEach { asset ->
-                            val isSelected = asset.ticker == selectedTicker
-                            FilterChip(
-                                selected = isSelected,
-                                onClick = { viewModel.selectTicker(asset.ticker) },
-                                label = { Text(asset.ticker, fontWeight = FontWeight.Bold) },
-                                leadingIcon = if (isSelected) {
-                                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
-                                } else null,
-                                colors = FilterChipDefaults.filterChipColors(
-                                    selectedContainerColor = MaterialTheme.colorScheme.primary,
-                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimary
-                                )
-                            )
-                        }
-
-                        AssistChip(
-                            onClick = {
-                                newTickerText = ""
-                                showAddTickerDialog = true
-                            },
-                            label = { Text("+ Ticker") },
-                            leadingIcon = {
-                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-                            }
+                        Text(
+                            text = "S&P 500 • SPY",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -219,7 +194,7 @@ fun OpportunityScreen(
                     onDeleteTrade = { viewModel.deleteTrade(it) }
                 )
                 1 -> RealMarketTrackingTab(
-                    ticker = selectedTicker,
+                    ticker = "SPY",
                     items = phantomItems,
                     monthlyCohorts = monthlyCohorts,
                     totalSpent = totalSpent,
@@ -229,7 +204,17 @@ fun OpportunityScreen(
                     onRefresh = { viewModel.refreshPrices() }
                 )
                 2 -> LongTermProjectionsTab(
-                    ticker = selectedTicker,
+                    portfolioSummary = portfolioSummary,
+                    includePortfolio = includePortfolio,
+                    onToggleIncludePortfolio = { viewModel.setIncludePortfolioInProjections(it) },
+                    indexFunds = projectionFunds,
+                    selectedIndexTicker = selectedProjectionTicker,
+                    onSelectIndexFund = { viewModel.selectProjectionIndexFund(it) },
+                    onOpenAddCustomFund = {
+                        newFundTickerText = ""
+                        newFundReturnText = String.format(Locale.US, "%.1f", assumedReturn * 100.0)
+                        showAddFundDialog = true
+                    },
                     simulatedMonthly = simulatedMonthly,
                     actualMonthlySpend = actualMonthlySpend,
                     assumedReturn = assumedReturn,
@@ -243,17 +228,28 @@ fun OpportunityScreen(
         }
     }
 
-    if (showAddTickerDialog) {
+    if (showAddFundDialog) {
         AlertDialog(
-            onDismissRequest = { showAddTickerDialog = false },
-            title = { Text("Add Stock or Index Fund") },
+            onDismissRequest = { showAddFundDialog = false },
+            title = { Text("Add Index Fund Benchmark") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("Enter ticker symbol (e.g. VOO, QQQ, AAPL, AMZN, GOOGL, AMD, SCHD):")
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter an ETF / Index Fund symbol and expected annual return %:",
+                        style = MaterialTheme.typography.bodySmall
+                    )
                     OutlinedTextField(
-                        value = newTickerText,
-                        onValueChange = { newTickerText = it.uppercase() },
-                        label = { Text("Ticker Symbol") },
+                        value = newFundTickerText,
+                        onValueChange = { newFundTickerText = it.uppercase() },
+                        label = { Text("Fund Symbol (e.g. FXAIX, SWPPX, IVV)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = newFundReturnText,
+                        onValueChange = { newFundReturnText = it },
+                        label = { Text("Expected Annual Return (%)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -262,17 +258,18 @@ fun OpportunityScreen(
             confirmButton = {
                 Button(
                     onClick = {
-                        if (newTickerText.isNotBlank()) {
-                            viewModel.addCustomTicker(newTickerText.trim())
+                        if (newFundTickerText.isNotBlank()) {
+                            val pct = newFundReturnText.toDoubleOrNull() ?: 10.0
+                            viewModel.addCustomProjectionIndexFund(newFundTickerText.trim(), pct)
                         }
-                        showAddTickerDialog = false
+                        showAddFundDialog = false
                     }
                 ) {
-                    Text("Add & Track")
+                    Text("Use Fund")
                 }
             },
             dismissButton = {
-                TextButton(onClick = { showAddTickerDialog = false }) {
+                TextButton(onClick = { showAddFundDialog = false }) {
                     Text("Cancel")
                 }
             }
@@ -1530,7 +1527,13 @@ fun PhantomTransactionRow(
 
 @Composable
 fun LongTermProjectionsTab(
-    ticker: String,
+    portfolioSummary: PortfolioSummary,
+    includePortfolio: Boolean,
+    onToggleIncludePortfolio: (Boolean) -> Unit,
+    indexFunds: List<com.example.financehome.ui.opportunity.ProjectionIndexOption>,
+    selectedIndexTicker: String,
+    onSelectIndexFund: (String) -> Unit,
+    onOpenAddCustomFund: () -> Unit,
     simulatedMonthly: Double,
     actualMonthlySpend: Double,
     assumedReturn: Double,
@@ -1541,7 +1544,6 @@ fun LongTermProjectionsTab(
     onUseActualSpend: () -> Unit
 ) {
     val returnPercent = (assumedReturn * 100.0).roundToInt()
-    val monthlyInt = simulatedMonthly.roundToInt()
 
     LazyColumn(
         modifier = Modifier
@@ -1550,6 +1552,105 @@ fun LongTermProjectionsTab(
         contentPadding = PaddingValues(top = 16.dp, bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
+        // Real Portfolio Starting Balance Toggle Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f))
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Starting Real Portfolio",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSecondaryContainer
+                        )
+                        Text(
+                            text = "${currencyFormat.format(portfolioSummary.totalMarketValue)} across ${portfolioSummary.holdingsCount} holding(s)",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    Switch(
+                        checked = includePortfolio,
+                        onCheckedChange = onToggleIncludePortfolio
+                    )
+                }
+            }
+        }
+
+        // Index Fund Selector Card
+        item {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Select Index Fund Benchmark",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "$selectedIndexTicker • ${String.format(Locale.US, "%.1f", assumedReturn * 100.0)}%/yr",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        indexFunds.forEach { fund ->
+                            val isSelected = fund.ticker == selectedIndexTicker
+                            FilterChip(
+                                selected = isSelected,
+                                onClick = { onSelectIndexFund(fund.ticker) },
+                                label = {
+                                    Text(
+                                        "${fund.ticker} (${String.format(Locale.US, "%.1f", fund.historicalAnnualReturn * 100.0)}%)",
+                                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                },
+                                leadingIcon = if (isSelected) {
+                                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(16.dp)) }
+                                } else null
+                            )
+                        }
+
+                        AssistChip(
+                            onClick = onOpenAddCustomFund,
+                            label = { Text("+ Custom Fund") },
+                            leadingIcon = {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                            }
+                        )
+                    }
+                }
+            }
+        }
+
         // Monthly Investment Simulator Control Card
         item {
             Card(
@@ -1646,15 +1747,15 @@ fun LongTermProjectionsTab(
                     }
 
                     Slider(
-                        value = returnPercent.toFloat(),
+                        value = (assumedReturn * 100.0).toFloat().coerceIn(3f, 18f),
                         onValueChange = { onReturnChange(it.toDouble() / 100.0) },
-                        valueRange = 3f..15f,
-                        steps = 11,
+                        valueRange = 3f..18f,
+                        steps = 14,
                         modifier = Modifier.fillMaxWidth()
                     )
 
                     Text(
-                        text = "Historical S&P 500 average is ~10% nominal (7% adjusted for inflation).",
+                        text = "Compounds ${if (includePortfolio && portfolioSummary.totalMarketValue > 0.0) "your ${currencyFormat.format(portfolioSummary.totalMarketValue)} portfolio + " else ""}${currencyFormat.format(simulatedMonthly)}/mo in $selectedIndexTicker.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.outline
                     )
@@ -1665,16 +1766,13 @@ fun LongTermProjectionsTab(
         // Projections header
         item {
             Text(
-                text = "Compound Growth Projections",
+                text = "Compound Growth Projections ($selectedIndexTicker)",
                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
             )
         }
 
         // Projection cards for 5, 10, 20, 30 years
         items(projections) { proj ->
-            val totalContributions = simulatedMonthly * 12 * proj.years
-            val interestEarned = (proj.dcaMonthlyValue - totalContributions).coerceAtLeast(0.0)
-
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -1705,12 +1803,30 @@ fun LongTermProjectionsTab(
                         }
 
                         Text(
-                            text = currencyFormat.format(proj.dcaMonthlyValue),
+                            text = currencyFormat.format(proj.totalProjectedValue),
                             style = MaterialTheme.typography.headlineSmall.copy(
                                 fontWeight = FontWeight.ExtraBold,
                                 color = ColorIncome
                             )
                         )
+                    }
+
+                    if (proj.startingPortfolioValue > 0.0) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = "Current Portfolio Growth (${currencyFormat.format(proj.startingPortfolioValue)})",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = currencyFormat.format(proj.portfolioFutureValue),
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
                     }
 
                     Row(
@@ -1719,24 +1835,24 @@ fun LongTermProjectionsTab(
                     ) {
                         Column {
                             Text(
-                                text = "Your Contributions",
+                                text = "Total Principal + Deposits",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = currencyFormat.format(totalContributions),
+                                text = currencyFormat.format(proj.totalContributions),
                                 style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                             )
                         }
 
                         Column(horizontalAlignment = Alignment.End) {
                             Text(
-                                text = "Compound Interest Made",
+                                text = "Compound Gain",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                             Text(
-                                text = "+" + currencyFormat.format(interestEarned),
+                                text = "+" + currencyFormat.format(proj.totalGain),
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = FontWeight.Bold,
                                     color = ColorIncome

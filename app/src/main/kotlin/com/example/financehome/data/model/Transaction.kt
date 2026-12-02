@@ -42,5 +42,6 @@ data class Transaction(
     val hasItemizedReceipt: Boolean = false,
     val noReceiptNeeded: Boolean = false,
     val linkedBillId: String? = null,
-    val linkedDebtId: String? = null
+    val linkedDebtId: String? = null,
+    val isReimbursable: Boolean = false
 )

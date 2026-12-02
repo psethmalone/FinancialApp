@@ -7,9 +7,13 @@ import com.example.financehome.data.model.CategoryRule
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.MerchantBillRuleEntity
 import com.example.financehome.data.model.PortfolioHolding
+import com.example.financehome.data.model.RefundableExpenseEntity
 import com.example.financehome.data.model.Transaction
+import com.example.financehome.data.model.TravelInfoRecordEntity
+import com.example.financehome.data.model.TravelWeekEntity
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.SpendingAlertConfig
+import com.example.financehome.domain.TravelPayConfig
 import com.example.financehome.domain.WageConfig
 import com.google.gson.Gson
 import com.google.gson.GsonBuilder
@@ -42,7 +46,11 @@ data class AppBackupData(
     val smsKeywords: Set<String> = emptySet(),
     val isSmsEnabled: Boolean = true,
     val hasCompletedOnboarding: Boolean = true,
-    val activeHomeModules: List<String> = emptyList()
+    val activeHomeModules: List<String> = emptyList(),
+    val travelPayConfig: TravelPayConfig? = null,
+    val travelWeeks: List<TravelWeekEntity> = emptyList(),
+    val refundableExpenses: List<RefundableExpenseEntity> = emptyList(),
+    val travelInfoRecords: List<TravelInfoRecordEntity> = emptyList()
 )
 
 @Singleton
@@ -53,7 +61,8 @@ class DataBackupManager @Inject constructor(
     private val wageRepo: WageRepository,
     private val spendingAlertRepo: SpendingAlertRepository,
     private val notificationFilterRepo: NotificationFilterRepository,
-    private val homeModulesRepo: HomeModulesRepository
+    private val homeModulesRepo: HomeModulesRepository,
+    private val travelRepo: TravelRepository
 ) {
     private val gson: Gson = GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create()
 
@@ -64,12 +73,16 @@ class DataBackupManager @Inject constructor(
         val rules = db.categoryRuleDao().getAllRules().first()
         val merchantRules = db.merchantBillRuleDao().getAllRulesList()
         val holdings = db.portfolioDao().getAllHoldings().first()
+        val travelWeeks = db.travelDao().getAllTravelWeeksList()
+        val refundableExpenses = db.travelDao().getAllRefundableExpensesList()
+        val travelInfoRecords = db.travelDao().getAllTravelInfoRecordsList()
 
         val paycheck = billRepo.paycheckConfig.value
         val cashBalance = billRepo.currentCashBalance.value
         val wage = wageRepo.wageConfig.value
         val alertConfig = spendingAlertRepo.config.value
         val filterConfig = notificationFilterRepo.config.value
+        val travelPayConfig = travelRepo.travelPayConfig.value
 
         val onboardingPrefs = context.getSharedPreferences("finance_onboarding_prefs", Context.MODE_PRIVATE)
         val hasCompletedOnboarding = onboardingPrefs.getBoolean("has_completed_onboarding", true)
@@ -91,7 +104,11 @@ class DataBackupManager @Inject constructor(
             smsKeywords = filterConfig.smsKeywords,
             isSmsEnabled = filterConfig.isSmsEnabled,
             hasCompletedOnboarding = hasCompletedOnboarding,
-            activeHomeModules = homeModulesRepo.activeModules.value.map { it.name }
+            activeHomeModules = homeModulesRepo.activeModules.value.map { it.name },
+            travelPayConfig = travelPayConfig,
+            travelWeeks = travelWeeks,
+            refundableExpenses = refundableExpenses,
+            travelInfoRecords = travelInfoRecords
         )
     }
 
@@ -138,12 +155,22 @@ class DataBackupManager @Inject constructor(
             if (backup.portfolioHoldings.isNotEmpty()) {
                 db.portfolioDao().insertHoldings(backup.portfolioHoldings)
             }
+            if (backup.travelWeeks.isNotEmpty()) {
+                db.travelDao().insertTravelWeeks(backup.travelWeeks)
+            }
+            if (backup.refundableExpenses.isNotEmpty()) {
+                db.travelDao().insertRefundableExpenses(backup.refundableExpenses)
+            }
+            if (backup.travelInfoRecords.isNotEmpty()) {
+                db.travelDao().insertTravelInfoRecords(backup.travelInfoRecords)
+            }
 
             // Restore SharedPreferences & In-Memory Configs
             backup.paycheckConfig?.let { billRepo.updatePaycheckConfig(it) }
             billRepo.updateCurrentCashBalance(backup.currentCashBalance)
             backup.wageConfig?.let { wageRepo.updateWageConfig(it) }
             backup.spendingAlertConfig?.let { spendingAlertRepo.updateConfig(it) }
+            backup.travelPayConfig?.let { travelRepo.updateTravelPayConfig(it) }
 
             if (backup.monitoredPackages.isNotEmpty() || backup.smsKeywords.isNotEmpty()) {
                 notificationFilterRepo.saveFullConfig(
@@ -182,6 +209,7 @@ class DataBackupManager @Inject constructor(
         context.getSharedPreferences("finance_spending_alert_prefs", Context.MODE_PRIVATE).edit().clear().apply()
         context.getSharedPreferences("financehome_prefs", Context.MODE_PRIVATE).edit().clear().apply()
         context.getSharedPreferences("finance_onboarding_prefs", Context.MODE_PRIVATE).edit().clear().apply()
+        travelRepo.resetPrefsToDefaults()
 
         if (!keepMonitoredApps) {
             context.getSharedPreferences("finance_notification_filter_prefs", Context.MODE_PRIVATE).edit().clear().apply()

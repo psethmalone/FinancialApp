@@ -79,6 +79,7 @@ fun DashboardScreen(
     onNavigateToTransactions: () -> Unit = {},
     onNavigateToCashFlow: (openTransactionsTab: Boolean) -> Unit = {},
     onNavigateToInvest: () -> Unit = {},
+    onNavigateToTravel: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     var selectedDashboardTab by remember { mutableStateOf(DashboardTab.OVERVIEW) }
@@ -103,6 +104,8 @@ fun DashboardScreen(
     val stockWatchlistState by viewModel.stockWatchlistState.collectAsState()
     val projectedValuesState by viewModel.projectedValuesState.collectAsState()
     val debtsList by viewModel.debts.collectAsState()
+    val travelSummary by viewModel.travelSummary.collectAsState()
+    val pinnedTravelInfos by viewModel.pinnedTravelInfos.collectAsState()
 
     val searchQuery by viewModel.searchQuery.collectAsState()
     val selectedCategory by viewModel.selectedCategory.collectAsState()
@@ -136,12 +139,22 @@ fun DashboardScreen(
 
     Scaffold(
         floatingActionButton = {
-            FloatingActionButton(
-                onClick = onNavigateToAddTransaction,
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Add Transaction")
+            if (selectedDashboardTab == DashboardTab.OVERVIEW && isReorderMode) {
+                ExtendedFloatingActionButton(
+                    onClick = { isReorderMode = false },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    icon = { Icon(Icons.Default.Check, contentDescription = null) },
+                    text = { Text("Done Reordering") }
+                )
+            } else {
+                FloatingActionButton(
+                    onClick = onNavigateToAddTransaction,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Add Transaction")
+                }
             }
         },
         modifier = modifier
@@ -180,19 +193,36 @@ fun DashboardScreen(
                     }
 
                     if (selectedDashboardTab == DashboardTab.OVERVIEW) {
-                        FilledTonalButton(
-                            onClick = { showCustomizeModulesSheet = true },
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.height(34.dp)
-                        ) {
-                            Icon(
-                                Icons.Default.DashboardCustomize,
-                                contentDescription = "Customize Home",
-                                modifier = Modifier.size(16.dp)
-                            )
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Modules", style = MaterialTheme.typography.labelMedium)
+                        if (isReorderMode) {
+                            Button(
+                                onClick = { isReorderMode = false },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Check,
+                                    contentDescription = "Done Reordering",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Done", style = MaterialTheme.typography.labelMedium)
+                            }
+                        } else {
+                            FilledTonalButton(
+                                onClick = { showCustomizeModulesSheet = true },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.DashboardCustomize,
+                                    contentDescription = "Customize Home",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Modules", style = MaterialTheme.typography.labelMedium)
+                            }
                         }
                     }
                 }
@@ -909,6 +939,15 @@ fun DashboardScreen(
                                             }
                                         }
                                     }
+                                }
+
+                                HomeModuleType.WORK_TRAVEL -> {
+                                    WorkTravelHomeCard(
+                                        summary = travelSummary,
+                                        pinnedInfos = pinnedTravelInfos,
+                                        currencyFormat = currencyFormat,
+                                        onOpenTravel = onNavigateToTravel
+                                    )
                                 }
                             }
                             }

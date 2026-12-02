@@ -34,12 +34,14 @@ import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.BillOccurrenceEntity
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.PortfolioHolding
+import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.data.model.isBillPaidForDate
 import com.example.financehome.data.repository.BillRepository
 import com.example.financehome.data.repository.HomeModulesRepository
 import com.example.financehome.data.repository.MarketDataRepository
 import com.example.financehome.data.repository.PortfolioRepository
 import com.example.financehome.data.repository.SpendingAlertRepository
+import com.example.financehome.data.repository.TravelRepository
 import com.example.financehome.data.repository.WageRepository
 import com.example.financehome.domain.*
 import com.example.financehome.service.SpendingAlertManager
@@ -62,8 +64,28 @@ class DashboardViewModel @Inject constructor(
     private val spendingAlertManager: SpendingAlertManager,
     private val homeModulesRepo: HomeModulesRepository,
     private val portfolioRepo: PortfolioRepository,
-    private val marketDataRepo: MarketDataRepository
+    private val marketDataRepo: MarketDataRepository,
+    private val travelRepo: TravelRepository
 ) : ViewModel() {
+
+    val travelSummary: StateFlow<TravelDashboardSummary> =
+        travelRepo.summary
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = TravelDashboardSummary()
+            )
+
+    val pinnedTravelInfos: StateFlow<List<TravelInfoRecordEntity>> =
+        travelRepo.travelInfoRecords
+            .map { records ->
+                records.filter { it.isPinned }.ifEmpty { records.take(3) }
+            }
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = emptyList()
+            )
 
     val isScanningReceipt = MutableStateFlow(false)
     val availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
@@ -112,7 +134,8 @@ class DashboardViewModel @Inject constructor(
             wageRepo.wageConfig,
             spendingAlertRepo.config,
             transactionRepo.getAllTransactions(),
-            billRepo.allOccurrences
+            billRepo.allOccurrences,
+            travelRepo.activeIncludedTravelExtraIncome
         ) { args ->
             val paycheckConfig = args[0] as PaycheckConfig
             @Suppress("UNCHECKED_CAST")
@@ -125,16 +148,18 @@ class DashboardViewModel @Inject constructor(
             val allTxs = args[5] as List<Transaction>
             @Suppress("UNCHECKED_CAST")
             val occurrences = args[6] as List<BillOccurrenceEntity>
+            val travelExtra = args[7] as Double
 
             val currentDate = LocalDate.now()
             val wageEst = WageCalculator.calculateEstimate(wageConfig, paycheckConfig.frequency)
             val baseWageEst = WageCalculator.calculateBaselineEstimate(wageConfig, paycheckConfig.frequency)
 
-            val currentTakeHome = if (wageConfig.autoSyncPaycheckPlanner) {
+            val baseCurrentTakeHome = if (wageConfig.autoSyncPaycheckPlanner) {
                 wageEst.effectiveTakeHomePay
             } else {
                 paycheckConfig.typicalTakeHomePay
             }
+            val currentTakeHome = baseCurrentTakeHome + travelExtra
             val baselineTakeHome = if (wageConfig.autoSyncPaycheckPlanner) {
                 baseWageEst.effectiveTakeHomePay
             } else {

@@ -53,8 +53,18 @@ data class MonthlyDiscretionaryCohort(
 
 data class ProjectionCardData(
     val years: Int,
-    val lumpSumValue: Double,
-    val dcaMonthlyValue: Double
+    val startingPortfolioValue: Double,
+    val portfolioFutureValue: Double,
+    val dcaMonthlyValue: Double,
+    val totalProjectedValue: Double,
+    val totalContributions: Double,
+    val totalGain: Double
+)
+
+data class ProjectionIndexOption(
+    val ticker: String,
+    val name: String,
+    val historicalAnnualReturn: Double
 )
 
 data class AssetOption(
@@ -148,11 +158,24 @@ class OpportunityViewModel @Inject constructor(
 
     val availableAssets = MutableStateFlow(defaultAssets)
 
-    // Currently selected ticker for the fake portfolio
+    // Fake Portfolio strictly tracks S&P 500 (SPY) against discretionary spending
     val selectedTicker = MutableStateFlow("SPY")
 
-    // Configurable assumed rate of return (default 7.0%)
-    val assumedAnnualReturn = MutableStateFlow(0.07)
+    // Index fund benchmark options for Long-Term Projections
+    val defaultProjectionIndexFunds = listOf(
+        ProjectionIndexOption("SPY", "S&P 500 ETF", 0.10),
+        ProjectionIndexOption("VOO", "Vanguard S&P 500", 0.10),
+        ProjectionIndexOption("VTI", "Vanguard Total Stock Market", 0.098),
+        ProjectionIndexOption("QQQ", "Nasdaq 100 Index", 0.13),
+        ProjectionIndexOption("SCHD", "Schwab US Dividend Equity", 0.085),
+        ProjectionIndexOption("VT", "Vanguard Total World Index", 0.082)
+    )
+    val projectionIndexOptions = MutableStateFlow(defaultProjectionIndexFunds)
+    val selectedProjectionTicker = MutableStateFlow("SPY")
+    val includePortfolioInProjections = MutableStateFlow(true)
+
+    // Configurable assumed rate of return (defaults to 10.0% matching S&P 500 benchmark)
+    val assumedAnnualReturn = MutableStateFlow(0.10)
 
     // Interactive monthly contribution for projection tab (defaults to $100 or actual spend)
     val simulatedMonthlyContribution = MutableStateFlow(100.0)
@@ -187,22 +210,23 @@ class OpportunityViewModel @Inject constructor(
             initialValue = 0.0
         )
 
-    // Real-world phantom portfolio items for all discretionary transactions, fully reactive
+    // Real-world phantom portfolio items for all discretionary transactions in S&P 500 (SPY), fully reactive
     val phantomItems: StateFlow<List<PhantomInvestmentItem>> =
-        combine(discretionaryTransactions, selectedTicker, refreshTrigger) { transactions, ticker, _ ->
-            val debitItems = transactions.filter { it.type == TransactionType.DEBIT }
+        combine(discretionaryTransactions, refreshTrigger) { transactions, _ ->
+            val sp500Ticker = "SPY"
+            val debitItems = transactions.filter { it.type == TransactionType.DEBIT && it.isDiscretionary }
             if (debitItems.isEmpty()) {
                 emptyList()
             } else {
                 isRefreshingPrices.value = true
                 try {
                     withContext(Dispatchers.IO) {
-                        val currentPrice = marketDataRepo.getCurrentPrice(ticker)
+                        val currentPrice = marketDataRepo.getCurrentPrice(sp500Ticker)
 
                         debitItems.map { t ->
                             val date = Instant.ofEpochMilli(t.timestampMillis).atZone(ZoneOffset.UTC).toLocalDate()
                             val epochDay = date.toEpochDay()
-                            val buyPrice = marketDataRepo.getClosePrice(ticker, epochDay)
+                            val buyPrice = marketDataRepo.getClosePrice(sp500Ticker, epochDay)
 
                             val phantomVal = if (buyPrice != null && currentPrice != null && buyPrice > 0.0) {
                                 (t.amount / buyPrice) * currentPrice
@@ -215,7 +239,7 @@ class OpportunityViewModel @Inject constructor(
 
                             PhantomInvestmentItem(
                                 transaction = t,
-                                ticker = ticker,
+                                ticker = sp500Ticker,
                                 buyPrice = buyPrice,
                                 currentPrice = currentPrice,
                                 phantomValue = phantomVal,
@@ -235,14 +259,29 @@ class OpportunityViewModel @Inject constructor(
             initialValue = emptyList()
         )
 
-    // Projections based on simulatedMonthlyContribution & assumedAnnualReturn
+    // Projections combining current Real Portfolio balance + monthly contributions at selected Index Fund rate
     val projections: StateFlow<List<ProjectionCardData>> =
-        combine(simulatedMonthlyContribution, assumedAnnualReturn) { monthly, rate ->
+        combine(
+            portfolioSummary,
+            includePortfolioInProjections,
+            simulatedMonthlyContribution,
+            assumedAnnualReturn
+        ) { summary, includePortfolio, monthly, rate ->
+            val portfolioBase = if (includePortfolio) summary.totalMarketValue else 0.0
             listOf(5, 10, 20, 30).map { yrs ->
+                val portfolioFv = InvestmentProjector.futureValue(portfolioBase, rate, yrs)
+                val dcaFv = InvestmentProjector.dcaFutureValue(monthly, rate, yrs)
+                val totalProj = portfolioFv + dcaFv
+                val totalContribs = portfolioBase + (monthly * 12.0 * yrs)
+                val totalGain = maxOf(0.0, totalProj - totalContribs)
                 ProjectionCardData(
                     years = yrs,
-                    lumpSumValue = InvestmentProjector.futureValue(monthly * 12, rate, yrs),
-                    dcaMonthlyValue = InvestmentProjector.dcaFutureValue(monthly, rate, yrs)
+                    startingPortfolioValue = portfolioBase,
+                    portfolioFutureValue = portfolioFv,
+                    dcaMonthlyValue = dcaFv,
+                    totalProjectedValue = totalProj,
+                    totalContributions = totalContribs,
+                    totalGain = totalGain
                 )
             }
         }.stateIn(
@@ -320,19 +359,40 @@ class OpportunityViewModel @Inject constructor(
         )
 
     fun selectTicker(ticker: String) {
+        selectedTicker.value = "SPY"
+    }
+
+    fun selectProjectionIndexFund(ticker: String) {
         val clean = ticker.uppercase().trim()
-        selectedTicker.value = clean
+        val match = projectionIndexOptions.value.firstOrNull { it.ticker.equals(clean, ignoreCase = true) }
+        selectedProjectionTicker.value = clean
+        if (match != null) {
+            assumedAnnualReturn.value = match.historicalAnnualReturn
+        }
+    }
+
+    fun addCustomProjectionIndexFund(ticker: String, annualReturnPercent: Double = 10.0) {
+        val clean = ticker.uppercase().trim()
+        if (clean.isBlank()) return
+        val rateFraction = (annualReturnPercent / 100.0).coerceIn(0.01, 0.30)
+        val existing = projectionIndexOptions.value.any { it.ticker.equals(clean, ignoreCase = true) }
+        if (!existing) {
+            projectionIndexOptions.value = projectionIndexOptions.value + ProjectionIndexOption(
+                ticker = clean,
+                name = "$clean Index",
+                historicalAnnualReturn = rateFraction
+            )
+        }
+        selectedProjectionTicker.value = clean
+        assumedAnnualReturn.value = rateFraction
+    }
+
+    fun setIncludePortfolioInProjections(include: Boolean) {
+        includePortfolioInProjections.value = include
     }
 
     fun addCustomTicker(ticker: String, name: String = ticker) {
-        val clean = ticker.uppercase().trim()
-        if (clean.isNotBlank()) {
-            val exists = availableAssets.value.any { it.ticker.equals(clean, ignoreCase = true) }
-            if (!exists) {
-                availableAssets.value = availableAssets.value + AssetOption(clean, name, "Custom")
-            }
-            selectTicker(clean)
-        }
+        addCustomProjectionIndexFund(ticker, assumedAnnualReturn.value * 100.0)
     }
 
     fun setAssumedReturn(rate: Double) {

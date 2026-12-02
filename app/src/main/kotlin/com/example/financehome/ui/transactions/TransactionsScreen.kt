@@ -278,6 +278,15 @@ fun TransactionDetailSheetHost(
             viewModel.toggleDiscretionary(transaction, isDiscretionary)
             onTransactionUpdated(transaction.copy(isDiscretionary = isDiscretionary))
         },
+        onToggleReimbursable = { isReimbursable ->
+            viewModel.toggleReimbursable(transaction, isReimbursable)
+            onTransactionUpdated(
+                transaction.copy(
+                    isReimbursable = isReimbursable,
+                    isDiscretionary = if (isReimbursable) false else transaction.isDiscretionary
+                )
+            )
+        },
         onDelete = {
             viewModel.deleteTransaction(transaction)
             onDismiss()
@@ -459,6 +468,21 @@ fun TransactionRowItem(
                                     modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
                                 )
                             }
+                        } else if (isDebit && transaction.isReimbursable) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.tertiary.copy(alpha = 0.18f)
+                            ) {
+                                Text(
+                                    text = "🧾 Refundable Work",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.Bold
+                                    ),
+                                    color = MaterialTheme.colorScheme.tertiary,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                                )
+                            }
                         } else if (isDebit && transaction.isRefundOrCredit()) {
                             Surface(
                                 shape = RoundedCornerShape(4.dp),
@@ -579,7 +603,8 @@ fun TransactionDetailSheet(
     onToggleNoReceipt: (() -> Unit)? = null,
     onLinkToBill: ((String) -> Unit)? = null,
     onLinkToDebt: ((String, Double) -> Unit)? = null,
-    onUnlinkObligation: (() -> Unit)? = null
+    onUnlinkObligation: (() -> Unit)? = null,
+    onToggleReimbursable: ((Boolean) -> Unit)? = null
 ) {
     var showZoomImage by remember { mutableStateOf(false) }
     var showAddItemDialog by remember { mutableStateOf(false) }
@@ -699,6 +724,30 @@ fun TransactionDetailSheet(
                     checked = transaction.isDiscretionary,
                     onCheckedChange = { onToggleDiscretionary(it) }
                 )
+            }
+
+            if (onToggleReimbursable != null && transaction.type == TransactionType.DEBIT) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Refundable Work Expense",
+                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Text(
+                            text = "Syncs with Work Travel Reimbursements and excludes from personal Safe-to-Spend",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = transaction.isReimbursable,
+                        onCheckedChange = { onToggleReimbursable(it) }
+                    )
+                }
             }
 
             HorizontalDivider()

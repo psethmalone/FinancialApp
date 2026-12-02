@@ -32,7 +32,9 @@ data class CycleFinancialSummary(
     val alertLevel: SafeToSpendAlertLevel,
     val fixedTransactions: List<Transaction>,
     val discretionaryTransactions: List<Transaction>,
-    val upcomingObligationsInWindow: List<UpcomingObligationItem>
+    val upcomingObligationsInWindow: List<UpcomingObligationItem>,
+    val reimbursableTransactions: List<Transaction> = emptyList(),
+    val reimbursableTotal: Double = 0.0
 ) {
     val allocatedCushion: Double
         get() = maxOf(0.0, initialCushion + expectedDeposit - fixedObligationsTotal)

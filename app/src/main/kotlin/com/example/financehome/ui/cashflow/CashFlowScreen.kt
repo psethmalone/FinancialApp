@@ -57,6 +57,7 @@ fun CashFlowScreen(
     viewModel: DebtsViewModel,
     transactionsViewModel: TransactionsViewModel,
     onNavigateToAddTransaction: () -> Unit = {},
+    onNavigateToTravel: () -> Unit = {},
     initialTab: CashFlowScreenTab = CashFlowScreenTab.CASH_FLOW,
     modifier: Modifier = Modifier
 ) {
@@ -117,6 +118,9 @@ fun CashFlowScreen(
                                     )
                                 }
                             }
+                        }
+                        IconButton(onClick = onNavigateToTravel) {
+                            Icon(Icons.Default.FlightTakeoff, contentDescription = "Work Travel & Per Diem")
                         }
                         IconButton(onClick = { showSpendingThresholdDialog = true }) {
                             Icon(Icons.Default.NotificationsActive, contentDescription = "Spending Alert Thresholds")
@@ -302,7 +306,10 @@ fun CashFlowScreen(
                         item {
                             CycleSpendingSummaryCard(
                                 summary = cycleFinancialSummary,
-                                currencyFormat = currencyFormat
+                                currencyFormat = currencyFormat,
+                                onTransactionClick = { selectedTransactionForEdit = it },
+                                onSwitchToMonthView = { viewModel.setCycleFilterMode(CycleFilterMode.CALENDAR_MONTH) },
+                                onLogTransaction = onNavigateToAddTransaction
                             )
                         }
 

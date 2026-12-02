@@ -46,6 +46,8 @@ import com.example.financehome.ui.transactions.AddTransactionScreen
 import com.example.financehome.ui.transactions.TransactionDetailSheet
 import com.example.financehome.ui.transactions.TransactionsScreen
 import com.example.financehome.ui.transactions.TransactionsViewModel
+import com.example.financehome.ui.travel.TravelScreen
+import com.example.financehome.ui.travel.TravelViewModel
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -71,6 +73,7 @@ fun AppNavigation(
     var showCsvImportScreen by remember { mutableStateOf(false) }
     var showSwipeCategorizeScreen by remember { mutableStateOf(false) }
     var showManageRulesScreen by remember { mutableStateOf(false) }
+    var showTravelScreen by remember { mutableStateOf(false) }
     var initialCashFlowTab by remember { mutableStateOf(CashFlowScreenTab.CASH_FLOW) }
 
     // Shared ViewModels (scoped to Activity lifecycle)
@@ -83,6 +86,7 @@ fun AppNavigation(
     val swipeCategorizeViewModel: SwipeCategorizeViewModel = viewModel()
     val manageRulesViewModel: ManageRulesViewModel = viewModel()
     val onboardingViewModel: OnboardingViewModel = viewModel()
+    val travelViewModel: TravelViewModel = viewModel()
 
     var hasCompletedOnboarding by remember {
         mutableStateOf(onboardingViewModel.hasCompletedOnboarding())
@@ -145,12 +149,18 @@ fun AppNavigation(
                 onBack = { showManageRulesScreen = false }
             )
         }
+        showTravelScreen -> {
+            TravelScreen(
+                viewModel = travelViewModel,
+                onBack = { showTravelScreen = false }
+            )
+        }
         showAddTransactionScreen -> {
             val bills by transactionsViewModel.bills.collectAsState()
             val debts by transactionsViewModel.debts.collectAsState()
             AddTransactionScreen(
                 onDismiss = { showAddTransactionScreen = false },
-                onSaveTransaction = { amount, merchant, category, type, notes, isDiscretionary, receiptUri, receiptItems, noReceiptNeeded, linkedBillId, linkedDebtId ->
+                onSaveTransaction = { amount, merchant, category, type, notes, isDiscretionary, receiptUri, receiptItems, noReceiptNeeded, linkedBillId, linkedDebtId, isReimbursable ->
                     transactionsViewModel.addTransactionWithReceipt(
                         amount = amount,
                         merchant = merchant,
@@ -162,7 +172,8 @@ fun AppNavigation(
                         receiptItems = receiptItems,
                         noReceiptNeeded = noReceiptNeeded,
                         linkedBillId = linkedBillId,
-                        linkedDebtId = linkedDebtId
+                        linkedDebtId = linkedDebtId,
+                        isReimbursable = isReimbursable
                     )
                 },
                 bills = bills,
@@ -221,12 +232,14 @@ fun AppNavigation(
                                     initialCashFlowTab = if (openTransactionsTab) CashFlowScreenTab.TRANSACTIONS else CashFlowScreenTab.CASH_FLOW
                                     selectedTab = MainTab.CASH_FLOW
                                 },
-                                onNavigateToInvest = { selectedTab = MainTab.OPPORTUNITY }
+                                onNavigateToInvest = { selectedTab = MainTab.OPPORTUNITY },
+                                onNavigateToTravel = { showTravelScreen = true }
                             )
                             MainTab.CASH_FLOW -> CashFlowScreen(
                                 viewModel = debtsViewModel,
                                 transactionsViewModel = transactionsViewModel,
                                 onNavigateToAddTransaction = { showAddTransactionScreen = true },
+                                onNavigateToTravel = { showTravelScreen = true },
                                 initialTab = initialCashFlowTab
                             )
                             MainTab.DEBTS -> DebtsScreen(
@@ -278,6 +291,13 @@ fun AppNavigation(
             onToggleDiscretionary = { isDisc ->
                 transactionsViewModel.toggleDiscretionary(currentTx, isDisc)
                 deepLinkedTransaction = deepLinkedTransaction?.copy(isDiscretionary = isDisc)
+            },
+            onToggleReimbursable = { isReimb ->
+                transactionsViewModel.toggleReimbursable(currentTx, isReimb)
+                deepLinkedTransaction = deepLinkedTransaction?.copy(
+                    isReimbursable = isReimb,
+                    isDiscretionary = if (isReimb) false else currentTx.isDiscretionary
+                )
             },
             onDelete = {
                 transactionsViewModel.deleteTransaction(currentTx)

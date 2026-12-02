@@ -58,7 +58,8 @@ fun AddTransactionScreen(
         receiptItems: List<ReceiptItem>,
         noReceiptNeeded: Boolean,
         linkedBillId: String?,
-        linkedDebtId: String?
+        linkedDebtId: String?,
+        isReimbursable: Boolean
     ) -> Unit,
     bills: List<Bill> = emptyList(),
     debts: List<Debt> = emptyList(),
@@ -73,6 +74,7 @@ fun AddTransactionScreen(
     var selectedCategory by remember { mutableStateOf(PREDEFINED_CATEGORIES.first()) }
     var notesText by remember { mutableStateOf("") }
     var isDiscretionary by remember { mutableStateOf(true) }
+    var isReimbursable by remember { mutableStateOf(false) }
     var noReceiptNeeded by remember { mutableStateOf(false) }
 
     // Linked Obligation State
@@ -193,12 +195,13 @@ fun AddTransactionScreen(
                                 selectedCategory,
                                 selectedType,
                                 notesText,
-                                isDiscretionary,
+                                isDiscretionary && !isReimbursable,
                                 pendingReceiptUri,
                                 pendingReceiptItems,
                                 noReceiptNeeded,
                                 selectedLinkedBill?.id,
-                                selectedLinkedDebt?.id
+                                selectedLinkedDebt?.id,
+                                isReimbursable && selectedType == TransactionType.DEBIT
                             )
                             onDismiss()
                         },
@@ -682,8 +685,51 @@ fun AddTransactionScreen(
                         }
                         Spacer(modifier = Modifier.width(12.dp))
                         Switch(
-                            checked = isDiscretionary,
-                            onCheckedChange = { isDiscretionary = it }
+                            checked = isDiscretionary && !isReimbursable,
+                            onCheckedChange = {
+                                isDiscretionary = it
+                                if (it) isReimbursable = false
+                            }
+                        )
+                    }
+                }
+
+                // Refundable Work Expense toggle (only for Debit)
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isReimbursable) {
+                            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.55f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        }
+                    )
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Refundable Work Expense?",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = "Logs under Work Travel reimbursements and excludes it from personal Safe-to-Spend.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        Switch(
+                            checked = isReimbursable,
+                            onCheckedChange = { checked ->
+                                isReimbursable = checked
+                                if (checked) isDiscretionary = false
+                            }
                         )
                     }
                 }
@@ -712,12 +758,13 @@ fun AddTransactionScreen(
                         selectedCategory,
                         selectedType,
                         notesText,
-                        isDiscretionary,
+                        isDiscretionary && !isReimbursable,
                         pendingReceiptUri,
                         pendingReceiptItems,
                         noReceiptNeeded,
                         selectedLinkedBill?.id,
-                        selectedLinkedDebt?.id
+                        selectedLinkedDebt?.id,
+                        isReimbursable
                     )
                     onDismiss()
                 },

@@ -106,12 +106,22 @@ fun Transaction.isRefundOrCredit(): Boolean = try {
 }
 
 /**
+ * Checks if a transaction is flagged as a refundable/reimbursable work expense.
+ */
+fun Transaction.isWorkReimbursable(): Boolean = try {
+    (this.isReimbursable as Boolean?) == true
+} catch (_: Throwable) {
+    false
+}
+
+/**
  * Determines whether this transaction is a qualified outbound consumer expense.
  *
  * Excludes:
  * 1. Internal transfers between the user's accounts
  * 2. Credit card and loan balance payments (to prevent double counting purchases)
  * 3. Inbound credits and refunds
+ * 4. Reimbursable company/travel expenses (tracked separately in Work Travel)
  */
 fun Transaction.isQualifiedSpending(): Boolean = try {
     if ((this.type as TransactionType?) != TransactionType.DEBIT) {
@@ -119,6 +129,8 @@ fun Transaction.isQualifiedSpending(): Boolean = try {
     } else if (this.isInternalTransfer()) {
         false
     } else if (this.isCreditCardOrDebtPayment()) {
+        false
+    } else if (this.isWorkReimbursable()) {
         false
     } else {
         !this.isRefundOrCredit()

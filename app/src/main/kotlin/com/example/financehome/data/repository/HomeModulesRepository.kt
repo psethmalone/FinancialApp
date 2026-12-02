@@ -19,6 +19,7 @@ class HomeModulesRepository @Inject constructor(
 
     companion object {
         private const val KEY_ENABLED_MODULES_ORDER = "enabled_modules_order"
+        private const val KEY_WORK_TRAVEL_SEEDED = "work_travel_seeded_v39"
     }
 
     private val _activeModules = MutableStateFlow(loadModules())
@@ -26,7 +27,10 @@ class HomeModulesRepository @Inject constructor(
 
     private fun loadModules(): List<HomeModuleType> {
         val raw = prefs.getString(KEY_ENABLED_MODULES_ORDER, null)
-            ?: return HomeModuleType.defaultOrder()
+            ?: run {
+                prefs.edit().putBoolean(KEY_WORK_TRAVEL_SEEDED, true).apply()
+                return HomeModuleType.defaultOrder()
+            }
         if (raw.isBlank()) return emptyList()
         val parsed = raw.split(",")
             .mapNotNull { name ->
@@ -37,6 +41,15 @@ class HomeModulesRepository @Inject constructor(
                 }
             }
             .distinct()
+            .toMutableList()
+        if (parsed.isNotEmpty() && !prefs.getBoolean(KEY_WORK_TRAVEL_SEEDED, false)) {
+            if (!parsed.contains(HomeModuleType.WORK_TRAVEL)) {
+                val recentIdx = parsed.indexOf(HomeModuleType.RECENT_ACTIVITY)
+                if (recentIdx >= 0) parsed.add(recentIdx, HomeModuleType.WORK_TRAVEL) else parsed.add(HomeModuleType.WORK_TRAVEL)
+                saveModules(parsed)
+            }
+            prefs.edit().putBoolean(KEY_WORK_TRAVEL_SEEDED, true).apply()
+        }
         return parsed.ifEmpty { HomeModuleType.defaultOrder() }
     }
 
@@ -113,7 +126,10 @@ class HomeModulesRepository @Inject constructor(
     }
 
     fun resetToDefaults() {
-        prefs.edit().remove(KEY_ENABLED_MODULES_ORDER).apply()
+        prefs.edit()
+            .remove(KEY_ENABLED_MODULES_ORDER)
+            .putBoolean(KEY_WORK_TRAVEL_SEEDED, true)
+            .apply()
         _activeModules.value = HomeModuleType.defaultOrder()
     }
 }

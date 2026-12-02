@@ -25,6 +25,7 @@ import com.example.financehome.data.model.Debt
 import com.example.financehome.data.repository.BillRepository
 import com.example.financehome.data.repository.DebtRepository
 import com.example.financehome.data.repository.ReceiptRepository
+import com.example.financehome.data.repository.TravelRepository
 import com.example.financehome.service.ParsedReceipt
 import java.io.File
 import javax.inject.Inject
@@ -34,7 +35,8 @@ class TransactionsViewModel @Inject constructor(
     private val transactionRepo: TransactionRepository,
     private val receiptRepo: ReceiptRepository,
     private val billRepo: BillRepository,
-    private val debtRepo: DebtRepository
+    private val debtRepo: DebtRepository,
+    private val travelRepo: TravelRepository
 ) : ViewModel() {
 
     val isScanningReceipt = MutableStateFlow(false)
@@ -121,6 +123,12 @@ class TransactionsViewModel @Inject constructor(
     fun toggleDiscretionary(transaction: Transaction, isDiscretionary: Boolean) {
         viewModelScope.launch {
             transactionRepo.updateTransaction(transaction.copy(isDiscretionary = isDiscretionary))
+        }
+    }
+
+    fun toggleReimbursable(transaction: Transaction, isReimbursable: Boolean) {
+        viewModelScope.launch {
+            travelRepo.syncTransactionReimbursableFlag(transaction, isReimbursable)
         }
     }
 
@@ -216,10 +224,12 @@ class TransactionsViewModel @Inject constructor(
         receiptItems: List<ReceiptItem>,
         noReceiptNeeded: Boolean = false,
         linkedBillId: String? = null,
-        linkedDebtId: String? = null
+        linkedDebtId: String? = null,
+        isReimbursable: Boolean = false
     ) {
         viewModelScope.launch {
             val transactionId = UUID.randomUUID().toString()
+            val effectiveReimbursable = isReimbursable && type == TransactionType.DEBIT
             val transaction = Transaction(
                 id = transactionId,
                 amount = amount,
@@ -230,15 +240,19 @@ class TransactionsViewModel @Inject constructor(
                 timestampMillis = System.currentTimeMillis(),
                 rawNotificationText = null,
                 notes = notes?.trim()?.ifEmpty { null },
-                isDiscretionary = isDiscretionary,
+                isDiscretionary = if (effectiveReimbursable) false else isDiscretionary,
                 isSynced = false,
                 receiptImageUri = receiptImageUri,
                 hasItemizedReceipt = receiptItems.isNotEmpty(),
                 noReceiptNeeded = noReceiptNeeded,
                 linkedBillId = linkedBillId,
-                linkedDebtId = linkedDebtId
+                linkedDebtId = linkedDebtId,
+                isReimbursable = effectiveReimbursable
             )
             transactionRepo.insertTransaction(transaction)
+            if (effectiveReimbursable) {
+                travelRepo.syncTransactionReimbursableFlag(transaction, true)
+            }
 
             if (receiptItems.isNotEmpty()) {
                 val itemsWithId = receiptItems.map {

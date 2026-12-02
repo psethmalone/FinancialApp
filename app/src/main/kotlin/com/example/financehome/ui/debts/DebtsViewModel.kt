@@ -23,10 +23,12 @@ import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.data.repository.TransactionRepository
 import com.example.financehome.data.repository.SpendingAlertRepository
+import com.example.financehome.data.repository.TravelRepository
 import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.domain.SpendingAlertConfig
+import com.example.financehome.domain.TravelDashboardSummary
 import com.example.financehome.service.SpendingAlertManager
 import com.example.financehome.data.model.UnrecognizedNotification
 import com.example.financehome.data.repository.UnrecognizedNotificationRepository
@@ -97,8 +99,25 @@ class DebtsViewModel @Inject constructor(
     private val transactionRepo: TransactionRepository,
     private val spendingAlertRepo: SpendingAlertRepository,
     private val spendingAlertManager: SpendingAlertManager,
-    private val unrecognizedNotificationRepo: UnrecognizedNotificationRepository
+    private val unrecognizedNotificationRepo: UnrecognizedNotificationRepository,
+    private val travelRepo: TravelRepository
 ) : ViewModel() {
+
+    val travelSummary: StateFlow<TravelDashboardSummary> =
+        travelRepo.summary
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = TravelDashboardSummary()
+            )
+
+    val travelExtraIncomeIncluded: StateFlow<Double> =
+        travelRepo.activeIncludedTravelExtraIncome
+            .stateIn(
+                scope = viewModelScope,
+                started = SharingStarted.WhileSubscribed(5000),
+                initialValue = 0.0
+            )
 
     // ── Debts ──────────────────────────────────────────────────────────────────
 
@@ -207,7 +226,15 @@ class DebtsViewModel @Inject constructor(
     // ── Paycheck Cushion & Allocator ───────────────────────────────────────────
 
     val paycheckBreakdown: StateFlow<PaycheckBreakdown> =
-        combine(bills, debts, paycheckConfig, wageEstimate, baselineWageEstimate, wageConfig) { args ->
+        combine(
+            bills,
+            debts,
+            paycheckConfig,
+            wageEstimate,
+            baselineWageEstimate,
+            wageConfig,
+            travelRepo.activeIncludedTravelExtraIncome
+        ) { args ->
             @Suppress("UNCHECKED_CAST")
             val billList = args[0] as List<Bill>
             @Suppress("UNCHECKED_CAST")
@@ -216,12 +243,14 @@ class DebtsViewModel @Inject constructor(
             val wageEst = args[3] as WageEstimate
             val baseWageEst = args[4] as WageEstimate
             val wageCfg = args[5] as WageConfig
+            val travelExtra = args[6] as Double
 
-            val currentTakeHome = if (wageCfg.autoSyncPaycheckPlanner) {
+            val baseCurrentTakeHome = if (wageCfg.autoSyncPaycheckPlanner) {
                 wageEst.effectiveTakeHomePay
             } else {
                 config.typicalTakeHomePay
             }
+            val currentTakeHome = baseCurrentTakeHome + travelExtra
             val baselineTakeHome = if (wageCfg.autoSyncPaycheckPlanner) {
                 baseWageEst.effectiveTakeHomePay
             } else {

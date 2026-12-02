@@ -55,6 +55,11 @@ enum class HomeModuleType(
         description = "Highest-APR payoff target, total balances, and monthly minimums",
         defaultEnabled = false
     ),
+    WORK_TRAVEL(
+        title = "Work Travel & Per Diem",
+        description = "Per diem, editable weekly bonuses, refundable expenses, and pinned ticket/airline vault",
+        defaultEnabled = true
+    ),
     RECENT_ACTIVITY(
         title = "Recent Activity",
         description = "Latest transactions with tap-to-inspect details and receipts",

@@ -23,9 +23,12 @@ import com.example.financehome.data.model.Transaction
         com.example.financehome.data.model.ReceiptItem::class,
         com.example.financehome.data.model.BillOccurrenceEntity::class,
         com.example.financehome.data.model.MerchantBillRuleEntity::class,
-        com.example.financehome.data.model.UnrecognizedNotification::class
+        com.example.financehome.data.model.UnrecognizedNotification::class,
+        com.example.financehome.data.model.TravelWeekEntity::class,
+        com.example.financehome.data.model.RefundableExpenseEntity::class,
+        com.example.financehome.data.model.TravelInfoRecordEntity::class
     ],
-    version = 13,
+    version = 14,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -41,6 +44,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun billOccurrenceDao(): BillOccurrenceDao
     abstract fun merchantBillRuleDao(): MerchantBillRuleDao
     abstract fun unrecognizedNotificationDao(): UnrecognizedNotificationDao
+    abstract fun travelDao(): TravelDao
 
     companion object {
         const val DATABASE_NAME = "financehome.db"
@@ -262,6 +266,63 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_13_14 = object : androidx.room.migration.Migration(13, 14) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transactions ADD COLUMN isReimbursable INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `travel_weeks` (
+                        `id` TEXT NOT NULL,
+                        `weekStartEpochDay` INTEGER NOT NULL,
+                        `weekLabel` TEXT NOT NULL,
+                        `daysOut` INTEGER NOT NULL,
+                        `perDiemDailyRate` REAL NOT NULL,
+                        `weeklyBonusRate` REAL NOT NULL,
+                        `bonusMode` TEXT NOT NULL,
+                        `targetDaysForFullBonus` INTEGER NOT NULL,
+                        `bonusOverrideAmount` REAL,
+                        `isIncludedInPaycheck` INTEGER NOT NULL,
+                        `isPaidOut` INTEGER NOT NULL,
+                        `notes` TEXT,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `refundable_expenses` (
+                        `id` TEXT NOT NULL,
+                        `merchant` TEXT NOT NULL,
+                        `amount` REAL NOT NULL,
+                        `category` TEXT NOT NULL,
+                        `tripName` TEXT NOT NULL,
+                        `expenseDateMillis` INTEGER NOT NULL,
+                        `status` TEXT NOT NULL,
+                        `reimbursedAmount` REAL NOT NULL,
+                        `reimbursedDateMillis` INTEGER,
+                        `linkedTransactionId` TEXT,
+                        `notes` TEXT,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """.trimIndent())
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `travel_info_records` (
+                        `id` TEXT NOT NULL,
+                        `recordType` TEXT NOT NULL,
+                        `title` TEXT NOT NULL,
+                        `providerName` TEXT NOT NULL,
+                        `confirmationCode` TEXT NOT NULL,
+                        `ticketNumber` TEXT NOT NULL,
+                        `travelDateText` TEXT NOT NULL,
+                        `secondaryDetails` TEXT NOT NULL,
+                        `notes` TEXT,
+                        `isPinned` INTEGER NOT NULL,
+                        `createdAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """.trimIndent())
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -285,7 +346,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_10_11,
                         MIGRATION_11_12,
                         MIGRATION_12_13,
-                        MIGRATION_11_13
+                        MIGRATION_11_13,
+                        MIGRATION_13_14
                     )
                     .fallbackToDestructiveMigrationOnDowngrade(true)
                     .build()
