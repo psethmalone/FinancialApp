@@ -3,6 +3,8 @@ package com.example.financehome.data.repository
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.widget.TextView
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
@@ -235,5 +237,39 @@ class WageRepositoryTimePunchTest {
         assertEquals("Clock Out", v3.findViewById<TextView>(R.id.widget_btn_punch).text.toString())
         assertEquals("POST LUNCH", v3.findViewById<TextView>(R.id.widget_timeclock_status_badge).text.toString())
         assertTrue(v3.findViewById<TextView>(R.id.widget_timeclock_punch_time).text.toString().startsWith("Back:"))
+    }
+
+    @Test
+    fun timeClockWidgetProvider_isRegisteredInManifestAndRendersFallback() {
+        val updateIntent = Intent(AppWidgetManager.ACTION_APPWIDGET_UPDATE)
+        val receivers = context.packageManager.queryBroadcastReceivers(
+            updateIntent,
+            PackageManager.GET_META_DATA
+        )
+        val providerResolve = receivers.firstOrNull {
+            it.activityInfo.name == TimeClockWidgetProvider::class.java.name
+        }
+        assertNotNull("TimeClockWidgetProvider must be registered in AndroidManifest", providerResolve)
+        assertTrue(providerResolve!!.activityInfo.exported)
+        val metaData = providerResolve.activityInfo.metaData
+        assertNotNull("TimeClockWidgetProvider must declare appwidget provider meta-data", metaData)
+        assertTrue(metaData.containsKey(AppWidgetManager.META_DATA_APPWIDGET_PROVIDER))
+
+        val punchReceivers = context.packageManager.queryBroadcastReceivers(
+            Intent(TimeClockWidgetProvider.ACTION_PUNCH_ACTION),
+            0
+        )
+        assertTrue(
+            "ACTION_PUNCH_ACTION must resolve to TimeClockWidgetProvider",
+            punchReceivers.any { it.activityInfo.name == TimeClockWidgetProvider::class.java.name }
+        )
+
+        val manager = AppWidgetManager.getInstance(context)
+        val shadowManager = Shadows.shadowOf(manager)
+        val widgetId = 88
+        shadowManager.bindAppWidgetId(widgetId, ComponentName(context, TimeClockWidgetProvider::class.java))
+        WidgetRenderer.updateTimeClockState(context, manager, intArrayOf(widgetId), TimeClockWidgetState())
+        val view = shadowManager.getViewFor(widgetId)
+        assertEquals("Punch In", view.findViewById<TextView>(R.id.widget_btn_punch).text.toString())
     }
 }

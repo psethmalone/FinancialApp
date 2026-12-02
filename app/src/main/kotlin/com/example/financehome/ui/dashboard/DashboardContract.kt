@@ -7,6 +7,7 @@ import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.DownloadState
 import com.example.financehome.data.model.ReceiptItem
+import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.domain.AnalyticsEngine
@@ -21,6 +22,17 @@ import com.example.financehome.domain.TravelDashboardSummary
 import com.example.financehome.service.ParsedReceipt
 import java.time.LocalDate
 import java.time.YearMonth
+
+@Immutable
+data class HomeTimeClockState(
+    val activeShift: TimePunchEntity? = null,
+    val latestShift: TimePunchEntity? = null,
+    val todayWorkedHours: Double = 0.0,
+    val cycleWorkedHours: Double = 0.0,
+    val week1Hours: Double = 40.0,
+    val week2Hours: Double = 40.0,
+    val isWeeklySchedule: Boolean = false
+)
 
 @Immutable
 data class DashboardUiState(
@@ -45,6 +57,7 @@ data class DashboardUiState(
     val projectedValuesState: ProjectedValuesState = ProjectedValuesState(),
     val travelSummary: TravelDashboardSummary = TravelDashboardSummary(),
     val pinnedTravelInfos: List<TravelInfoRecordEntity> = emptyList(),
+    val timeClockState: HomeTimeClockState = HomeTimeClockState(),
     val spendingAlertConfig: SpendingAlertConfig = SpendingAlertConfig(),
     val bills: List<Bill> = emptyList(),
     val debts: List<Debt> = emptyList(),
@@ -110,4 +123,6 @@ sealed interface DashboardUiEvent {
     data class LinkTransactionToBill(val transactionId: String, val billId: String) : DashboardUiEvent
     data class LinkTransactionToDebt(val transactionId: String, val debtId: String, val amount: Double) : DashboardUiEvent
     data class UnlinkTransactionObligation(val transactionId: String) : DashboardUiEvent
+    data object AdvanceShiftPunch : DashboardUiEvent
+    data object ResetActiveShift : DashboardUiEvent
 }

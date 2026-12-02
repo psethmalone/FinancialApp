@@ -10,6 +10,8 @@ import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.DownloadState
 import com.example.financehome.data.model.PortfolioHolding
 import com.example.financehome.data.model.ReceiptItem
+import com.example.financehome.data.model.ShiftStatus
+import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.data.model.TravelInfoRecordEntity
@@ -33,6 +35,7 @@ import com.example.financehome.domain.InvestmentProjector
 import com.example.financehome.domain.MonthlyEventItem
 import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.OutlookStatusLevel
+import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PayPeriodTravelCompensation
 import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
@@ -97,11 +100,12 @@ class DashboardViewModel @Inject constructor(
 
     private val payCoreFlow = combine(
         billRepo.paycheckConfig,
-        wageRepo.wageConfig,
+        combine(wageRepo.wageConfig, wageRepo.allTimePunches) { wCfg, punches -> wCfg to punches },
         spendingAlertRepo.config,
         billRepo.currentCashBalance,
         combine(travelRepo.travelWeeks, travelRepo.travelPayConfig) { weeks, cfg -> weeks to cfg }
-    ) { pConfig, wConfig, alertCfg, cashBal, travelPair ->
+    ) { pConfig, wagePair, alertCfg, cashBal, travelPair ->
+        val (wConfig, punches) = wagePair
         val cycle = PaycheckCalculator.getActivePayCycle(
             anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay),
             frequency = pConfig.frequency
@@ -112,7 +116,7 @@ class DashboardViewModel @Inject constructor(
             cycleStartDate = cycle.startDate,
             cycleEndDate = cycle.endDate
         )
-        PayCoreSnapshot(pConfig, wConfig, alertCfg, cashBal, travelComp)
+        PayCoreSnapshot(pConfig, wConfig, alertCfg, cashBal, travelComp, punches)
     }
 
     private val obligationsAndTxFlow = combine(
@@ -412,6 +416,30 @@ class DashboardViewModel @Inject constructor(
                 minimumThreshold = payCore.spendingAlertConfig.lowCushionThreshold
             )
 
+            val nowMillis = System.currentTimeMillis()
+            val activeShift = payCore.timePunches.firstOrNull { ShiftStatus.fromString(it.status) != ShiftStatus.CLOCKED_OUT }
+            val latestShift = payCore.timePunches.firstOrNull()
+            val todayEpoch = currentDate.toEpochDay()
+            val todayHours = (payCore.timePunches
+                .filter { it.shiftDateEpochDay == todayEpoch }
+                .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0)
+                .let { kotlin.math.round(it) / 100.0 }
+            val cycleStartEpoch = payPeriodRange.startDate.toEpochDay()
+            val cycleEndEpoch = payPeriodRange.endDate.toEpochDay()
+            val cycleHours = (payCore.timePunches
+                .filter { it.shiftDateEpochDay in cycleStartEpoch until cycleEndEpoch }
+                .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0)
+                .let { kotlin.math.round(it) / 100.0 }
+            val timeClockState = HomeTimeClockState(
+                activeShift = activeShift,
+                latestShift = latestShift,
+                todayWorkedHours = todayHours,
+                cycleWorkedHours = cycleHours,
+                week1Hours = wConfig.week1Hours,
+                week2Hours = wConfig.week2Hours,
+                isWeeklySchedule = pConfig.frequency == PayFrequency.WEEKLY
+            )
+
             DashboardUiState(
                 currentCashBalance = payCore.currentCashBalance,
                 cashBufferState = updatedCashBuffer,
@@ -423,6 +451,7 @@ class DashboardViewModel @Inject constructor(
                 projectedValuesState = projectedValues,
                 travelSummary = meta.travelSummary,
                 pinnedTravelInfos = meta.pinnedTravelInfos,
+                timeClockState = timeClockState,
                 spendingAlertConfig = payCore.spendingAlertConfig,
                 bills = obTx.bills,
                 debts = obTx.debts,
@@ -616,6 +645,12 @@ class DashboardViewModel @Inject constructor(
             is DashboardUiEvent.UnlinkTransactionObligation -> viewModelScope.launch {
                 transactionRepo.updateTransactionLinks(event.transactionId, null, null, true, false)
             }
+            DashboardUiEvent.AdvanceShiftPunch -> viewModelScope.launch {
+                wageRepo.advanceShiftPunch(billRepo.paycheckConfig.value)
+            }
+            DashboardUiEvent.ResetActiveShift -> viewModelScope.launch {
+                wageRepo.resetActiveShift()
+            }
         }
     }
 
@@ -712,7 +747,8 @@ class DashboardViewModel @Inject constructor(
         val wageConfig: WageConfig,
         val spendingAlertConfig: SpendingAlertConfig,
         val currentCashBalance: Double,
-        val travelCompensation: PayPeriodTravelCompensation
+        val travelCompensation: PayPeriodTravelCompensation,
+        val timePunches: List<TimePunchEntity>
     ) {
         val travelExtra: Double get() = travelCompensation.totalExtraIncome
     }

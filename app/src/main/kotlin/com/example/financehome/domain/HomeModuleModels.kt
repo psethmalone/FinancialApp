@@ -60,6 +60,11 @@ enum class HomeModuleType(
         description = "Per diem, editable weekly bonuses, refundable expenses, and pinned ticket/airline vault",
         defaultEnabled = true
     ),
+    WORK_TIME_CLOCK(
+        title = "Work Time Clock",
+        description = "4-state Punch In, Lunch & Clock Out tracker synced to paycheck hours",
+        defaultEnabled = false
+    ),
     RECENT_ACTIVITY(
         title = "Recent Activity",
         description = "Latest transactions with tap-to-inspect details and receipts",

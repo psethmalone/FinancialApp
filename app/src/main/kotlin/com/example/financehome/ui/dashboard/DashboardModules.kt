@@ -29,6 +29,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.Debt
+import com.example.financehome.data.model.ShiftStatus
 import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.domain.HomeModuleType
 import com.example.financehome.domain.LiveCashBufferState
@@ -50,8 +51,11 @@ import com.example.financehome.widget.FinanceOverviewWidgetProvider
 import com.example.financehome.widget.MoneyBufferWidgetProvider
 import com.example.financehome.widget.SafeToSpendWidgetProvider
 import com.example.financehome.widget.StocksProjectionsWidgetProvider
+import com.example.financehome.widget.TimeClockWidgetProvider
 import java.text.NumberFormat
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -917,6 +921,155 @@ fun WorkTravelHomeCard(
     }
 }
 
+@Composable
+fun WorkTimeClockHomeCard(
+    state: HomeTimeClockState,
+    onPunchShift: () -> Unit,
+    onResetActiveShift: () -> Unit,
+    onOpenCashFlow: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val status = ShiftStatus.fromString(state.activeShift?.status)
+    val timeFmt = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.US) }
+    fun fmtTs(millis: Long?): String = millis?.let {
+        Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
+    } ?: "--"
+
+    val (buttonLabel, buttonColor, badgeColor) = when (status) {
+        ShiftStatus.CLOCKED_OUT -> Triple("Punch In", ColorIncome, MaterialTheme.colorScheme.outline)
+        ShiftStatus.WORKING -> Triple("Start Lunch", ColorWarning, ColorIncome)
+        ShiftStatus.ON_LUNCH -> Triple("End Lunch", ColorIncome, ColorWarning)
+        ShiftStatus.POST_LUNCH -> Triple("Clock Out", ColorExpense, ColorIncome)
+    }
+
+    val punchSummary = when (status) {
+        ShiftStatus.CLOCKED_OUT ->
+            state.latestShift?.clockOutTime?.let { "Last out: ${fmtTs(it)}" } ?: "Ready to clock in"
+        ShiftStatus.WORKING -> "In: ${fmtTs(state.activeShift?.clockInTime)}"
+        ShiftStatus.ON_LUNCH -> "In: ${fmtTs(state.activeShift?.clockInTime)} • Lunch: ${fmtTs(state.activeShift?.lunchOutTime)}"
+        ShiftStatus.POST_LUNCH -> "In: ${fmtTs(state.activeShift?.clockInTime)} • Back: ${fmtTs(state.activeShift?.lunchInTime)}"
+    }
+
+    Card(
+        onClick = onOpenCashFlow,
+        modifier = modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f)
+        )
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AccessTime,
+                        contentDescription = null,
+                        tint = buttonColor,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Work Time Clock",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(8.dp),
+                    color = badgeColor.copy(alpha = 0.14f)
+                ) {
+                    Text(
+                        text = status.displayLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                        color = badgeColor,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = punchSummary,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "Today: %.2fh • Cycle: %.2fh",
+                            state.todayWorkedHours,
+                            state.cycleWorkedHours
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = if (state.isWeeklySchedule) {
+                            String.format(Locale.US, "Synced to Week 1: %.1fh", state.week1Hours)
+                        } else {
+                            String.format(Locale.US, "Synced: W1 %.1fh • W2 %.1fh", state.week1Hours, state.week2Hours)
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                Button(
+                    onClick = onPunchShift,
+                    colors = ButtonDefaults.buttonColors(containerColor = buttonColor),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
+                ) {
+                    Text(
+                        text = buttonLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                if (state.activeShift != null) {
+                    TextButton(
+                        onClick = onResetActiveShift,
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
+                        colors = ButtonDefaults.textButtonColors(contentColor = ColorExpense)
+                    ) {
+                        Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(14.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Reset Shift", style = MaterialTheme.typography.labelSmall)
+                    }
+                } else {
+                    Spacer(modifier = Modifier.width(1.dp))
+                }
+                Text(
+                    text = "Edit Punches & Paycheck →",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeModulesCustomizeSheet(
@@ -1090,6 +1243,7 @@ fun HomeModulesCustomizeSheet(
                     Spacer(modifier = Modifier.height(6.dp))
 
                     val widgetSpecs = listOf(
+                        Triple("Work Time Clock (3x2)", "4-state Punch In, Lunch & Clock Out + synced hours", TimeClockWidgetProvider::class.java),
                         Triple("Overview (4x2)", "Buffer, Safe-to-Spend, Bills & Stocks", FinanceOverviewWidgetProvider::class.java),
                         Triple("Cash Buffer & Money", "Live checking buffer + net delta", MoneyBufferWidgetProvider::class.java),
                         Triple("Safe to Spend", "Remaining cushion, pace & days left", SafeToSpendWidgetProvider::class.java),
@@ -1120,7 +1274,10 @@ fun HomeModulesCustomizeSheet(
                                             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                                                 val mgr = AppWidgetManager.getInstance(context)
                                                 if (mgr != null && mgr.isRequestPinAppWidgetSupported) {
-                                                    mgr.requestPinAppWidget(ComponentName(context, cls), null, null)
+                                                    val requested = mgr.requestPinAppWidget(ComponentName(context, cls), null, null)
+                                                    if (!requested) {
+                                                        Toast.makeText(context, "Long-press your home screen and select Widgets → FinanceHome", Toast.LENGTH_LONG).show()
+                                                    }
                                                 } else {
                                                     Toast.makeText(context, "Long-press your home screen and select Widgets → FinanceHome", Toast.LENGTH_LONG).show()
                                                 }

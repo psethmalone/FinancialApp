@@ -27,6 +27,8 @@ abstract class BaseFinanceWidgetProvider(
             try {
                 val snapshot = WidgetDataLoader.loadSnapshot(context, forceNetworkStockRefresh = false)
                 renderWidgets(context, appWidgetManager, appWidgetIds, snapshot)
+            } catch (_: Exception) {
+                renderFallbackWidgets(context, appWidgetManager, appWidgetIds)
             } finally {
                 pendingResult.finish()
             }
@@ -47,6 +49,8 @@ abstract class BaseFinanceWidgetProvider(
                             forceNetworkStockRefresh = forceNetworkStockRefreshOnAction
                         )
                         renderWidgets(context, manager, ids, snapshot)
+                    } catch (_: Exception) {
+                        renderFallbackWidgets(context, manager, ids)
                     } finally {
                         pendingResult.finish()
                     }
@@ -63,6 +67,12 @@ abstract class BaseFinanceWidgetProvider(
         appWidgetIds: IntArray,
         snapshot: WidgetSnapshot
     )
+
+    protected open fun renderFallbackWidgets(
+        context: Context,
+        manager: AppWidgetManager,
+        appWidgetIds: IntArray
+    ) {}
 }
 
 class FinanceOverviewWidgetProvider : BaseFinanceWidgetProvider(forceNetworkStockRefreshOnAction = true) {
@@ -159,5 +169,13 @@ class TimeClockWidgetProvider : BaseFinanceWidgetProvider() {
         snapshot: WidgetSnapshot
     ) {
         WidgetRenderer.updateTimeClockWidgets(context, manager, appWidgetIds, snapshot)
+    }
+
+    override fun renderFallbackWidgets(
+        context: Context,
+        manager: AppWidgetManager,
+        appWidgetIds: IntArray
+    ) {
+        WidgetRenderer.updateTimeClockState(context, manager, appWidgetIds, TimeClockWidgetState())
     }
 }

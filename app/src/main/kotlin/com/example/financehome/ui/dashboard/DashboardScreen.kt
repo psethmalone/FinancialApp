@@ -648,6 +648,15 @@ private fun DashboardOverviewModulesList(
                             onOpenTravel = onNavigateToTravel
                         )
                     }
+
+                    HomeModuleType.WORK_TIME_CLOCK -> {
+                        WorkTimeClockHomeCard(
+                            state = uiState.timeClockState,
+                            onPunchShift = { onEvent(DashboardUiEvent.AdvanceShiftPunch) },
+                            onResetActiveShift = { onEvent(DashboardUiEvent.ResetActiveShift) },
+                            onOpenCashFlow = { onNavigateToCashFlow(false) }
+                        )
+                    }
                 }
             }
         }

@@ -429,7 +429,15 @@ object WidgetRenderer {
         appWidgetIds: IntArray,
         snapshot: WidgetSnapshot
     ) {
-        val tc = snapshot.timeClock
+        updateTimeClockState(context, manager, appWidgetIds, snapshot.timeClock)
+    }
+
+    fun updateTimeClockState(
+        context: Context,
+        manager: AppWidgetManager,
+        appWidgetIds: IntArray,
+        tc: TimeClockWidgetState
+    ) {
         val timeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
         fun formatPunchTime(millis: Long): String =
             Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFormatter)
