@@ -54,7 +54,7 @@ fun DashboardScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
-    var selectedDashboardTab by remember { mutableStateOf(DashboardTab.OVERVIEW) }
+    var showAnalyticsView by remember { mutableStateOf(false) }
     var selectedTransactionId by remember { mutableStateOf<String?>(null) }
     var fallbackTransactionForDetail by remember { mutableStateOf<Transaction?>(null) }
     var showSpendingThresholdDialog by remember { mutableStateOf(false) }
@@ -63,8 +63,11 @@ fun DashboardScreen(
     var isReorderMode by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
 
-    BackHandler(enabled = isReorderMode) {
-        isReorderMode = false
+    BackHandler(enabled = showAnalyticsView || isReorderMode) {
+        when {
+            showAnalyticsView -> showAnalyticsView = false
+            isReorderMode -> isReorderMode = false
+        }
     }
 
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
@@ -81,21 +84,23 @@ fun DashboardScreen(
 
     Scaffold(
         floatingActionButton = {
-            if (selectedDashboardTab == DashboardTab.OVERVIEW && isReorderMode) {
-                ExtendedFloatingActionButton(
-                    onClick = { isReorderMode = false },
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary,
-                    icon = { Icon(Icons.Default.Check, contentDescription = null) },
-                    text = { Text("Done Reordering") }
-                )
-            } else {
-                FloatingActionButton(
-                    onClick = onNavigateToAddTransaction,
-                    containerColor = MaterialTheme.colorScheme.primary,
-                    contentColor = MaterialTheme.colorScheme.onPrimary
-                ) {
-                    Icon(Icons.Default.Add, contentDescription = "Add Transaction")
+            if (!showAnalyticsView) {
+                if (isReorderMode) {
+                    ExtendedFloatingActionButton(
+                        onClick = { isReorderMode = false },
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                        icon = { Icon(Icons.Default.Check, contentDescription = null) },
+                        text = { Text("Done Reordering") }
+                    )
+                } else {
+                    FloatingActionButton(
+                        onClick = onNavigateToAddTransaction,
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Add Transaction")
+                    }
                 }
             }
         },
@@ -117,51 +122,89 @@ fun DashboardScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column {
-                        Text(
-                            text = "FinanceHome",
-                            style = MaterialTheme.typography.headlineMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary
-                            )
-                        )
-                        Text(
-                            text = todayFormatted,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-
-                    if (selectedDashboardTab == DashboardTab.OVERVIEW) {
-                        if (isReorderMode) {
-                            Button(
-                                onClick = { isReorderMode = false },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.height(34.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.Check,
-                                    contentDescription = "Done Reordering",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Done", style = MaterialTheme.typography.labelMedium)
+                    if (showAnalyticsView) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            IconButton(onClick = { showAnalyticsView = false }) {
+                                Icon(Icons.Default.ArrowBack, contentDescription = "Back to Home")
                             }
-                        } else {
-                            FilledTonalButton(
-                                onClick = { showCustomizeModulesSheet = true },
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                                shape = RoundedCornerShape(12.dp),
-                                modifier = Modifier.height(34.dp)
+                            Column {
+                                Text(
+                                    text = "Charts & Trends",
+                                    style = MaterialTheme.typography.headlineSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                )
+                                Text(
+                                    text = "Spending distribution & category breakdown",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    } else {
+                        Column {
+                            Text(
+                                text = "FinanceHome",
+                                style = MaterialTheme.typography.headlineMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                            )
+                            Text(
+                                text = todayFormatted,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            IconButton(
+                                onClick = { showAnalyticsView = true },
+                                modifier = Modifier.size(34.dp)
                             ) {
                                 Icon(
-                                    Icons.Default.DashboardCustomize,
-                                    contentDescription = "Customize Home",
-                                    modifier = Modifier.size(16.dp)
+                                    Icons.Default.PieChart,
+                                    contentDescription = "Charts & Trends",
+                                    tint = MaterialTheme.colorScheme.primary
                                 )
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Modules", style = MaterialTheme.typography.labelMedium)
+                            }
+                            if (isReorderMode) {
+                                Button(
+                                    onClick = { isReorderMode = false },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.height(34.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Check,
+                                        contentDescription = "Done Reordering",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Done", style = MaterialTheme.typography.labelMedium)
+                                }
+                            } else {
+                                FilledTonalButton(
+                                    onClick = { showCustomizeModulesSheet = true },
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    shape = RoundedCornerShape(12.dp),
+                                    modifier = Modifier.height(34.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.DashboardCustomize,
+                                        contentDescription = "Customize Home",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text("Modules", style = MaterialTheme.typography.labelMedium)
+                                }
                             }
                         }
                     }
@@ -178,71 +221,38 @@ fun DashboardScreen(
                     onDismissNotificationWarning = { dismissedNotificationWarning = true }
                 )
 
-                Spacer(modifier = Modifier.height(12.dp))
-
-                TabRow(
-                    selectedTabIndex = selectedDashboardTab.ordinal,
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                    contentColor = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(12.dp))
-                ) {
-                    DashboardTab.values().forEach { tab ->
-                        Tab(
-                            selected = selectedDashboardTab == tab,
-                            onClick = { selectedDashboardTab = tab },
-                            text = {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    Icon(tab.icon, contentDescription = null, modifier = Modifier.size(18.dp))
-                                    Text(
-                                        text = tab.label,
-                                        fontWeight = if (selectedDashboardTab == tab) FontWeight.Bold else FontWeight.Normal
-                                    )
-                                }
-                            }
-                        )
-                    }
-                }
-
-                Spacer(modifier = Modifier.height(12.dp))
+                Spacer(modifier = Modifier.height(10.dp))
             }
 
-            when (selectedDashboardTab) {
-                DashboardTab.OVERVIEW -> {
-                    DashboardOverviewModulesList(
-                        uiState = uiState,
-                        currencyFormat = currencyFormat,
-                        isReorderMode = isReorderMode,
-                        onSetReorderMode = { isReorderMode = it },
-                        onOpenCustomizeSheet = { showCustomizeModulesSheet = true },
-                        onOpenReconcileDialog = { showReconcileDialog = true },
-                        onSelectAnalyticsTab = { selectedDashboardTab = DashboardTab.ANALYTICS },
-                        onSelectTransaction = { tx ->
-                            selectedTransactionId = tx.id
-                            fallbackTransactionForDetail = tx
-                        },
-                        onEvent = viewModel::onEvent,
-                        onNavigateToAddTransaction = onNavigateToAddTransaction,
-                        onNavigateToDebts = onNavigateToDebts,
-                        onNavigateToSwipeCategorize = onNavigateToSwipeCategorize,
-                        onNavigateToCashFlow = onNavigateToCashFlow,
-                        onNavigateToInvest = onNavigateToInvest,
-                        onNavigateToTravel = onNavigateToTravel,
-                        performLongPressHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
-                    )
-                }
-                DashboardTab.ANALYTICS -> {
-                    AnalyticsScreen(
-                        report = uiState.analyticsReport,
-                        onSelectPeriod = { viewModel.onEvent(DashboardUiEvent.SetAnalyticsPeriod(it)) },
-                        currencyFormat = currencyFormat,
-                        modifier = Modifier.fillMaxSize()
-                    )
-                }
+            if (showAnalyticsView) {
+                AnalyticsScreen(
+                    report = uiState.analyticsReport,
+                    onSelectPeriod = { viewModel.onEvent(DashboardUiEvent.SetAnalyticsPeriod(it)) },
+                    currencyFormat = currencyFormat,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                DashboardOverviewModulesList(
+                    uiState = uiState,
+                    currencyFormat = currencyFormat,
+                    isReorderMode = isReorderMode,
+                    onSetReorderMode = { isReorderMode = it },
+                    onOpenCustomizeSheet = { showCustomizeModulesSheet = true },
+                    onOpenReconcileDialog = { showReconcileDialog = true },
+                    onSelectAnalyticsTab = { showAnalyticsView = true },
+                    onSelectTransaction = { tx ->
+                        selectedTransactionId = tx.id
+                        fallbackTransactionForDetail = tx
+                    },
+                    onEvent = viewModel::onEvent,
+                    onNavigateToAddTransaction = onNavigateToAddTransaction,
+                    onNavigateToDebts = onNavigateToDebts,
+                    onNavigateToSwipeCategorize = onNavigateToSwipeCategorize,
+                    onNavigateToCashFlow = onNavigateToCashFlow,
+                    onNavigateToInvest = onNavigateToInvest,
+                    onNavigateToTravel = onNavigateToTravel,
+                    performLongPressHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
+                )
             }
         }
     }

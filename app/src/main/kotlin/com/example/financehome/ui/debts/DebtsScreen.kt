@@ -1,26 +1,29 @@
 package com.example.financehome.ui.debts
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.AutoGraph
 import androidx.compose.material.icons.filled.Receipt
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.Debt
 import java.text.NumberFormat
 import java.util.Locale
 
 enum class ObligationTab { ALL, BILLS, DEBTS, PROJECTED }
+private enum class ObligationFilter { ALL, BILLS, DEBTS }
 
 sealed class UnifiedObligation {
     data class BillObligation(val bill: Bill) : UnifiedObligation()
@@ -54,7 +57,8 @@ fun DebtsScreen(
 ) {
     val uiState by viewModel.uiState.collectAsState()
 
-    var selectedTab by remember { mutableStateOf(ObligationTab.ALL) }
+    var activeFilter by remember { mutableStateOf(ObligationFilter.ALL) }
+    var showProjectionsView by remember { mutableStateOf(false) }
     var showAddDebtDialog by remember { mutableStateOf(false) }
     var showAddBillDialog by remember { mutableStateOf(false) }
     var showAddObligationChoiceDialog by remember { mutableStateOf(false) }
@@ -68,6 +72,10 @@ fun DebtsScreen(
 
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
 
+    BackHandler(enabled = showProjectionsView) {
+        showProjectionsView = false
+    }
+
     val allObligations = remember(uiState.bills, uiState.debts) {
         val b = uiState.bills.map { UnifiedObligation.BillObligation(it) }
         val d = uiState.debts.map { UnifiedObligation.DebtObligation(it) }
@@ -77,25 +85,57 @@ fun DebtsScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Bills & Debt", fontWeight = FontWeight.Bold) },
+                navigationIcon = {
+                    if (showProjectionsView) {
+                        IconButton(onClick = { showProjectionsView = false }) {
+                            Icon(Icons.Default.ArrowBack, contentDescription = "Back to Bills & Debt")
+                        }
+                    }
+                },
+                title = {
+                    Text(
+                        text = if (showProjectionsView) "What-If Projections" else "Bills & Debt",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
                 actions = {
+                    if (!showProjectionsView) {
+                        FilledTonalButton(
+                            onClick = { showProjectionsView = true },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .height(32.dp)
+                        ) {
+                            Icon(Icons.Default.AutoGraph, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("What-If", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
                     IconButton(
                         onClick = {
-                            when (selectedTab) {
-                                ObligationTab.ALL -> showAddObligationChoiceDialog = true
-                                ObligationTab.BILLS -> showAddBillDialog = true
-                                ObligationTab.DEBTS -> showAddDebtDialog = true
-                                ObligationTab.PROJECTED -> showAddHypotheticalDialog = true
+                            if (showProjectionsView) {
+                                showAddHypotheticalDialog = true
+                            } else {
+                                when (activeFilter) {
+                                    ObligationFilter.ALL -> showAddObligationChoiceDialog = true
+                                    ObligationFilter.BILLS -> showAddBillDialog = true
+                                    ObligationFilter.DEBTS -> showAddDebtDialog = true
+                                }
                             }
                         }
                     ) {
                         Icon(
                             Icons.Default.Add,
-                            contentDescription = when (selectedTab) {
-                                ObligationTab.ALL -> "Add Obligation"
-                                ObligationTab.BILLS -> "Add Bill"
-                                ObligationTab.DEBTS -> "Add Debt"
-                                ObligationTab.PROJECTED -> "Add Simulated Expense"
+                            contentDescription = if (showProjectionsView) {
+                                "Add Simulated Expense"
+                            } else {
+                                when (activeFilter) {
+                                    ObligationFilter.ALL -> "Add Obligation"
+                                    ObligationFilter.BILLS -> "Add Bill"
+                                    ObligationFilter.DEBTS -> "Add Debt"
+                                }
                             }
                         )
                     }
@@ -105,11 +145,14 @@ fun DebtsScreen(
         floatingActionButton = {
             FloatingActionButton(
                 onClick = {
-                    when (selectedTab) {
-                        ObligationTab.ALL -> showAddObligationChoiceDialog = true
-                        ObligationTab.BILLS -> showAddBillDialog = true
-                        ObligationTab.DEBTS -> showAddDebtDialog = true
-                        ObligationTab.PROJECTED -> showAddHypotheticalDialog = true
+                    if (showProjectionsView) {
+                        showAddHypotheticalDialog = true
+                    } else {
+                        when (activeFilter) {
+                            ObligationFilter.ALL -> showAddObligationChoiceDialog = true
+                            ObligationFilter.BILLS -> showAddBillDialog = true
+                            ObligationFilter.DEBTS -> showAddDebtDialog = true
+                        }
                     }
                 },
                 containerColor = MaterialTheme.colorScheme.primary,
@@ -117,11 +160,14 @@ fun DebtsScreen(
             ) {
                 Icon(
                     Icons.Default.Add,
-                    contentDescription = when (selectedTab) {
-                        ObligationTab.ALL -> "Add Obligation"
-                        ObligationTab.BILLS -> "Add Bill"
-                        ObligationTab.DEBTS -> "Add Debt"
-                        ObligationTab.PROJECTED -> "Add Simulated Expense"
+                    contentDescription = if (showProjectionsView) {
+                        "Add Simulated Expense"
+                    } else {
+                        when (activeFilter) {
+                            ObligationFilter.ALL -> "Add Obligation"
+                            ObligationFilter.BILLS -> "Add Bill"
+                            ObligationFilter.DEBTS -> "Add Debt"
+                        }
                     }
                 )
             }
@@ -133,9 +179,9 @@ fun DebtsScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            if (selectedTab != ObligationTab.PROJECTED) {
+            if (!showProjectionsView) {
                 item {
                     Spacer(modifier = Modifier.height(4.dp))
                     Card(
@@ -186,176 +232,175 @@ fun DebtsScreen(
                         }
                     }
                 }
-            }
 
-            item {
-                TabRow(
-                    selectedTabIndex = selectedTab.ordinal,
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f),
-                    modifier = Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
-                ) {
-                    Tab(
-                        selected = selectedTab == ObligationTab.ALL,
-                        onClick = { selectedTab = ObligationTab.ALL },
-                        text = { Text("All (${allObligations.size})", fontWeight = if (selectedTab == ObligationTab.ALL) FontWeight.Bold else FontWeight.Normal, fontSize = 12.sp, maxLines = 1) }
-                    )
-                    Tab(
-                        selected = selectedTab == ObligationTab.BILLS,
-                        onClick = { selectedTab = ObligationTab.BILLS },
-                        text = { Text("Bills (${uiState.bills.size})", fontWeight = if (selectedTab == ObligationTab.BILLS) FontWeight.Bold else FontWeight.Normal, fontSize = 12.sp, maxLines = 1) }
-                    )
-                    Tab(
-                        selected = selectedTab == ObligationTab.DEBTS,
-                        onClick = { selectedTab = ObligationTab.DEBTS },
-                        text = { Text("Debts (${uiState.debts.size})", fontWeight = if (selectedTab == ObligationTab.DEBTS) FontWeight.Bold else FontWeight.Normal, fontSize = 12.sp, maxLines = 1) }
-                    )
-                    Tab(
-                        selected = selectedTab == ObligationTab.PROJECTED,
-                        onClick = { selectedTab = ObligationTab.PROJECTED },
-                        text = { Text("Projected", fontWeight = if (selectedTab == ObligationTab.PROJECTED) FontWeight.Bold else FontWeight.Normal, fontSize = 12.sp, maxLines = 1) }
-                    )
+                item {
+                    LazyRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        item {
+                            FilterChip(
+                                selected = activeFilter == ObligationFilter.ALL,
+                                onClick = { activeFilter = ObligationFilter.ALL },
+                                label = { Text("All (${allObligations.size})") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = activeFilter == ObligationFilter.BILLS,
+                                onClick = { activeFilter = ObligationFilter.BILLS },
+                                label = { Text("Bills (${uiState.bills.size})") }
+                            )
+                        }
+                        item {
+                            FilterChip(
+                                selected = activeFilter == ObligationFilter.DEBTS,
+                                onClick = { activeFilter = ObligationFilter.DEBTS },
+                                label = { Text("Debts (${uiState.debts.size})") }
+                            )
+                        }
+                    }
                 }
-            }
 
-            when (selectedTab) {
-                ObligationTab.ALL -> {
-                    if (allObligations.isEmpty()) {
-                        item { EmptyAllObligationsCard(onAddObligation = { showAddObligationChoiceDialog = true }) }
-                    } else {
-                        items(allObligations, key = { it.id }) { item ->
-                            when (item) {
-                                is UnifiedObligation.BillObligation -> BillCardItem(
-                                    bill = item.bill,
-                                    currencyFormat = currencyFormat,
-                                    onTogglePaid = {
-                                        if (item.bill.isPaidThisMonth) {
-                                            viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.bill))
-                                        } else {
-                                            billToPay = item.bill
-                                        }
-                                    },
-                                    onDelete = { viewModel.onEvent(DebtsCashFlowUiEvent.DeleteBill(item.bill)) }
-                                )
-                                is UnifiedObligation.DebtObligation -> DebtCardItem(
-                                    debt = item.debt,
-                                    currencyFormat = currencyFormat,
-                                    onClick = { onDebtSelected(item.debt) },
-                                    onEdit = { debtToEdit = item.debt },
-                                    onPay = { debtToPay = item.debt },
-                                    onTogglePaid = { viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.debt)) },
-                                    onDelete = { debtToDelete = item.debt }
-                                )
-                            }
-                        }
-                    }
-                }
-                ObligationTab.BILLS -> {
-                    if (uiState.bills.isEmpty()) {
-                        item { EmptyBillsCard(onAddBill = { showAddBillDialog = true }) }
-                    } else {
-                        items(uiState.bills, key = { it.id }) { bill ->
-                            BillCardItem(
-                                bill = bill,
-                                currencyFormat = currencyFormat,
-                                onTogglePaid = {
-                                    if (bill.isPaidThisMonth) {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(bill))
-                                    } else {
-                                        billToPay = bill
-                                    }
-                                },
-                                onDelete = { viewModel.onEvent(DebtsCashFlowUiEvent.DeleteBill(bill)) }
-                            )
-                        }
-                    }
-                }
-                ObligationTab.DEBTS -> {
-                    if (uiState.debts.isEmpty()) {
-                        item { EmptyDebtsCard(onAddDebt = { showAddDebtDialog = true }) }
-                    } else {
-                        item {
-                            DebtPayoffOptimizerCard(
-                                comparison = uiState.multiDebtComparison,
-                                currentExtra = uiState.extraMonthlyPayoffBudget,
-                                currencyFormat = currencyFormat,
-                                onExtraChanged = { viewModel.onEvent(DebtsCashFlowUiEvent.SetExtraMonthlyPayoffBudget(it)) }
-                            )
-                        }
-                        items(uiState.debts, key = { it.id }) { debt ->
-                            DebtCardItem(
-                                debt = debt,
-                                currencyFormat = currencyFormat,
-                                onClick = { onDebtSelected(debt) },
-                                onEdit = { debtToEdit = debt },
-                                onPay = { debtToPay = debt },
-                                onTogglePaid = { viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(debt)) },
-                                onDelete = { debtToDelete = debt }
-                            )
-                        }
-                    }
-                }
-                ObligationTab.PROJECTED -> {
-                    item {
-                        ProjectedHeroCard(
-                            summary = uiState.projectedSummary,
-                            currencyFormat = currencyFormat,
-                            onResetToActuals = { viewModel.onEvent(DebtsCashFlowUiEvent.ResetScenarioToActuals) }
-                        )
-                    }
-                    item {
-                        ProjectedIncomeFrequencyCard(
-                            summary = uiState.projectedSummary,
-                            currencyFormat = currencyFormat,
-                            onEditIncome = { showEditIncomeDialog = true },
-                            onFrequencySelected = { viewModel.onEvent(DebtsCashFlowUiEvent.UpdateProjectedFrequency(it)) }
-                        )
-                    }
-                    item {
-                        Column(modifier = Modifier.fillMaxWidth()) {
-                            Text(
-                                text = "Simulated Obligations (${uiState.projectedSummary.enabledItemsCount}/${uiState.projectedSummary.totalItemsCount} active)",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                            Text(
-                                text = "Toggle checkboxes to exclude expenses. Tap amount to simulate rate changes.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-                    item {
-                        OutlinedButton(onClick = { showAddHypotheticalDialog = true }, modifier = Modifier.fillMaxWidth()) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Add Hypothetical Expense")
-                        }
-                    }
-                    if (uiState.projectedScenarioItems.isEmpty()) {
-                        item {
-                            Card(
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
-                            ) {
-                                Column(modifier = Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                    Text("No bills or debts found to project.", style = MaterialTheme.typography.bodyMedium)
-                                    Spacer(modifier = Modifier.height(8.dp))
-                                    Button(onClick = { showAddHypotheticalDialog = true }) { Text("Add a Hypothetical Expense") }
+                when (activeFilter) {
+                    ObligationFilter.ALL -> {
+                        if (allObligations.isEmpty()) {
+                            item { EmptyAllObligationsCard(onAddObligation = { showAddObligationChoiceDialog = true }) }
+                        } else {
+                            items(allObligations, key = { it.id }) { item ->
+                                when (item) {
+                                    is UnifiedObligation.BillObligation -> BillCardItem(
+                                        bill = item.bill,
+                                        currencyFormat = currencyFormat,
+                                        onTogglePaid = {
+                                            if (item.bill.isPaidThisMonth) {
+                                                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.bill))
+                                            } else {
+                                                billToPay = item.bill
+                                            }
+                                        },
+                                        onDelete = { viewModel.onEvent(DebtsCashFlowUiEvent.DeleteBill(item.bill)) }
+                                    )
+                                    is UnifiedObligation.DebtObligation -> DebtCardItem(
+                                        debt = item.debt,
+                                        currencyFormat = currencyFormat,
+                                        onClick = { onDebtSelected(item.debt) },
+                                        onEdit = { debtToEdit = item.debt },
+                                        onPay = { debtToPay = item.debt },
+                                        onTogglePaid = { viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.debt)) },
+                                        onDelete = { debtToDelete = item.debt }
+                                    )
                                 }
                             }
                         }
-                    } else {
-                        items(uiState.projectedScenarioItems, key = { it.id }) { item ->
-                            ProjectedScenarioItemCard(
-                                item = item,
-                                currencyFormat = currencyFormat,
-                                onToggleEnabled = { viewModel.onEvent(DebtsCashFlowUiEvent.ToggleScenarioItemEnabled(item.id)) },
-                                onEditAmount = { itemToEditScenario = item },
-                                onRemove = if (item.isHypothetical) {
-                                    { viewModel.onEvent(DebtsCashFlowUiEvent.RemoveHypotheticalItem(item.id)) }
-                                } else null
-                            )
+                    }
+                    ObligationFilter.BILLS -> {
+                        if (uiState.bills.isEmpty()) {
+                            item { EmptyBillsCard(onAddBill = { showAddBillDialog = true }) }
+                        } else {
+                            items(uiState.bills, key = { it.id }) { bill ->
+                                BillCardItem(
+                                    bill = bill,
+                                    currencyFormat = currencyFormat,
+                                    onTogglePaid = {
+                                        if (bill.isPaidThisMonth) {
+                                            viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(bill))
+                                        } else {
+                                            billToPay = bill
+                                        }
+                                    },
+                                    onDelete = { viewModel.onEvent(DebtsCashFlowUiEvent.DeleteBill(bill)) }
+                                )
+                            }
                         }
+                    }
+                    ObligationFilter.DEBTS -> {
+                        if (uiState.debts.isEmpty()) {
+                            item { EmptyDebtsCard(onAddDebt = { showAddDebtDialog = true }) }
+                        } else {
+                            item {
+                                DebtPayoffOptimizerCard(
+                                    comparison = uiState.multiDebtComparison,
+                                    currentExtra = uiState.extraMonthlyPayoffBudget,
+                                    currencyFormat = currencyFormat,
+                                    onExtraChanged = { viewModel.onEvent(DebtsCashFlowUiEvent.SetExtraMonthlyPayoffBudget(it)) }
+                                )
+                            }
+                            items(uiState.debts, key = { it.id }) { debt ->
+                                DebtCardItem(
+                                    debt = debt,
+                                    currencyFormat = currencyFormat,
+                                    onClick = { onDebtSelected(debt) },
+                                    onEdit = { debtToEdit = debt },
+                                    onPay = { debtToPay = debt },
+                                    onTogglePaid = { viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(debt)) },
+                                    onDelete = { debtToDelete = debt }
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                item {
+                    ProjectedHeroCard(
+                        summary = uiState.projectedSummary,
+                        currencyFormat = currencyFormat,
+                        onResetToActuals = { viewModel.onEvent(DebtsCashFlowUiEvent.ResetScenarioToActuals) }
+                    )
+                }
+                item {
+                    ProjectedIncomeFrequencyCard(
+                        summary = uiState.projectedSummary,
+                        currencyFormat = currencyFormat,
+                        onEditIncome = { showEditIncomeDialog = true },
+                        onFrequencySelected = { viewModel.onEvent(DebtsCashFlowUiEvent.UpdateProjectedFrequency(it)) }
+                    )
+                }
+                item {
+                    Column(modifier = Modifier.fillMaxWidth()) {
+                        Text(
+                            text = "Simulated Obligations (${uiState.projectedSummary.enabledItemsCount}/${uiState.projectedSummary.totalItemsCount} active)",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "Toggle checkboxes to exclude expenses. Tap amount to simulate rate changes.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                item {
+                    OutlinedButton(onClick = { showAddHypotheticalDialog = true }, modifier = Modifier.fillMaxWidth()) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text("Add Hypothetical Expense")
+                    }
+                }
+                if (uiState.projectedScenarioItems.isEmpty()) {
+                    item {
+                        Card(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f))
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("No bills or debts found to project.", style = MaterialTheme.typography.bodyMedium)
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Button(onClick = { showAddHypotheticalDialog = true }) { Text("Add a Hypothetical Expense") }
+                            }
+                        }
+                    }
+                } else {
+                    items(uiState.projectedScenarioItems, key = { it.id }) { item ->
+                        ProjectedScenarioItemCard(
+                            item = item,
+                            currencyFormat = currencyFormat,
+                            onToggleEnabled = { viewModel.onEvent(DebtsCashFlowUiEvent.ToggleScenarioItemEnabled(item.id)) },
+                            onEditAmount = { itemToEditScenario = item },
+                            onRemove = if (item.isHypothetical) {
+                                { viewModel.onEvent(DebtsCashFlowUiEvent.RemoveHypotheticalItem(item.id)) }
+                            } else null
+                        )
                     }
                 }
             }

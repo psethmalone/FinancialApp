@@ -6,11 +6,14 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Event
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.FlightTakeoff
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material3.*
@@ -25,19 +28,27 @@ import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.financehome.data.model.ShiftStatus
+import com.example.financehome.data.model.TimePunchEntity
+import com.example.financehome.domain.CycleFilterMode
 import com.example.financehome.domain.CycleFinancialSummary
 import com.example.financehome.domain.ObligationType
+import com.example.financehome.domain.PayFrequency
+import com.example.financehome.domain.PayPeriodTravelCompensation
 import com.example.financehome.domain.PaycheckBreakdown
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.SafeToSpendAlertLevel
 import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.domain.SpendingAlertConfig
 import com.example.financehome.domain.UpcomingObligationItem
+import com.example.financehome.domain.WageConfig
 import com.example.financehome.domain.WageEstimate
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
 import java.text.NumberFormat
+import java.time.Instant
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
@@ -57,6 +68,8 @@ fun CashFlowHeroCard(
     currencyFormat: NumberFormat,
     onEditPaycheck: () -> Unit,
     onOpenBreakdown: () -> Unit,
+    onResetCycleFilter: () -> Unit = {},
+    onEditCustomRange: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val dtf = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
@@ -195,6 +208,60 @@ fun CashFlowHeroCard(
                             tint = MaterialTheme.colorScheme.primary,
                             modifier = Modifier.size(16.dp)
                         )
+                    }
+                }
+            }
+
+            if (cycleSummary.mode != CycleFilterMode.PAY_PERIOD) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    if (cycleSummary.mode == CycleFilterMode.CUSTOM_RANGE) {
+                                        onEditCustomRange()
+                                    }
+                                }
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.FilterList,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                            Text(
+                                text = "${cycleSummary.mode.label}: ${cycleSummary.windowLabel}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        IconButton(
+                            onClick = onResetCycleFilter,
+                            modifier = Modifier.size(22.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Close,
+                                contentDescription = "Reset filter to Pay Period",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -426,13 +493,14 @@ private fun HeroMetricPill(
 
 /**
  * Concise list of scheduled bills and debt minimums for the active pay cycle,
- * rendered beneath [CashFlowCalendarCard] in the Bills & Calendar view.
+ * rendered beneath [CashFlowCalendarCard] with a direct shortcut to Bills & Debt management.
  */
 @Composable
 fun CashFlowCycleObligationsCard(
     breakdown: PaycheckBreakdown,
     currencyFormat: NumberFormat,
     onToggleObligationPaid: (UpcomingObligationItem) -> Unit,
+    onManageAllObligations: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val dtf = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
@@ -457,7 +525,8 @@ fun CashFlowCycleObligationsCard(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Default.CheckCircle,
@@ -465,16 +534,26 @@ fun CashFlowCycleObligationsCard(
                         tint = if (unpaidCount == 0) ColorIncome else MaterialTheme.colorScheme.primary,
                         modifier = Modifier.size(18.dp)
                     )
-                    Text(
-                        text = "Due This Pay Cycle (${obligations.size})",
-                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                    )
+                    Column {
+                        Text(
+                            text = "Due This Pay Cycle (${obligations.size})",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = if (unpaidCount == 0) "All paid ✓" else "${currencyFormat.format(breakdown.unpaidWindowObligationsTotal)} remaining ($unpaidCount left)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (unpaidCount == 0) ColorIncome else ColorExpense
+                        )
+                    }
                 }
-                Text(
-                    text = if (unpaidCount == 0) "All Paid ✓" else "${currencyFormat.format(breakdown.unpaidWindowObligationsTotal)} left",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = if (unpaidCount == 0) ColorIncome else ColorExpense
-                )
+                if (onManageAllObligations != null) {
+                    TextButton(
+                        onClick = onManageAllObligations,
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                    ) {
+                        Text("Manage All →", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold))
+                    }
+                }
             }
 
             if (obligations.isEmpty()) {
@@ -592,6 +671,149 @@ fun CashFlowCycleObligationsCard(
                         )
                     }
                 }
+            }
+        }
+    }
+}
+
+/**
+ * Compact inline strip providing 1-tap 4-state Time Clock punching and opening the full
+ * Paycheck, Hours & Travel Estimator modal sheet without nesting secondary tabs.
+ */
+@Composable
+fun CashFlowQuickClockAndPayStrip(
+    wageConfig: WageConfig,
+    wageEstimate: WageEstimate,
+    paycheckConfig: PaycheckConfig,
+    travelCompensation: PayPeriodTravelCompensation,
+    activeShift: TimePunchEntity?,
+    recentPunches: List<TimePunchEntity>,
+    todayWorkedHours: Double,
+    currencyFormat: NumberFormat,
+    onPunchShift: () -> Unit,
+    onOpenFullEstimator: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val status = ShiftStatus.fromString(activeShift?.status)
+    val latestShift = recentPunches.firstOrNull()
+    val timeFmt = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.US) }
+    fun fmtTs(millis: Long?): String = millis?.let {
+        Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
+    } ?: "--"
+
+    val (buttonLabel, buttonColor, badgeColor) = when (status) {
+        ShiftStatus.CLOCKED_OUT -> Triple("Punch In", ColorIncome, MaterialTheme.colorScheme.outline)
+        ShiftStatus.WORKING -> Triple("Start Lunch", ColorWarning, ColorIncome)
+        ShiftStatus.ON_LUNCH -> Triple("End Lunch", ColorIncome, ColorWarning)
+        ShiftStatus.POST_LUNCH -> Triple("Clock Out", ColorExpense, ColorIncome)
+    }
+
+    val punchSummary = when (status) {
+        ShiftStatus.CLOCKED_OUT -> latestShift?.clockOutTime?.let { "Last out ${fmtTs(it)}" } ?: "Ready to clock in"
+        ShiftStatus.WORKING -> "In ${fmtTs(activeShift?.clockInTime)}"
+        ShiftStatus.ON_LUNCH -> "Lunch ${fmtTs(activeShift?.lunchOutTime)}"
+        ShiftStatus.POST_LUNCH -> "Back ${fmtTs(activeShift?.lunchInTime)}"
+    }
+
+    val hoursSummary = if (paycheckConfig.frequency == PayFrequency.WEEKLY) {
+        String.format(Locale.US, "W1 %.1fh", wageConfig.week1Hours)
+    } else {
+        String.format(Locale.US, "W1 %.1fh • W2 %.1fh", wageConfig.week1Hours, wageConfig.week2Hours)
+    }
+
+    val combinedPayout = wageEstimate.effectiveTakeHomePay + travelCompensation.totalExtraIncome
+
+    Surface(
+        onClick = onOpenFullEstimator,
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .padding(end = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AccessTime,
+                        contentDescription = null,
+                        tint = buttonColor,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Text(
+                        text = punchSummary,
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = badgeColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = status.displayLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 9.sp),
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    Text(
+                        text = buildString {
+                            append(String.format(Locale.US, "Today %.2fh • ", todayWorkedHours))
+                            append(hoursSummary)
+                            append(" • ${currencyFormat.format(combinedPayout)}")
+                            if (wageEstimate.holidayHours > 0.0) {
+                                append(" +Hol")
+                            }
+                            if (travelCompensation.totalExtraIncome > 0.0) {
+                                append(" +Travel")
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    Icon(
+                        imageVector = Icons.Default.ChevronRight,
+                        contentDescription = "Open Hours & Travel Estimator",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(15.dp)
+                    )
+                }
+            }
+
+            Button(
+                onClick = onPunchShift,
+                colors = ButtonDefaults.buttonColors(containerColor = buttonColor),
+                shape = RoundedCornerShape(10.dp),
+                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                modifier = Modifier.height(34.dp)
+            ) {
+                Text(
+                    text = buttonLabel,
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                )
             }
         }
     }

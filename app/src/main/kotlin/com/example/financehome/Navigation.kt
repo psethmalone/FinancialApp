@@ -239,6 +239,7 @@ fun AppNavigation(
                                 transactionsViewModel = transactionsViewModel,
                                 onNavigateToAddTransaction = { showAddTransactionScreen = true },
                                 onNavigateToTravel = { showTravelScreen = true },
+                                onNavigateToDebts = { selectedTab = MainTab.DEBTS },
                                 initialTab = initialCashFlowTab
                             )
                             MainTab.DEBTS -> DebtsScreen(
