@@ -290,6 +290,13 @@ class TravelViewModel @Inject constructor(
             is TravelUiEvent.DeleteTravelInfo -> viewModelScope.launch {
                 travelRepo.deleteTravelInfo(event.record)
             }
+            is TravelUiEvent.BatchUpdateTripStatus -> viewModelScope.launch {
+                travelRepo.batchUpdateTripReimbursementStatus(
+                    tripName = event.tripName,
+                    newStatus = event.newStatus,
+                    alsoLogReimbursementCredit = event.alsoLogReimbursementCredit
+                )
+            }
         }
     }
 }

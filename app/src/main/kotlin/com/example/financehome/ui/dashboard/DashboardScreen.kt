@@ -22,6 +22,9 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.zIndex
 import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.domain.HomeModuleType
@@ -50,6 +53,7 @@ fun DashboardScreen(
     onNavigateToCashFlow: (openTransactionsTab: Boolean) -> Unit = {},
     onNavigateToInvest: () -> Unit = {},
     onNavigateToTravel: () -> Unit = {},
+    onNavigateToSnapTravelReceipt: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -74,6 +78,16 @@ fun DashboardScreen(
     val todayFormatted = remember { LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, MMM d")) }
 
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                viewModel.onEvent(DashboardUiEvent.CheckUpdatesIfDue)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
     var dismissedNotificationWarning by remember { mutableStateOf(false) }
     val hasNotificationAccess = remember(dismissedNotificationWarning) {
         NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
@@ -251,6 +265,7 @@ fun DashboardScreen(
                     onNavigateToCashFlow = onNavigateToCashFlow,
                     onNavigateToInvest = onNavigateToInvest,
                     onNavigateToTravel = onNavigateToTravel,
+                    onNavigateToSnapTravelReceipt = onNavigateToSnapTravelReceipt,
                     performLongPressHaptic = { haptic.performHapticFeedback(HapticFeedbackType.LongPress) }
                 )
             }
@@ -406,6 +421,7 @@ private fun DashboardOverviewModulesList(
     onNavigateToCashFlow: (Boolean) -> Unit,
     onNavigateToInvest: () -> Unit,
     onNavigateToTravel: () -> Unit,
+    onNavigateToSnapTravelReceipt: () -> Unit,
     performLongPressHaptic: () -> Unit
 ) {
     val listState = rememberLazyListState()
@@ -655,7 +671,8 @@ private fun DashboardOverviewModulesList(
                             summary = uiState.travelSummary,
                             pinnedInfos = uiState.pinnedTravelInfos,
                             currencyFormat = currencyFormat,
-                            onOpenTravel = onNavigateToTravel
+                            onOpenTravel = onNavigateToTravel,
+                            onSnapReceipt = onNavigateToSnapTravelReceipt
                         )
                     }
 

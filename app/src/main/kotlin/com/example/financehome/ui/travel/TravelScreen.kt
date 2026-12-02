@@ -76,6 +76,7 @@ private enum class TravelTab(val label: String, val icon: ImageVector) {
 fun TravelScreen(
     viewModel: TravelViewModel,
     onBack: () -> Unit,
+    onSnapTravelReceipt: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val uiState by viewModel.uiState.collectAsState()
@@ -94,6 +95,7 @@ fun TravelScreen(
     var showAddRefundableDialog by remember { mutableStateOf(false) }
     var inspectingExpenseId by remember { mutableStateOf<String?>(null) }
     var reimbursingExpense by remember { mutableStateOf<RefundableExpenseEntity?>(null) }
+    var batchReimbursingTarget by remember { mutableStateOf<Triple<String?, Int, Double>?>(null) }
     var refundableFilter by remember { mutableStateOf<String?>(null) }
     var editingInfoRecord by remember { mutableStateOf<TravelInfoRecordEntity?>(null) }
     var showNewInfoDialog by remember { mutableStateOf(false) }
@@ -280,6 +282,7 @@ fun TravelScreen(
                         selectedStatusFilter = refundableFilter,
                         onSelectStatusFilter = { refundableFilter = it },
                         currencyFormat = currencyFormat,
+                        onSnapTravelReceipt = onSnapTravelReceipt,
                         onOpenExpenseDetail = { expense ->
                             inspectingExpenseId = expense.id
                         },
@@ -298,6 +301,17 @@ fun TravelScreen(
                         },
                         onMarkReimbursedClick = { expense ->
                             reimbursingExpense = expense
+                        },
+                        onBatchMarkSubmitted = { tripName ->
+                            viewModel.onEvent(
+                                TravelUiEvent.BatchUpdateTripStatus(
+                                    tripName = tripName,
+                                    newStatus = RefundableStatus.SUBMITTED
+                                )
+                            )
+                        },
+                        onBatchMarkReimbursedClick = { tripName, count, totalAmount ->
+                            batchReimbursingTarget = Triple(tripName, count, totalAmount)
                         },
                         onDeleteExpense = { expense ->
                             viewModel.onEvent(TravelUiEvent.DeleteRefundableExpense(expense))
@@ -485,6 +499,53 @@ fun TravelScreen(
                         Text("Status Only")
                     }
                     TextButton(onClick = { reimbursingExpense = null }) {
+                        Text("Cancel")
+                    }
+                }
+            }
+        )
+    }
+
+    batchReimbursingTarget?.let { (tripName, count, totalAmount) ->
+        val scopeLabel = tripName ?: "all open work trips"
+        AlertDialog(
+            onDismissRequest = { batchReimbursingTarget = null },
+            title = { Text("Batch Reimburse ($count)") },
+            text = {
+                Text(
+                    "Mark $count open expense(s) totaling ${currencyFormat.format(totalAmount)} under \"$scopeLabel\" as reimbursed? " +
+                        "You can also log incoming reimbursement credit(s) in Transactions."
+                )
+            },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.onEvent(
+                        TravelUiEvent.BatchUpdateTripStatus(
+                            tripName = tripName,
+                            newStatus = RefundableStatus.REIMBURSED,
+                            alsoLogReimbursementCredit = true
+                        )
+                    )
+                    batchReimbursingTarget = null
+                }) {
+                    Text("Mark & Credit Bank")
+                }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = {
+                        viewModel.onEvent(
+                            TravelUiEvent.BatchUpdateTripStatus(
+                                tripName = tripName,
+                                newStatus = RefundableStatus.REIMBURSED,
+                                alsoLogReimbursementCredit = false
+                            )
+                        )
+                        batchReimbursingTarget = null
+                    }) {
+                        Text("Status Only")
+                    }
+                    TextButton(onClick = { batchReimbursingTarget = null }) {
                         Text("Cancel")
                     }
                 }
@@ -765,16 +826,36 @@ private fun RefundableExpensesTab(
     selectedStatusFilter: String?,
     onSelectStatusFilter: (String?) -> Unit,
     currencyFormat: NumberFormat,
+    onSnapTravelReceipt: (() -> Unit)?,
     onOpenExpenseDetail: (RefundableExpenseEntity) -> Unit,
     onTrackUnlinkedTransaction: (Transaction) -> Unit,
     onMarkSubmitted: (RefundableExpenseEntity) -> Unit,
     onMarkReimbursedClick: (RefundableExpenseEntity) -> Unit,
+    onBatchMarkSubmitted: (String?) -> Unit,
+    onBatchMarkReimbursedClick: (String?, Int, Double) -> Unit,
     onDeleteExpense: (RefundableExpenseEntity) -> Unit
 ) {
     val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.US) }
     val outstandingExpenses = remember(expenses) {
         expenses.filter { RefundableStatus.isOutstanding(it.status) }
     }
+    val openTrips = remember(outstandingExpenses) {
+        outstandingExpenses.map { it.tripName.trim().ifBlank { "Work Trip" } }.distinct()
+    }
+    var selectedBatchTrip by remember(openTrips) {
+        mutableStateOf(openTrips.firstOrNull())
+    }
+    val batchScopeExpenses = remember(outstandingExpenses, selectedBatchTrip) {
+        val trip = selectedBatchTrip
+        if (trip == null) {
+            outstandingExpenses
+        } else {
+            outstandingExpenses.filter { it.tripName.trim().ifBlank { "Work Trip" }.equals(trip, ignoreCase = true) }
+        }
+    }
+    val batchPendingCount = batchScopeExpenses.count { it.status == RefundableStatus.PENDING }
+    val batchOpenCount = batchScopeExpenses.size
+    val batchOpenTotal = batchScopeExpenses.sumOf { it.amount }
     val pendingTotal = remember(expenses) {
         expenses.filter { it.status == RefundableStatus.PENDING }.sumOf { it.amount }
     }
@@ -880,6 +961,126 @@ private fun RefundableExpensesTab(
                             color = ColorIncome,
                             trackColor = MaterialTheme.colorScheme.surfaceVariant
                         )
+                    }
+
+                    if (onSnapTravelReceipt != null) {
+                        FilledTonalButton(
+                            onClick = onSnapTravelReceipt,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.PhotoCamera,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Snap Travel Receipt")
+                        }
+                    }
+                }
+            }
+        }
+
+        if (outstandingExpenses.isNotEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Quick Batch Reconcile",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = "${batchOpenCount} open • ${currencyFormat.format(batchOpenTotal)}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+
+                        if (openTrips.size > 1) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                FilterChip(
+                                    selected = selectedBatchTrip == null,
+                                    onClick = { selectedBatchTrip = null },
+                                    label = { Text("All Open (${outstandingExpenses.size})") }
+                                )
+                                openTrips.forEach { trip ->
+                                    val tripCount = outstandingExpenses.count {
+                                        it.tripName.trim().ifBlank { "Work Trip" }.equals(trip, ignoreCase = true)
+                                    }
+                                    FilterChip(
+                                        selected = selectedBatchTrip.equals(trip, ignoreCase = true),
+                                        onClick = { selectedBatchTrip = trip },
+                                        label = { Text("$trip ($tripCount)") }
+                                    )
+                                }
+                            }
+                        } else if (openTrips.size == 1) {
+                            Text(
+                                text = "Trip: ${openTrips.first()}",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            if (batchPendingCount > 0) {
+                                OutlinedButton(
+                                    onClick = { onBatchMarkSubmitted(selectedBatchTrip) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        "Submit Pending ($batchPendingCount)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (batchOpenCount > 0) {
+                                Button(
+                                    onClick = {
+                                        onBatchMarkReimbursedClick(selectedBatchTrip, batchOpenCount, batchOpenTotal)
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        "Reimburse Open ($batchOpenCount)",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
                     }
                 }
             }

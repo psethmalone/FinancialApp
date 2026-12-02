@@ -235,7 +235,11 @@ class TransactionsViewModel @Inject constructor(
             )
             transactionRepo.insertTransaction(transaction)
             if (effectiveReimbursable) {
-                travelRepo.syncTransactionReimbursableFlag(transaction, true)
+                travelRepo.syncTransactionReimbursableFlag(
+                    transaction = transaction,
+                    isReimbursable = true,
+                    tripName = event.tripName.trim().ifBlank { "Work Trip" }
+                )
             }
 
             if (event.receiptItems.isNotEmpty()) {

@@ -59,10 +59,14 @@ fun AddTransactionScreen(
         noReceiptNeeded: Boolean,
         linkedBillId: String?,
         linkedDebtId: String?,
-        isReimbursable: Boolean
+        isReimbursable: Boolean,
+        tripName: String
     ) -> Unit,
     bills: List<Bill> = emptyList(),
     debts: List<Debt> = emptyList(),
+    initialIsReimbursable: Boolean = false,
+    initialTripName: String = "",
+    availableTripNames: List<String> = emptyList(),
     onCreateCaptureUri: (() -> Pair<File, Uri>)? = null,
     onSavePickedUri: (suspend (Uri) -> String)? = null,
     onScanReceipt: (suspend (String) -> ParsedReceipt)? = null,
@@ -71,10 +75,20 @@ fun AddTransactionScreen(
     var amountText by remember { mutableStateOf("") }
     var merchantText by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf(TransactionType.DEBIT) }
-    var selectedCategory by remember { mutableStateOf(PREDEFINED_CATEGORIES.first()) }
+    var selectedCategory by remember(initialIsReimbursable) {
+        mutableStateOf(
+            if (initialIsReimbursable) {
+                PREDEFINED_CATEGORIES.firstOrNull { it.contains("Travel", ignoreCase = true) }
+                    ?: PREDEFINED_CATEGORIES.first()
+            } else {
+                PREDEFINED_CATEGORIES.first()
+            }
+        )
+    }
     var notesText by remember { mutableStateOf("") }
-    var isDiscretionary by remember { mutableStateOf(true) }
-    var isReimbursable by remember { mutableStateOf(false) }
+    var isDiscretionary by remember(initialIsReimbursable) { mutableStateOf(!initialIsReimbursable) }
+    var isReimbursable by remember(initialIsReimbursable) { mutableStateOf(initialIsReimbursable) }
+    var tripNameText by remember(initialTripName) { mutableStateOf(initialTripName) }
     var noReceiptNeeded by remember { mutableStateOf(false) }
 
     // Linked Obligation State
@@ -179,7 +193,12 @@ fun AddTransactionScreen(
     Scaffold(
         topBar = {
             TopAppBar(
-                title = { Text("Add Transaction", fontWeight = FontWeight.Bold) },
+                title = {
+                    Text(
+                        if (initialIsReimbursable) "Snap Travel Receipt" else "Add Transaction",
+                        fontWeight = FontWeight.Bold
+                    )
+                },
                 navigationIcon = {
                     IconButton(onClick = onDismiss) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
@@ -201,7 +220,8 @@ fun AddTransactionScreen(
                                 noReceiptNeeded,
                                 selectedLinkedBill?.id,
                                 selectedLinkedDebt?.id,
-                                isReimbursable && selectedType == TransactionType.DEBIT
+                                isReimbursable && selectedType == TransactionType.DEBIT,
+                                tripNameText.trim().ifBlank { "Work Trip" }
                             )
                             onDismiss()
                         },
@@ -705,32 +725,60 @@ fun AddTransactionScreen(
                         }
                     )
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(16.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Refundable Work Expense?",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                            )
-                            Text(
-                                text = "Logs under Work Travel reimbursements and excludes it from personal Safe-to-Spend.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Refundable Work Expense?",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = "Logs under Work Travel reimbursements and excludes it from personal Safe-to-Spend.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Switch(
+                                checked = isReimbursable,
+                                onCheckedChange = { checked ->
+                                    isReimbursable = checked
+                                    if (checked) isDiscretionary = false
+                                }
                             )
                         }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Switch(
-                            checked = isReimbursable,
-                            onCheckedChange = { checked ->
-                                isReimbursable = checked
-                                if (checked) isDiscretionary = false
+
+                        if (isReimbursable) {
+                            OutlinedTextField(
+                                value = tripNameText,
+                                onValueChange = { tripNameText = it },
+                                label = { Text("Trip / Client Name") },
+                                placeholder = { Text("e.g. Chicago Conf (defaults to Work Trip)") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (availableTripNames.isNotEmpty()) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(availableTripNames) { trip ->
+                                        FilterChip(
+                                            selected = tripNameText.trim().equals(trip, ignoreCase = true),
+                                            onClick = { tripNameText = trip },
+                                            label = { Text(trip, maxLines = 1, softWrap = false) }
+                                        )
+                                    }
+                                }
                             }
-                        )
+                        }
                     }
                 }
             }
@@ -764,7 +812,8 @@ fun AddTransactionScreen(
                         noReceiptNeeded,
                         selectedLinkedBill?.id,
                         selectedLinkedDebt?.id,
-                        isReimbursable
+                        isReimbursable && selectedType == TransactionType.DEBIT,
+                        tripNameText.trim().ifBlank { "Work Trip" }
                     )
                     onDismiss()
                 },

@@ -49,7 +49,8 @@ sealed interface TransactionsUiEvent {
         val noReceiptNeeded: Boolean = false,
         val linkedBillId: String? = null,
         val linkedDebtId: String? = null,
-        val isReimbursable: Boolean = false
+        val isReimbursable: Boolean = false,
+        val tripName: String = "Work Trip"
     ) : TransactionsUiEvent
     data class AttachReceipt(
         val transactionId: String,

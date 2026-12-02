@@ -125,4 +125,5 @@ sealed interface DashboardUiEvent {
     data class UnlinkTransactionObligation(val transactionId: String) : DashboardUiEvent
     data object AdvanceShiftPunch : DashboardUiEvent
     data object ResetActiveShift : DashboardUiEvent
+    data object CheckUpdatesIfDue : DashboardUiEvent
 }

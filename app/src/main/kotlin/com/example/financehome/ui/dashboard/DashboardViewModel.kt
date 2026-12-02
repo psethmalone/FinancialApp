@@ -97,6 +97,13 @@ class DashboardViewModel @Inject constructor(
     private val searchQuery = MutableStateFlow("")
     private val selectedCategory = MutableStateFlow<String?>(null)
     private val showMissingReceiptsBanner = MutableStateFlow(true)
+    private var dismissedUpdateVersion: String? = null
+    private var isCheckingUpdates: Boolean = false
+    private var lastUpdateAttemptMillis: Long = 0L
+
+    companion object {
+        private const val UPDATE_CHECK_THROTTLE_MILLIS = 15 * 60 * 1000L
+    }
 
     private val payCoreFlow = combine(
         billRepo.paycheckConfig,
@@ -528,7 +535,11 @@ class DashboardViewModel @Inject constructor(
                 showUpdateDialog.value = true
             }
             DashboardUiEvent.DismissUpdateDialog -> showUpdateDialog.value = false
-            DashboardUiEvent.DismissUpdateBanner -> availableUpdate.value = null
+            DashboardUiEvent.DismissUpdateBanner -> {
+                dismissedUpdateVersion = availableUpdate.value?.versionName ?: dismissedUpdateVersion
+                availableUpdate.value = null
+            }
+            DashboardUiEvent.CheckUpdatesIfDue -> checkUpdatesIfDueInternal(forceOnStartup = false)
             is DashboardUiEvent.StartDownload -> viewModelScope.launch {
                 appUpdateRepo.downloadApk(event.downloadUrl).collect { state -> downloadState.value = state }
             }
@@ -726,18 +737,37 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
-    private fun checkUpdatesOnStartup() {
-        if (!appUpdateRepo.isAutoCheckEnabled()) return
+    private fun checkUpdatesIfDueInternal(forceOnStartup: Boolean) {
+        if (!appUpdateRepo.isAutoCheckEnabled() || isCheckingUpdates) return
+        val now = System.currentTimeMillis()
+        if (!forceOnStartup) {
+            val lastCheck = maxOf(lastUpdateAttemptMillis, appUpdateRepo.getLastCheckTime())
+            if (lastCheck > 0L && (now - lastCheck) < UPDATE_CHECK_THROTTLE_MILLIS) {
+                return
+            }
+        }
+        isCheckingUpdates = true
+        lastUpdateAttemptMillis = now
         viewModelScope.launch {
-            val result = appUpdateRepo.checkForUpdate()
-            result.onSuccess { info ->
-                if (info != null && info.isNewer) availableUpdate.value = info
+            try {
+                val result = appUpdateRepo.checkForUpdate()
+                result.onSuccess { info ->
+                    if (info != null && info.isNewer) {
+                        if (info.versionName != dismissedUpdateVersion) {
+                            availableUpdate.value = info
+                        }
+                    } else {
+                        availableUpdate.value = null
+                    }
+                }
+            } finally {
+                isCheckingUpdates = false
             }
         }
     }
 
     init {
-        checkUpdatesOnStartup()
+        checkUpdatesIfDueInternal(forceOnStartup = true)
         refreshStockPricesInternal(forceRefresh = true)
         observeNewHoldingsForPrices()
     }

@@ -1,5 +1,6 @@
 package com.example.financehome
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -67,6 +68,7 @@ fun AppNavigation(
 ) {
     var selectedTab by remember { mutableStateOf(MainTab.DASHBOARD) }
     var showAddTransactionScreen by remember { mutableStateOf(false) }
+    var addTransactionAsTravel by remember { mutableStateOf(false) }
     var selectedDebtDetail by remember { mutableStateOf<Debt?>(null) }
     var showCsvImportScreen by remember { mutableStateOf(false) }
     var showSwipeCategorizeScreen by remember { mutableStateOf(false) }
@@ -93,13 +95,58 @@ fun AppNavigation(
 
     val transactionsUiState by transactionsViewModel.uiState.collectAsState()
     val allTransactions = transactionsUiState.transactions
+    val travelUiState by travelViewModel.uiState.collectAsState()
+    val availableTripNames = remember(travelUiState.refundableExpenses) {
+        travelUiState.refundableExpenses
+            .map { it.tripName.trim() }
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
     var deepLinkedTransaction by remember { mutableStateOf<Transaction?>(null) }
+
+    fun clearSubScreens() {
+        showAddTransactionScreen = false
+        addTransactionAsTravel = false
+        selectedDebtDetail = null
+        showCsvImportScreen = false
+        showSwipeCategorizeScreen = false
+        showManageRulesScreen = false
+        showTravelScreen = false
+        showOnboardingScreen = false
+    }
+
+    val hasActiveOverlay = hasCompletedOnboarding && (
+        deepLinkedTransaction != null ||
+            showOnboardingScreen ||
+            showAddTransactionScreen ||
+            showSwipeCategorizeScreen ||
+            showManageRulesScreen ||
+            showCsvImportScreen ||
+            selectedDebtDetail != null ||
+            showTravelScreen
+        )
+    BackHandler(enabled = hasActiveOverlay) {
+        when {
+            deepLinkedTransaction != null -> deepLinkedTransaction = null
+            showOnboardingScreen -> showOnboardingScreen = false
+            showAddTransactionScreen -> {
+                showAddTransactionScreen = false
+                addTransactionAsTravel = false
+            }
+            showSwipeCategorizeScreen -> showSwipeCategorizeScreen = false
+            showManageRulesScreen -> showManageRulesScreen = false
+            showCsvImportScreen -> showCsvImportScreen = false
+            selectedDebtDetail != null -> selectedDebtDetail = null
+            showTravelScreen -> showTravelScreen = false
+        }
+    }
 
     // Handle initial tab routing from notifications
     LaunchedEffect(initialTabName) {
         if (!initialTabName.isNullOrBlank()) {
             val target = MainTab.values().firstOrNull { it.name.equals(initialTabName, ignoreCase = true) }
             if (target != null) {
+                clearSubScreens()
                 selectedTab = target
                 onClearInitialTab()
             }
@@ -111,6 +158,7 @@ fun AppNavigation(
         if (!pendingTransactionId.isNullOrBlank()) {
             val match = allTransactions.firstOrNull { it.id == pendingTransactionId }
             if (match != null) {
+                clearSubScreens()
                 deepLinkedTransaction = match
                 onClearPendingTransaction()
             }
@@ -136,6 +184,42 @@ fun AppNavigation(
                 }
             )
         }
+        showAddTransactionScreen -> {
+            AddTransactionScreen(
+                onDismiss = {
+                    showAddTransactionScreen = false
+                    addTransactionAsTravel = false
+                },
+                onSaveTransaction = { amount, merchant, category, type, notes, isDiscretionary, receiptUri, receiptItems, noReceiptNeeded, linkedBillId, linkedDebtId, isReimbursable, tripName ->
+                    transactionsViewModel.onEvent(
+                        TransactionsUiEvent.AddTransactionWithReceipt(
+                            amount = amount,
+                            merchant = merchant,
+                            category = category,
+                            type = type,
+                            notes = notes,
+                            isDiscretionary = isDiscretionary,
+                            receiptImageUri = receiptUri,
+                            receiptItems = receiptItems,
+                            noReceiptNeeded = noReceiptNeeded,
+                            linkedBillId = linkedBillId,
+                            linkedDebtId = linkedDebtId,
+                            isReimbursable = isReimbursable,
+                            tripName = tripName
+                        )
+                    )
+                    addTransactionAsTravel = false
+                },
+                bills = transactionsUiState.bills,
+                debts = transactionsUiState.debts,
+                initialIsReimbursable = addTransactionAsTravel,
+                initialTripName = if (addTransactionAsTravel) availableTripNames.firstOrNull().orEmpty() else "",
+                availableTripNames = availableTripNames,
+                onCreateCaptureUri = { transactionsViewModel.createReceiptCaptureFile() },
+                onSavePickedUri = { uri -> transactionsViewModel.savePickedImageToInternalStorage(uri) },
+                onScanReceipt = { uriStr -> transactionsViewModel.scanReceiptOnly(uriStr) }
+            )
+        }
         showSwipeCategorizeScreen -> {
             SwipeCategorizeScreen(
                 viewModel = swipeCategorizeViewModel,
@@ -151,35 +235,11 @@ fun AppNavigation(
         showTravelScreen -> {
             TravelScreen(
                 viewModel = travelViewModel,
-                onBack = { showTravelScreen = false }
-            )
-        }
-        showAddTransactionScreen -> {
-            AddTransactionScreen(
-                onDismiss = { showAddTransactionScreen = false },
-                onSaveTransaction = { amount, merchant, category, type, notes, isDiscretionary, receiptUri, receiptItems, noReceiptNeeded, linkedBillId, linkedDebtId, isReimbursable ->
-                    transactionsViewModel.onEvent(
-                        TransactionsUiEvent.AddTransactionWithReceipt(
-                            amount = amount,
-                            merchant = merchant,
-                            category = category,
-                            type = type,
-                            notes = notes,
-                            isDiscretionary = isDiscretionary,
-                            receiptImageUri = receiptUri,
-                            receiptItems = receiptItems,
-                            noReceiptNeeded = noReceiptNeeded,
-                            linkedBillId = linkedBillId,
-                            linkedDebtId = linkedDebtId,
-                            isReimbursable = isReimbursable
-                        )
-                    )
-                },
-                bills = transactionsUiState.bills,
-                debts = transactionsUiState.debts,
-                onCreateCaptureUri = { transactionsViewModel.createReceiptCaptureFile() },
-                onSavePickedUri = { uri -> transactionsViewModel.savePickedImageToInternalStorage(uri) },
-                onScanReceipt = { uriStr -> transactionsViewModel.scanReceiptOnly(uriStr) }
+                onBack = { showTravelScreen = false },
+                onSnapTravelReceipt = {
+                    addTransactionAsTravel = true
+                    showAddTransactionScreen = true
+                }
             )
         }
         selectedDebtDetail != null -> {
@@ -224,7 +284,10 @@ fun AppNavigation(
                         when (targetTab) {
                             MainTab.DASHBOARD -> DashboardScreen(
                                 viewModel = dashboardViewModel,
-                                onNavigateToAddTransaction = { showAddTransactionScreen = true },
+                                onNavigateToAddTransaction = {
+                                    addTransactionAsTravel = false
+                                    showAddTransactionScreen = true
+                                },
                                 onNavigateToDebts = { selectedTab = MainTab.DEBTS },
                                 onNavigateToSwipeCategorize = { showSwipeCategorizeScreen = true },
                                 onNavigateToCashFlow = { openTransactionsTab ->
@@ -232,12 +295,19 @@ fun AppNavigation(
                                     selectedTab = MainTab.CASH_FLOW
                                 },
                                 onNavigateToInvest = { selectedTab = MainTab.OPPORTUNITY },
-                                onNavigateToTravel = { showTravelScreen = true }
+                                onNavigateToTravel = { showTravelScreen = true },
+                                onNavigateToSnapTravelReceipt = {
+                                    addTransactionAsTravel = true
+                                    showAddTransactionScreen = true
+                                }
                             )
                             MainTab.CASH_FLOW -> CashFlowScreen(
                                 viewModel = debtsViewModel,
                                 transactionsViewModel = transactionsViewModel,
-                                onNavigateToAddTransaction = { showAddTransactionScreen = true },
+                                onNavigateToAddTransaction = {
+                                    addTransactionAsTravel = false
+                                    showAddTransactionScreen = true
+                                },
                                 onNavigateToTravel = { showTravelScreen = true },
                                 onNavigateToDebts = { selectedTab = MainTab.DEBTS },
                                 initialTab = initialCashFlowTab

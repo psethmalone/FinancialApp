@@ -107,4 +107,9 @@ sealed interface TravelUiEvent {
     ) : TravelUiEvent
     data class ToggleTravelInfoPinned(val record: TravelInfoRecordEntity) : TravelUiEvent
     data class DeleteTravelInfo(val record: TravelInfoRecordEntity) : TravelUiEvent
+    data class BatchUpdateTripStatus(
+        val tripName: String?,
+        val newStatus: String,
+        val alsoLogReimbursementCredit: Boolean = false
+    ) : TravelUiEvent
 }

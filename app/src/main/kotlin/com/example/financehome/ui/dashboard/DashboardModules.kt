@@ -797,6 +797,7 @@ fun WorkTravelHomeCard(
     pinnedInfos: List<TravelInfoRecordEntity>,
     currencyFormat: NumberFormat,
     onOpenTravel: () -> Unit,
+    onSnapReceipt: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -909,8 +910,24 @@ fun WorkTravelHomeCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End
+                horizontalArrangement = if (onSnapReceipt != null) Arrangement.SpaceBetween else Arrangement.End,
+                verticalAlignment = Alignment.CenterVertically
             ) {
+                if (onSnapReceipt != null) {
+                    FilledTonalButton(
+                        onClick = onSnapReceipt,
+                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                        modifier = Modifier.height(34.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PhotoCamera,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Snap Receipt", style = MaterialTheme.typography.labelMedium)
+                    }
+                }
                 Text(
                     text = "Manage Travel, Bonuses & Vault →",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),

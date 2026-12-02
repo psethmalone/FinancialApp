@@ -14,13 +14,13 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.FileProvider
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.financehome.BuildConfig
 import com.example.financehome.data.model.UpdateCheckResult
 import com.example.financehome.ui.theme.ColorExpense
@@ -72,6 +72,7 @@ fun SettingsScreen(
     var editingRepoText by remember { mutableStateOf("") }
     var customSimulatorText by remember { mutableStateOf("") }
     var showLogsExpanded by remember { mutableStateOf(false) }
+    var showDeveloperTools by remember { mutableStateOf(false) }
 
     val backupState = uiState.backupState
     val isBackingUp = uiState.isBackingUp
@@ -305,179 +306,11 @@ fun SettingsScreen(
                             val thresholdStr = NumberFormat.getCurrencyInstance(Locale.US).format(spendingAlertConfig.lowCushionThreshold)
                             Text("Spending Alerts & Thresholds ($thresholdStr)")
                         }
-
-                        OutlinedButton(
-                            onClick = { viewModel.onEvent(SettingsUiEvent.SendTestSpendingAlert()) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Test Push Notification in System Tray")
-                        }
                     }
                 }
             }
 
-            // Test Transaction Simulator & Diagnostic Logs Card
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Test Transaction Capture",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                            )
-                            Icon(
-                                imageVector = Icons.Default.Science,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        }
-
-                        Text(
-                            text = "Tap to simulate incoming bank notifications or text messages to immediately verify parser, auto-categorizer, and swipe queue without waiting for a bank purchase.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        if (simulationFeedback != null) {
-                            Surface(
-                                shape = RoundedCornerShape(8.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                Text(
-                                    text = simulationFeedback ?: "",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                    modifier = Modifier.padding(10.dp)
-                                )
-                            }
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            Button(
-                                onClick = { viewModel.onEvent(SettingsUiEvent.SimulateCashApp(context)) },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                            ) {
-                                Text("Cash App", fontSize = 11.sp)
-                            }
-
-                            Button(
-                                onClick = { viewModel.onEvent(SettingsUiEvent.SimulateAllyBank(context)) },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                            ) {
-                                Text("Ally Bank", fontSize = 11.sp)
-                            }
-
-                            Button(
-                                onClick = { viewModel.onEvent(SettingsUiEvent.SimulateBankSms(context)) },
-                                modifier = Modifier.weight(1f),
-                                contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
-                            ) {
-                                Text("Bank SMS", fontSize = 11.sp)
-                            }
-                        }
-
-                        OutlinedButton(
-                            onClick = {
-                                customSimulatorText = ""
-                                showCustomSimulatorDialog = true
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Text("Test Custom Notification Text...")
-                        }
-
-                        OutlinedButton(
-                            onClick = { viewModel.onEvent(SettingsUiEvent.SendTestSpendingAlert()) },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.NotificationsActive, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text("Simulate Safe-to-Spend Alert Notification")
-                        }
-
-                        // Recent Logs toggle
-                        if (notificationLogs.isNotEmpty()) {
-                            HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { showLogsExpanded = !showLogsExpanded },
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "Recent Notifications (${notificationLogs.size})",
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                                )
-                                Icon(
-                                    imageVector = if (showLogsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-                                    contentDescription = null
-                                )
-                            }
-
-                            if (showLogsExpanded) {
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    notificationLogs.take(5).forEach { log ->
-                                        Surface(
-                                            shape = RoundedCornerShape(8.dp),
-                                            color = MaterialTheme.colorScheme.surface,
-                                            modifier = Modifier.fillMaxWidth()
-                                        ) {
-                                            Column(modifier = Modifier.padding(8.dp)) {
-                                                Row(
-                                                    modifier = Modifier.fillMaxWidth(),
-                                                    horizontalArrangement = Arrangement.SpaceBetween
-                                                ) {
-                                                    Text(
-                                                        text = log.packageName.substringAfterLast('.'),
-                                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                        color = MaterialTheme.colorScheme.primary
-                                                    )
-                                                    Text(
-                                                        text = log.status,
-                                                        style = MaterialTheme.typography.labelSmall.copy(
-                                                            fontWeight = FontWeight.Bold,
-                                                            color = if (log.isSuccess) ColorIncome else ColorExpense
-                                                        )
-                                                    )
-                                                }
-                                                Text(
-                                                    text = log.summaryText,
-                                                    style = MaterialTheme.typography.bodySmall,
-                                                    maxLines = 2
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-
-            // Cloud Sync Section (Local First vs Cloud Mirror)
+            // Rules & Financial Profile Card
             item {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -488,7 +321,49 @@ fun SettingsScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Rules & Financial Profile",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Text(
+                            text = "Configure merchant auto-categorization, recurring rent tags, and your pay/debt baseline.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = onNavigateToManageRules,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Manage Category Rules & Rent")
+                        }
+                        OutlinedButton(
+                            onClick = onNavigateToOnboarding,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.Tune, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Setup Questionnaire (Review & Edit)")
+                        }
+                    }
+                }
+            }
+
+            // Cloud Sync & Backups Card
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -497,11 +372,11 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Cloud Sync (Firebase Firestore)",
+                                    text = "Cloud Sync & Backups",
                                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                                 )
                                 Text(
-                                    text = "Sync data to cloud mirror so you can access/view your financial data on a computer or backup device.",
+                                    text = "Mirror data to Firebase Firestore or export/import local JSON and CSV snapshots.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -545,76 +420,8 @@ fun SettingsScreen(
                                 }
                             }
                         }
-                    }
-                }
-            }
 
-            // Auto-Categorization & Rent Tagging Section
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Auto-Categorization & Rent",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "Configure merchant keyword rules and tag specific spends (like landlord payments) as recurring monthly rent.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Button(
-                            onClick = onNavigateToManageRules,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Tune, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Manage Category Rules & Rent")
-                        }
-                    }
-                }
-            }
-
-            // Data Management Section (Backup, Restore, Questionnaire, CSV & Reset)
-            item {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        Text(
-                            text = "Data Management & Testing",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
-                        Text(
-                            text = "Manage your financial profile questionnaire, create complete offline JSON backups, test parsing rules, or reset data safely.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-
-                        // Questionnaire Review & Edit
-                        OutlinedButton(
-                            onClick = onNavigateToOnboarding,
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Tune, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Setup Questionnaire (Review & Edit)")
-                        }
+                        HorizontalDivider(modifier = Modifier.padding(vertical = 2.dp))
 
                         // Full Backup (JSON)
                         Button(
@@ -654,16 +461,6 @@ fun SettingsScreen(
                             Text("Restore Data from Backup (JSON)")
                         }
 
-                        // Test Notification Parser (Sandbox)
-                        OutlinedButton(
-                            onClick = { showSandboxDialog = true },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.Science, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Notification Rule & Parser Sandbox")
-                        }
-
                         // Import CSV Button
                         OutlinedButton(
                             onClick = onNavigateToCsvImport,
@@ -688,17 +485,6 @@ fun SettingsScreen(
                             Icon(Icons.Default.FileDownload, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Export Transactions to CSV")
-                        }
-
-                        // Reset All App Data Button
-                        Button(
-                            onClick = { showResetDialog = true },
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Icon(Icons.Default.DeleteForever, contentDescription = null)
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text("Reset All App Data")
                         }
 
                         if (backupState != null) {
@@ -780,11 +566,11 @@ fun SettingsScreen(
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Check on Startup",
+                                    text = "Check Automatically",
                                     style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
                                 )
                                 Text(
-                                    text = "Silently look for newer versions when opening the app",
+                                    text = "Silently look for newer versions on launch and resume",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.outline
                                 )
@@ -900,6 +686,240 @@ fun SettingsScreen(
                                     Text("Check for Updates")
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            // Collapsible Developer & Diagnostics Card
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showDeveloperTools = !showDeveloperTools },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Science,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                                Column {
+                                    Text(
+                                        text = "Developer & Diagnostics",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    Text(
+                                        text = if (showDeveloperTools) {
+                                            "Simulators, parser sandbox & recent listener logs"
+                                        } else {
+                                            "Tap to expand simulators, rule tester & logs (${notificationLogs.size})"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            Icon(
+                                imageVector = if (showDeveloperTools) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (showDeveloperTools) "Collapse Developer Tools" else "Expand Developer Tools"
+                            )
+                        }
+
+                        if (showDeveloperTools) {
+                            HorizontalDivider()
+
+                            Text(
+                                text = "Test Transaction Capture",
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = "Simulate incoming bank notifications or text messages to verify parser, auto-categorizer, and swipe queue.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+
+                            if (simulationFeedback != null) {
+                                Surface(
+                                    shape = RoundedCornerShape(8.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Text(
+                                        text = simulationFeedback ?: "",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.padding(10.dp)
+                                    )
+                                }
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Button(
+                                    onClick = { viewModel.onEvent(SettingsUiEvent.SimulateCashApp(context)) },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Cash App", fontSize = 11.sp)
+                                }
+
+                                Button(
+                                    onClick = { viewModel.onEvent(SettingsUiEvent.SimulateAllyBank(context)) },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Ally Bank", fontSize = 11.sp)
+                                }
+
+                                Button(
+                                    onClick = { viewModel.onEvent(SettingsUiEvent.SimulateBankSms(context)) },
+                                    modifier = Modifier.weight(1f),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp)
+                                ) {
+                                    Text("Bank SMS", fontSize = 11.sp)
+                                }
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    customSimulatorText = ""
+                                    showCustomSimulatorDialog = true
+                                },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text("Test Custom Notification Text...")
+                            }
+
+                            OutlinedButton(
+                                onClick = { viewModel.onEvent(SettingsUiEvent.SendTestSpendingAlert()) },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Notifications, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Test Push Notification in System Tray")
+                            }
+
+                            OutlinedButton(
+                                onClick = { showSandboxDialog = true },
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Default.Science, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Notification Rule & Parser Sandbox")
+                            }
+
+                            if (notificationLogs.isNotEmpty()) {
+                                HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showLogsExpanded = !showLogsExpanded },
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Recent Notifications (${notificationLogs.size})",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    Icon(
+                                        imageVector = if (showLogsExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = null
+                                    )
+                                }
+
+                                if (showLogsExpanded) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        notificationLogs.take(5).forEach { log ->
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.surface,
+                                                modifier = Modifier.fillMaxWidth()
+                                            ) {
+                                                Column(modifier = Modifier.padding(8.dp)) {
+                                                    Row(
+                                                        modifier = Modifier.fillMaxWidth(),
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Text(
+                                                            text = log.packageName.substringAfterLast('.'),
+                                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                            color = MaterialTheme.colorScheme.primary
+                                                        )
+                                                        Text(
+                                                            text = log.status,
+                                                            style = MaterialTheme.typography.labelSmall.copy(
+                                                                fontWeight = FontWeight.Bold,
+                                                                color = if (log.isSuccess) ColorIncome else ColorExpense
+                                                            )
+                                                        )
+                                                    }
+                                                    Text(
+                                                        text = log.summaryText,
+                                                        style = MaterialTheme.typography.bodySmall,
+                                                        maxLines = 2
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Danger Zone Card
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(18.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Danger Zone",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.error
+                        )
+                        Text(
+                            text = "Permanently wipe local transactions, bills, budgets, and preferences. Export a JSON backup first if you may want to restore.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Button(
+                            onClick = { showResetDialog = true },
+                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Default.DeleteForever, contentDescription = null)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text("Reset All App Data")
                         }
                     }
                 }

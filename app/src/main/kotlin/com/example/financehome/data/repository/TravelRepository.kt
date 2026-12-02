@@ -437,6 +437,34 @@ class TravelRepository @Inject constructor(
         }
     }
 
+    suspend fun batchUpdateTripReimbursementStatus(
+        tripName: String?,
+        newStatus: String,
+        alsoLogReimbursementCredit: Boolean = false
+    ): Int {
+        val all = travelDao.getAllRefundableExpensesList()
+        val normalizedTrip = tripName?.trim()
+        val targets = all.filter { expense ->
+            val matchesTrip = normalizedTrip == null ||
+                expense.tripName.trim().equals(normalizedTrip, ignoreCase = true)
+            val matchesTransition = when (newStatus) {
+                RefundableStatus.SUBMITTED -> expense.status == RefundableStatus.PENDING
+                RefundableStatus.REIMBURSED -> RefundableStatus.isOutstanding(expense.status)
+                else -> expense.status != newStatus
+            }
+            matchesTrip && matchesTransition
+        }
+        targets.forEach { expense ->
+            updateRefundableStatus(
+                expense = expense,
+                newStatus = newStatus,
+                reimbursedAmount = expense.amount,
+                alsoLogReimbursementCredit = alsoLogReimbursementCredit
+            )
+        }
+        return targets.size
+    }
+
     private suspend fun insertReimbursementCredit(
         expense: RefundableExpenseEntity,
         reimbursedAmount: Double,

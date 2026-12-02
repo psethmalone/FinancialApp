@@ -17,6 +17,7 @@ import com.example.financehome.data.repository.TransactionRepository
 import com.example.financehome.data.repository.TravelRepository
 import com.example.financehome.data.repository.UnrecognizedNotificationRepository
 import com.example.financehome.data.repository.WageRepository
+import com.example.financehome.domain.RefundableStatus
 import com.example.financehome.domain.TravelBonusMode
 import com.example.financehome.domain.TravelInfoType
 import com.example.financehome.service.SpendingAlertManager
@@ -345,6 +346,136 @@ class UiStateEventsTest {
             assertEquals(0.0, deleted.totalDebt, 0.01)
         } finally {
             collector.cancel()
+            store.clear()
+        }
+    }
+
+    @Test
+    fun transactionsAndTravel_snapTravelReceiptWithTripAndBatchReconcile_updatesLinkedState() = runBlocking {
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val receiptRepo = ReceiptRepository(context, db.receiptDao(), db.transactionDao())
+        val billRepo = BillRepository(
+            db.billDao(),
+            db.billOccurrenceDao(),
+            db.merchantBillRuleDao(),
+            db.transactionDao(),
+            context
+        )
+        val debtRepo = DebtRepository(db.debtDao())
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val store = ViewModelStore()
+        val txVm = store.obtain(TransactionsViewModel::class.java) {
+            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo)
+        }
+        val travelVm = store.obtain(TravelViewModel::class.java) {
+            TravelViewModel(travelRepo, receiptRepo)
+        }
+        val txCollector = launch(mainDispatcher) { txVm.uiState.collect {} }
+        val travelCollector = launch(mainDispatcher) { travelVm.uiState.collect {} }
+
+        try {
+            txVm.onEvent(
+                TransactionsUiEvent.AddTransactionWithReceipt(
+                    amount = 180.0,
+                    merchant = "Marriott",
+                    category = "Travel",
+                    type = TransactionType.DEBIT,
+                    notes = "Night 1",
+                    isDiscretionary = true,
+                    receiptImageUri = null,
+                    receiptItems = emptyList(),
+                    noReceiptNeeded = false,
+                    isReimbursable = true,
+                    tripName = "Chicago Conf"
+                )
+            )
+            txVm.onEvent(
+                TransactionsUiEvent.AddTransactionWithReceipt(
+                    amount = 45.0,
+                    merchant = "Uber",
+                    category = "Travel",
+                    type = TransactionType.DEBIT,
+                    notes = "Airport ride",
+                    isDiscretionary = true,
+                    receiptImageUri = null,
+                    receiptItems = emptyList(),
+                    noReceiptNeeded = false,
+                    isReimbursable = true,
+                    tripName = "Chicago Conf"
+                )
+            )
+            txVm.onEvent(
+                TransactionsUiEvent.AddTransactionWithReceipt(
+                    amount = 90.0,
+                    merchant = "Hertz",
+                    category = "Travel",
+                    type = TransactionType.DEBIT,
+                    notes = "Rental",
+                    isDiscretionary = false,
+                    receiptImageUri = null,
+                    receiptItems = emptyList(),
+                    noReceiptNeeded = false,
+                    isReimbursable = true,
+                    tripName = "Dallas Audit"
+                )
+            )
+
+            val created = withTimeout(15000) {
+                travelVm.uiState.first { state ->
+                    state.refundableExpenses.size == 3 &&
+                        state.linkedTransactionsByExpenseId.size == 3
+                }
+            }
+            val chicagoExpenses = created.refundableExpenses.filter { it.tripName == "Chicago Conf" }
+            assertEquals(2, chicagoExpenses.size)
+            assertTrue(created.linkedTransactionsByExpenseId.values.all { !it.isDiscretionary && it.isReimbursable })
+
+            travelVm.onEvent(
+                TravelUiEvent.BatchUpdateTripStatus(
+                    tripName = "Chicago Conf",
+                    newStatus = RefundableStatus.SUBMITTED
+                )
+            )
+            val afterSubmit = withTimeout(15000) {
+                travelVm.uiState.first { state ->
+                    state.refundableExpenses.count {
+                        it.tripName == "Chicago Conf" && it.status == RefundableStatus.SUBMITTED
+                    } == 2
+                }
+            }
+            assertEquals(
+                RefundableStatus.PENDING,
+                afterSubmit.refundableExpenses.first { it.tripName == "Dallas Audit" }.status
+            )
+
+            travelVm.onEvent(
+                TravelUiEvent.BatchUpdateTripStatus(
+                    tripName = "Chicago Conf",
+                    newStatus = RefundableStatus.REIMBURSED,
+                    alsoLogReimbursementCredit = true
+                )
+            )
+            val afterReimburse = withTimeout(15000) {
+                travelVm.uiState.first { state ->
+                    state.refundableExpenses.count {
+                        it.tripName == "Chicago Conf" && it.status == RefundableStatus.REIMBURSED
+                    } == 2
+                }
+            }
+            assertEquals(
+                RefundableStatus.PENDING,
+                afterReimburse.refundableExpenses.first { it.tripName == "Dallas Audit" }.status
+            )
+            val updatedTxs = withTimeout(15000) {
+                txVm.uiState.first { state ->
+                    state.transactions.count { it.type == TransactionType.CREDIT } == 2 &&
+                        state.transactions.count { it.reimbursementStatus == RefundableStatus.REIMBURSED } == 4
+                }
+            }
+            assertEquals(225.0, updatedTxs.transactions.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }, 0.01)
+        } finally {
+            txCollector.cancel()
+            travelCollector.cancel()
             store.clear()
         }
     }
