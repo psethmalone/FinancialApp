@@ -1,6 +1,7 @@
 package com.example.financehome.ui.cashflow
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -9,21 +10,35 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.financehome.data.model.Transaction
+import com.example.financehome.data.model.TransactionType
 import com.example.financehome.domain.CycleFinancialSummary
+import com.example.financehome.domain.ObligationType
+import com.example.financehome.domain.PaycheckBreakdown
 import com.example.financehome.domain.SafeToSpendAlertLevel
 import com.example.financehome.domain.SafeToSpendStatus
+import com.example.financehome.domain.SpendingAlertConfig
+import com.example.financehome.domain.UpcomingObligationItem
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
 import java.text.NumberFormat
+import java.text.SimpleDateFormat
+import java.time.format.DateTimeFormatter
+import java.util.Date
+import java.util.Locale
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -31,8 +46,28 @@ fun SafeToSpendBreakdownSheet(
     summary: CycleFinancialSummary,
     status: SafeToSpendStatus,
     currencyFormat: NumberFormat,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    breakdown: PaycheckBreakdown? = null,
+    spendingAlertConfig: SpendingAlertConfig? = null,
+    travelExtraIncluded: Double = 0.0,
+    onTransactionClick: (Transaction) -> Unit = {},
+    onToggleObligationPaid: (UpcomingObligationItem) -> Unit = {},
+    onConfigureThreshold: (() -> Unit)? = null,
+    onEditPaycheck: (() -> Unit)? = null
 ) {
+    val allWindowTxs = remember(
+        summary.fixedTransactions,
+        summary.discretionaryTransactions,
+        summary.reimbursableTransactions
+    ) {
+        (summary.fixedTransactions.map { it to "Fixed" } +
+            summary.discretionaryTransactions.map { it to "Discretionary" } +
+            summary.reimbursableTransactions.map { it to "Refundable Work" })
+            .sortedByDescending { it.first.timestampMillis }
+    }
+    val dateFormat = remember { SimpleDateFormat("MMM d", Locale.US) }
+    val obligationDtf = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
@@ -53,9 +88,9 @@ fun SafeToSpendBreakdownSheet(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = "Safe-to-Spend Formula",
+                        text = "Paycheck & Safe-to-Spend Breakdown",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                         color = MaterialTheme.colorScheme.onSurface
                     )
@@ -66,8 +101,20 @@ fun SafeToSpendBreakdownSheet(
                     )
                 }
 
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Close")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onEditPaycheck != null) {
+                        IconButton(onClick = onEditPaycheck) {
+                            Icon(Icons.Default.Edit, contentDescription = "Edit Pay Schedule")
+                        }
+                    }
+                    if (onConfigureThreshold != null) {
+                        IconButton(onClick = onConfigureThreshold) {
+                            Icon(Icons.Default.Tune, contentDescription = "Configure Buffer Threshold")
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
                 }
             }
 
@@ -127,7 +174,11 @@ fun SafeToSpendBreakdownSheet(
                     FormulaStepRow(
                         icon = Icons.Default.Payments,
                         label = "Expected Deposit",
-                        description = "Net income arriving in this window",
+                        description = if (travelExtraIncluded > 0.0) {
+                            "Net income incl. +${currencyFormat.format(travelExtraIncluded)} travel compensation"
+                        } else {
+                            "Net income arriving in this window"
+                        },
                         amount = currencyFormat.format(summary.expectedDeposit),
                         color = MaterialTheme.colorScheme.primary,
                         prefix = "+"
@@ -194,6 +245,202 @@ fun SafeToSpendBreakdownSheet(
                 }
             }
 
+            // Bills Remaining & Buffer Targets
+            if (breakdown != null) {
+                val lowFloor = spendingAlertConfig?.lowCushionThreshold ?: status.lowThreshold
+                val bufferTarget = maxOf(breakdown.recommendedBuffer, lowFloor)
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Text(
+                            text = "Bills Remaining & Buffer Targets",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            BreakdownPillTile(
+                                label = "Unpaid Bills",
+                                value = currencyFormat.format(breakdown.unpaidWindowObligationsTotal),
+                                sub = "Bills ${currencyFormat.format(breakdown.unpaidWindowBillsTotal)} • Debt ${currencyFormat.format(breakdown.unpaidWindowDebtsTotal)}",
+                                modifier = Modifier.weight(1f)
+                            )
+                            BreakdownPillTile(
+                                label = "Buffer Target",
+                                value = currencyFormat.format(bufferTarget),
+                                sub = "Steady reserve ${currencyFormat.format(breakdown.perPaycheckReserve)}",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        if (breakdown.obligationsDueInPeriod.isNotEmpty()) {
+                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                            Text(
+                                text = "Due This Pay Cycle (${breakdown.obligationsDueInPeriod.size})",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            breakdown.obligationsDueInPeriod.forEach { item ->
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(MaterialTheme.colorScheme.surface)
+                                        .clickable { onToggleObligationPaid(item) }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Checkbox(
+                                            checked = item.isPaid,
+                                            onCheckedChange = { onToggleObligationPaid(item) },
+                                            modifier = Modifier.size(22.dp)
+                                        )
+                                        Column {
+                                            Text(
+                                                text = item.name,
+                                                style = MaterialTheme.typography.bodySmall.copy(
+                                                    fontWeight = FontWeight.SemiBold,
+                                                    textDecoration = if (item.isPaid) TextDecoration.LineThrough else null
+                                                ),
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${if (item.type == ObligationType.BILL) "Bill" else "Debt"} • Due ${item.dueDate.format(obligationDtf)}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = currencyFormat.format(item.amount),
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (breakdown.threePaycheckMonths.isNotEmpty()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "3-Paycheck Bonus Months: ${breakdown.threePaycheckMonths.joinToString(", ")}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                    modifier = Modifier.padding(10.dp)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Cycle Window Spending & Itemized Transactions
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(16.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Text(
+                        text = "Cycle Spending Breakdown",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BreakdownPillTile(
+                            label = "Fixed Spent",
+                            value = currencyFormat.format(summary.fixedSpent),
+                            sub = "${summary.fixedTransactions.size} tx",
+                            modifier = Modifier.weight(1f)
+                        )
+                        BreakdownPillTile(
+                            label = "Discretionary",
+                            value = currencyFormat.format(summary.discretionarySpent),
+                            sub = "${summary.discretionaryTransactions.size} tx",
+                            modifier = Modifier.weight(1f)
+                        )
+                        if (summary.reimbursableTotal > 0.0 || summary.reimbursableTransactions.isNotEmpty()) {
+                            BreakdownPillTile(
+                                label = "Work Refund",
+                                value = currencyFormat.format(summary.reimbursableTotal),
+                                sub = "Excluded",
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+
+                    if (allWindowTxs.isNotEmpty()) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Text(
+                            text = "Recent Window Transactions (${allWindowTxs.size})",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        allWindowTxs.take(8).forEach { (tx, bucket) ->
+                            val isCredit = tx.type == TransactionType.CREDIT
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .clickable {
+                                        onDismiss()
+                                        onTransactionClick(tx)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = tx.merchant,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$bucket • ${dateFormat.format(Date(tx.timestampMillis))}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(
+                                    text = "${if (isCredit) "+" else "-"}${currencyFormat.format(tx.amount)}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (isCredit) ColorIncome else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Explanatory Guardrail Note
             Surface(
                 shape = RoundedCornerShape(12.dp),
@@ -218,6 +465,52 @@ fun SafeToSpendBreakdownSheet(
                     )
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun BreakdownPillTile(
+    label: String,
+    value: String,
+    sub: String,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
+                maxLines = 1,
+                softWrap = false,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = sub,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
+                color = MaterialTheme.colorScheme.outline,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }
@@ -268,3 +561,4 @@ private fun FormulaStepRow(
         )
     }
 }
+

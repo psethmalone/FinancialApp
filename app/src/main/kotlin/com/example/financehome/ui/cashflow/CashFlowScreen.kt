@@ -1,7 +1,5 @@
 package com.example.financehome.ui.cashflow
 
-import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -36,6 +34,11 @@ enum class CashFlowScreenTab(val label: String, val icon: ImageVector) {
     TRANSACTIONS("Transactions", Icons.Default.ReceiptLong)
 }
 
+private enum class CashFlowSubSection(val label: String) {
+    BILLS_AND_CALENDAR("Bills & Calendar"),
+    PAYCHECK_AND_HOURS("Paycheck & Hours")
+}
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CashFlowScreen(
@@ -50,6 +53,7 @@ fun CashFlowScreen(
     LaunchedEffect(initialTab) {
         selectedScreenTab = initialTab
     }
+    var selectedSubSection by remember { mutableStateOf(CashFlowSubSection.BILLS_AND_CALENDAR) }
     var selectedTransactionForEdit by remember { mutableStateOf<Transaction?>(null) }
 
     val uiState by viewModel.uiState.collectAsState()
@@ -63,6 +67,8 @@ fun CashFlowScreen(
     var showSafeToSpendBreakdown by remember { mutableStateOf(false) }
     var showUnrecognizedSheet by remember { mutableStateOf(false) }
     var showCustomDateRangePicker by remember { mutableStateOf(false) }
+    var showCycleFilterMenu by remember { mutableStateOf(false) }
+    var showTopBarEditMenu by remember { mutableStateOf(false) }
 
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
 
@@ -77,8 +83,8 @@ fun CashFlowScreen(
                 },
                 actions = {
                     if (selectedScreenTab == CashFlowScreenTab.CASH_FLOW) {
-                        if (uiState.unresolvedNotificationCount > 0) {
-                            IconButton(onClick = { showUnrecognizedSheet = true }) {
+                        IconButton(onClick = { showUnrecognizedSheet = true }) {
+                            if (uiState.unresolvedNotificationCount > 0) {
                                 BadgedBox(
                                     badge = {
                                         Badge { Text(uiState.unresolvedNotificationCount.toString()) }
@@ -89,16 +95,109 @@ fun CashFlowScreen(
                                         contentDescription = "Unrecognized Notifications (${uiState.unresolvedNotificationCount})"
                                     )
                                 }
+                            } else {
+                                Icon(
+                                    Icons.Default.NotificationsNone,
+                                    contentDescription = "Unrecognized Notifications"
+                                )
                             }
                         }
+
+                        Box {
+                            IconButton(onClick = { showCycleFilterMenu = true }) {
+                                Icon(
+                                    Icons.Default.FilterList,
+                                    contentDescription = "Cycle Filter",
+                                    tint = if (uiState.cycleFilterState.mode != CycleFilterMode.PAY_PERIOD) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        LocalContentColor.current
+                                    }
+                                )
+                            }
+                            DropdownMenu(
+                                expanded = showCycleFilterMenu,
+                                onDismissRequest = { showCycleFilterMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Pay Period") },
+                                    leadingIcon = {
+                                        if (uiState.cycleFilterState.mode == CycleFilterMode.PAY_PERIOD) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    },
+                                    onClick = {
+                                        viewModel.onEvent(DebtsCashFlowUiEvent.SetCycleFilterMode(CycleFilterMode.PAY_PERIOD))
+                                        showCycleFilterMenu = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Calendar Month") },
+                                    leadingIcon = {
+                                        if (uiState.cycleFilterState.mode == CycleFilterMode.CALENDAR_MONTH) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        }
+                                    },
+                                    onClick = {
+                                        viewModel.onEvent(DebtsCashFlowUiEvent.SetCycleFilterMode(CycleFilterMode.CALENDAR_MONTH))
+                                        showCycleFilterMenu = false
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Custom Range...") },
+                                    leadingIcon = {
+                                        if (uiState.cycleFilterState.mode == CycleFilterMode.CUSTOM_RANGE) {
+                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                        } else {
+                                            Icon(Icons.Default.DateRange, contentDescription = null)
+                                        }
+                                    },
+                                    onClick = {
+                                        viewModel.onEvent(DebtsCashFlowUiEvent.SetCycleFilterMode(CycleFilterMode.CUSTOM_RANGE))
+                                        showCycleFilterMenu = false
+                                        showCustomDateRangePicker = true
+                                    }
+                                )
+                            }
+                        }
+
                         IconButton(onClick = onNavigateToTravel) {
                             Icon(Icons.Default.FlightTakeoff, contentDescription = "Work Travel & Per Diem")
                         }
-                        IconButton(onClick = { showSpendingThresholdDialog = true }) {
-                            Icon(Icons.Default.NotificationsActive, contentDescription = "Spending Alert Thresholds")
-                        }
-                        IconButton(onClick = { showEditWageDialog = true }) {
-                            Icon(Icons.Default.Tune, contentDescription = "Wage & Payday Settings")
+
+                        Box {
+                            IconButton(onClick = { showTopBarEditMenu = true }) {
+                                Icon(Icons.Default.Tune, contentDescription = "Paycheck & Budget Settings")
+                            }
+                            DropdownMenu(
+                                expanded = showTopBarEditMenu,
+                                onDismissRequest = { showTopBarEditMenu = false }
+                            ) {
+                                DropdownMenuItem(
+                                    text = { Text("Pay Schedule Settings") },
+                                    leadingIcon = { Icon(Icons.Default.Event, contentDescription = null) },
+                                    onClick = {
+                                        showTopBarEditMenu = false
+                                        showEditPaycheckDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Wage, Holiday & Hours") },
+                                    leadingIcon = { Icon(Icons.Default.WorkOutline, contentDescription = null) },
+                                    onClick = {
+                                        showTopBarEditMenu = false
+                                        showEditWageDialog = true
+                                    }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Buffer & Alert Thresholds") },
+                                    leadingIcon = { Icon(Icons.Default.NotificationsActive, contentDescription = null) },
+                                    onClick = {
+                                        showTopBarEditMenu = false
+                                        showSpendingThresholdDialog = true
+                                    }
+                                )
+                            }
                         }
                     } else {
                         IconButton(onClick = onNavigateToAddTransaction) {
@@ -130,7 +229,7 @@ fun CashFlowScreen(
                 contentColor = MaterialTheme.colorScheme.primary,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .padding(horizontal = 16.dp, vertical = 4.dp)
                     .clip(RoundedCornerShape(12.dp))
             ) {
                 CashFlowScreenTab.values().forEach { tab ->
@@ -155,211 +254,128 @@ fun CashFlowScreen(
 
             when (selectedScreenTab) {
                 CashFlowScreenTab.CASH_FLOW -> {
-                    SingleChoiceSegmentedButtonRow(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 16.dp, vertical = 4.dp)
-                    ) {
-                        SegmentedButton(
-                            selected = uiState.cycleFilterState.mode == CycleFilterMode.PAY_PERIOD,
-                            onClick = { viewModel.onEvent(DebtsCashFlowUiEvent.SetCycleFilterMode(CycleFilterMode.PAY_PERIOD)) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 0, count = 3),
-                            label = { Text("Pay Period", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
-                        )
-                        SegmentedButton(
-                            selected = uiState.cycleFilterState.mode == CycleFilterMode.CALENDAR_MONTH,
-                            onClick = { viewModel.onEvent(DebtsCashFlowUiEvent.SetCycleFilterMode(CycleFilterMode.CALENDAR_MONTH)) },
-                            shape = SegmentedButtonDefaults.itemShape(index = 1, count = 3),
-                            label = { Text("Month", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
-                        )
-                        SegmentedButton(
-                            selected = uiState.cycleFilterState.mode == CycleFilterMode.CUSTOM_RANGE,
-                            onClick = {
-                                viewModel.onEvent(DebtsCashFlowUiEvent.SetCycleFilterMode(CycleFilterMode.CUSTOM_RANGE))
-                                showCustomDateRangePicker = true
-                            },
-                            shape = SegmentedButtonDefaults.itemShape(index = 2, count = 3),
-                            label = { Text("Custom", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
-                        )
-                    }
-
-                    if (uiState.cycleFilterState.mode == CycleFilterMode.CUSTOM_RANGE) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 2.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text(
-                                text = "Custom: ${uiState.cycleFilterState.customStartDate ?: LocalDate.now()} → ${uiState.cycleFilterState.customEndDate ?: LocalDate.now()}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                            TextButton(onClick = { showCustomDateRangePicker = true }) {
-                                Icon(Icons.Default.DateRange, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("Select Dates", style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-
-                    AnimatedVisibility(visible = uiState.unresolvedNotificationCount > 0) {
-                        Card(
-                            colors = CardDefaults.cardColors(
-                                containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.7f)
-                            ),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 4.dp)
-                                .clickable { showUnrecognizedSheet = true },
-                            shape = RoundedCornerShape(12.dp)
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(12.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                Icon(
-                                    Icons.Default.NotificationsActive,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error,
-                                    modifier = Modifier.size(24.dp)
-                                )
-                                Column(modifier = Modifier.weight(1f)) {
-                                    Text(
-                                        text = "${uiState.unresolvedNotificationCount} Unparsed Bank Notification${if (uiState.unresolvedNotificationCount > 1) "s" else ""}",
-                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onErrorContainer
-                                    )
-                                    Text(
-                                        text = "Tap to review, quickly log expense, or teach merchant rules",
-                                        style = MaterialTheme.typography.bodySmall,
-                                        color = MaterialTheme.colorScheme.onErrorContainer.copy(alpha = 0.85f)
-                                    )
-                                }
-                                Icon(
-                                    Icons.Default.ChevronRight,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.onErrorContainer
-                                )
-                            }
-                        }
-                    }
-
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 16.dp),
-                        contentPadding = PaddingValues(top = 8.dp, bottom = 80.dp),
-                        verticalArrangement = Arrangement.spacedBy(16.dp)
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 84.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        // 1. Consolidated Cash Flow Summary Card (Payday, Expected Deposit, Cushion, Safe-to-Spend)
-                        item {
-                            CashFlowSummaryCard(
+                        // 1. Unified Paycheck & Cycle Hero Card (Safe to Spend + Split Bar + 3 Metric Pills)
+                        item(key = "cash_flow_hero") {
+                            CashFlowHeroCard(
                                 breakdown = uiState.paycheckBreakdown,
                                 config = uiState.paycheckConfig,
                                 wageEstimate = uiState.wageEstimate,
-                                baselineEstimate = uiState.baselineWageEstimate,
                                 safeToSpendStatus = uiState.safeToSpendStatus,
+                                cycleSummary = uiState.cycleFinancialSummary,
+                                spendingAlertConfig = uiState.spendingAlertConfig,
                                 travelExtraIncluded = uiState.travelExtraIncomeIncluded,
                                 currencyFormat = currencyFormat,
                                 onEditPaycheck = { showEditPaycheckDialog = true },
-                                onConfigureThreshold = { showSpendingThresholdDialog = true },
-                                onSafeToSpendClick = { showSafeToSpendBreakdown = true }
+                                onOpenBreakdown = { showSafeToSpendBreakdown = true }
                             )
                         }
 
-                        // 2. Window Spending Card (Fixed, Discretionary & Refundable with Modal Drill-Down)
-                        item {
-                            CycleSpendingSummaryCard(
-                                summary = uiState.cycleFinancialSummary,
-                                currencyFormat = currencyFormat,
-                                onTransactionClick = { selectedTransactionForEdit = it },
-                                onSwitchToMonthView = {
-                                    viewModel.onEvent(DebtsCashFlowUiEvent.SetCycleFilterMode(CycleFilterMode.CALENDAR_MONTH))
-                                },
-                                onLogTransaction = onNavigateToAddTransaction
-                            )
-                        }
-
-                        // 3. Interactive Paydays & Due Dates Calendar + Progressive Paycheck Schedule Sheet
-                        item {
-                            CashFlowCalendarCard(
-                                bills = uiState.bills,
-                                debts = uiState.debts,
-                                occurrences = uiState.occurrences,
-                                paycheckConfig = uiState.paycheckConfig,
-                                breakdown = uiState.paycheckBreakdown,
-                                safeToSpendStatus = uiState.safeToSpendStatus,
-                                wageEstimate = uiState.wageEstimate,
-                                currencyFormat = currencyFormat,
-                                onToggleBillPaid = { bill, date ->
-                                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(bill, date))
-                                },
-                                onToggleDebtPaid = { debt, date ->
-                                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(debt, date))
-                                },
-                                onToggleObligationPaid = { item ->
-                                    if (item.type == ObligationType.BILL && item.originalBill != null) {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.originalBill, item.dueDate))
-                                    } else if (item.type == ObligationType.DEBT && item.originalDebt != null) {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.originalDebt, item.dueDate))
-                                    }
+                        // 2. Segmented Sub-View Switcher (Eliminates vertical card stacking)
+                        item(key = "cash_flow_sub_switcher") {
+                            SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
+                                CashFlowSubSection.entries.forEachIndexed { idx, section ->
+                                    SegmentedButton(
+                                        selected = selectedSubSection == section,
+                                        onClick = { selectedSubSection = section },
+                                        shape = SegmentedButtonDefaults.itemShape(
+                                            index = idx,
+                                            count = CashFlowSubSection.entries.size
+                                        ),
+                                        label = {
+                                            Text(
+                                                text = section.label,
+                                                maxLines = 1,
+                                                style = MaterialTheme.typography.labelMedium
+                                            )
+                                        }
+                                    )
                                 }
-                            )
+                            }
                         }
 
-                        // 4. Paycheck Allocation Card
-                        item {
-                            CashFlowPaycheckPlannerCard(
-                                breakdown = uiState.paycheckBreakdown,
-                                config = uiState.paycheckConfig,
-                                safeToSpendStatus = uiState.safeToSpendStatus,
-                                currencyFormat = currencyFormat,
-                                onEditPaycheck = { showEditPaycheckDialog = true },
-                                onToggleObligationPaid = { item ->
-                                    if (item.type == ObligationType.BILL && item.originalBill != null) {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.originalBill, item.dueDate))
-                                    } else if (item.type == ObligationType.DEBT && item.originalDebt != null) {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.originalDebt))
-                                    }
+                        when (selectedSubSection) {
+                            CashFlowSubSection.BILLS_AND_CALENDAR -> {
+                                item(key = "cash_flow_calendar") {
+                                    CashFlowCalendarCard(
+                                        bills = uiState.bills,
+                                        debts = uiState.debts,
+                                        occurrences = uiState.occurrences,
+                                        paycheckConfig = uiState.paycheckConfig,
+                                        breakdown = uiState.paycheckBreakdown,
+                                        safeToSpendStatus = uiState.safeToSpendStatus,
+                                        wageEstimate = uiState.wageEstimate,
+                                        currencyFormat = currencyFormat,
+                                        onToggleBillPaid = { bill, date ->
+                                            viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(bill, date))
+                                        },
+                                        onToggleDebtPaid = { debt, date ->
+                                            viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(debt, date))
+                                        },
+                                        onToggleObligationPaid = { item ->
+                                            if (item.type == ObligationType.BILL && item.originalBill != null) {
+                                                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.originalBill, item.dueDate))
+                                            } else if (item.type == ObligationType.DEBT && item.originalDebt != null) {
+                                                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.originalDebt, item.dueDate))
+                                            }
+                                        }
+                                    )
                                 }
-                            )
-                        }
 
-                        // 6. Weekly Wage, Holiday Pay, Travel Comp & Time Clock Card
-                        item {
-                            CashFlowWageHoursCard(
-                                wageConfig = uiState.wageConfig,
-                                wageEstimate = uiState.wageEstimate,
-                                baselineEstimate = uiState.baselineWageEstimate,
-                                paycheckConfig = uiState.paycheckConfig,
-                                currencyFormat = currencyFormat,
-                                onEditWage = { showEditWageDialog = true },
-                                onAdjustW1 = { viewModel.onEvent(DebtsCashFlowUiEvent.AdjustWeek1Hours(it)) },
-                                onAdjustW2 = { viewModel.onEvent(DebtsCashFlowUiEvent.AdjustWeek2Hours(it)) },
-                                onVerifyPayday = { showVerifyPaydayDialog = true },
-                                onResetPeriod = { viewModel.onEvent(DebtsCashFlowUiEvent.ResetPayPeriodHours) },
-                                travelCompensation = uiState.travelCompensation,
-                                activeShift = uiState.activeShift,
-                                recentPunches = uiState.timePunches,
-                                todayWorkedHours = uiState.todayWorkedHours,
-                                cycleWorkedHours = uiState.cycleWorkedHours,
-                                onSetWeekWorkedHours = { weekNum, workedHrs ->
-                                    viewModel.onEvent(DebtsCashFlowUiEvent.SetWeekHoursDirect(weekNum, workedHrs))
-                                },
-                                onSetWeekHolidayInputs = { weekNum, holHrs, holBonus ->
-                                    viewModel.onEvent(DebtsCashFlowUiEvent.SetWeekHolidayInputs(weekNum, holHrs, holBonus))
-                                },
-                                onPunchShift = { viewModel.onEvent(DebtsCashFlowUiEvent.AdvanceShiftPunch) },
-                                onResetActiveShift = { viewModel.onEvent(DebtsCashFlowUiEvent.ResetActiveShift) },
-                                onEditShiftPunch = { punch ->
-                                    editingShiftPunch = punch
-                                    showEditShiftDialog = true
+                                item(key = "cash_flow_cycle_obligations") {
+                                    CashFlowCycleObligationsCard(
+                                        breakdown = uiState.paycheckBreakdown,
+                                        currencyFormat = currencyFormat,
+                                        onToggleObligationPaid = { item ->
+                                            if (item.type == ObligationType.BILL && item.originalBill != null) {
+                                                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.originalBill, item.dueDate))
+                                            } else if (item.type == ObligationType.DEBT && item.originalDebt != null) {
+                                                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.originalDebt, item.dueDate))
+                                            }
+                                        }
+                                    )
                                 }
-                            )
+                            }
+
+                            CashFlowSubSection.PAYCHECK_AND_HOURS -> {
+                                item(key = "cash_flow_wage_hours") {
+                                    CashFlowWageHoursCard(
+                                        wageConfig = uiState.wageConfig,
+                                        wageEstimate = uiState.wageEstimate,
+                                        baselineEstimate = uiState.baselineWageEstimate,
+                                        paycheckConfig = uiState.paycheckConfig,
+                                        currencyFormat = currencyFormat,
+                                        onEditWage = { showEditWageDialog = true },
+                                        onAdjustW1 = { viewModel.onEvent(DebtsCashFlowUiEvent.AdjustWeek1Hours(it)) },
+                                        onAdjustW2 = { viewModel.onEvent(DebtsCashFlowUiEvent.AdjustWeek2Hours(it)) },
+                                        onVerifyPayday = { showVerifyPaydayDialog = true },
+                                        onResetPeriod = { viewModel.onEvent(DebtsCashFlowUiEvent.ResetPayPeriodHours) },
+                                        travelCompensation = uiState.travelCompensation,
+                                        activeShift = uiState.activeShift,
+                                        recentPunches = uiState.timePunches,
+                                        todayWorkedHours = uiState.todayWorkedHours,
+                                        cycleWorkedHours = uiState.cycleWorkedHours,
+                                        onSetWeekWorkedHours = { weekNum, workedHrs ->
+                                            viewModel.onEvent(DebtsCashFlowUiEvent.SetWeekHoursDirect(weekNum, workedHrs))
+                                        },
+                                        onSetWeekHolidayInputs = { weekNum, holHrs, holBonus ->
+                                            viewModel.onEvent(DebtsCashFlowUiEvent.SetWeekHolidayInputs(weekNum, holHrs, holBonus))
+                                        },
+                                        onPunchShift = { viewModel.onEvent(DebtsCashFlowUiEvent.AdvanceShiftPunch) },
+                                        onResetActiveShift = { viewModel.onEvent(DebtsCashFlowUiEvent.ResetActiveShift) },
+                                        onEditShiftPunch = { punch ->
+                                            editingShiftPunch = punch
+                                            showEditShiftDialog = true
+                                        }
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -450,7 +466,26 @@ fun CashFlowScreen(
             summary = uiState.cycleFinancialSummary,
             status = uiState.safeToSpendStatus,
             currencyFormat = currencyFormat,
-            onDismiss = { showSafeToSpendBreakdown = false }
+            onDismiss = { showSafeToSpendBreakdown = false },
+            breakdown = uiState.paycheckBreakdown,
+            spendingAlertConfig = uiState.spendingAlertConfig,
+            travelExtraIncluded = uiState.travelExtraIncomeIncluded,
+            onTransactionClick = { selectedTransactionForEdit = it },
+            onToggleObligationPaid = { item ->
+                if (item.type == ObligationType.BILL && item.originalBill != null) {
+                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.originalBill, item.dueDate))
+                } else if (item.type == ObligationType.DEBT && item.originalDebt != null) {
+                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.originalDebt, item.dueDate))
+                }
+            },
+            onConfigureThreshold = {
+                showSafeToSpendBreakdown = false
+                showSpendingThresholdDialog = true
+            },
+            onEditPaycheck = {
+                showSafeToSpendBreakdown = false
+                showEditPaycheckDialog = true
+            }
         )
     }
 
