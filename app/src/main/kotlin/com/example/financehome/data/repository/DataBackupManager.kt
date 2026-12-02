@@ -8,6 +8,7 @@ import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.MerchantBillRuleEntity
 import com.example.financehome.data.model.PortfolioHolding
 import com.example.financehome.data.model.RefundableExpenseEntity
+import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.data.model.TravelWeekEntity
@@ -50,7 +51,8 @@ data class AppBackupData(
     val travelPayConfig: TravelPayConfig? = null,
     val travelWeeks: List<TravelWeekEntity> = emptyList(),
     val refundableExpenses: List<RefundableExpenseEntity> = emptyList(),
-    val travelInfoRecords: List<TravelInfoRecordEntity> = emptyList()
+    val travelInfoRecords: List<TravelInfoRecordEntity> = emptyList(),
+    val timePunches: List<TimePunchEntity> = emptyList()
 )
 
 @Singleton
@@ -76,6 +78,7 @@ class DataBackupManager @Inject constructor(
         val travelWeeks = db.travelDao().getAllTravelWeeksList()
         val refundableExpenses = db.travelDao().getAllRefundableExpensesList()
         val travelInfoRecords = db.travelDao().getAllTravelInfoRecordsList()
+        val timePunches = db.wageDao().getAllTimePunchesList()
 
         val paycheck = billRepo.paycheckConfig.value
         val cashBalance = billRepo.currentCashBalance.value
@@ -108,7 +111,8 @@ class DataBackupManager @Inject constructor(
             travelPayConfig = travelPayConfig,
             travelWeeks = travelWeeks,
             refundableExpenses = refundableExpenses,
-            travelInfoRecords = travelInfoRecords
+            travelInfoRecords = travelInfoRecords,
+            timePunches = timePunches
         )
     }
 
@@ -172,11 +176,30 @@ class DataBackupManager @Inject constructor(
             if (backup.travelInfoRecords.isNotEmpty()) {
                 db.travelDao().insertTravelInfoRecords(backup.travelInfoRecords)
             }
+            val restoredPunches: List<TimePunchEntity>? = backup.timePunches
+            if (!restoredPunches.isNullOrEmpty()) {
+                db.wageDao().insertTimePunches(restoredPunches)
+            }
 
             // Restore SharedPreferences & In-Memory Configs
             backup.paycheckConfig?.let { billRepo.updatePaycheckConfig(it) }
             billRepo.updateCurrentCashBalance(backup.currentCashBalance)
-            backup.wageConfig?.let { wageRepo.updateWageConfig(it) }
+            backup.wageConfig?.let { w ->
+                val multRaw = (w.holidayPayMultiplier as Double?) ?: 1.5
+                val w1Hol = (w.week1HolidayHours as Double?) ?: 0.0
+                val w2Hol = (w.week2HolidayHours as Double?) ?: 0.0
+                val w1Bonus = (w.week1HolidayBonusAmount as Double?) ?: 0.0
+                val w2Bonus = (w.week2HolidayBonusAmount as Double?) ?: 0.0
+                wageRepo.updateWageConfig(
+                    w.copy(
+                        holidayPayMultiplier = if (multRaw <= 0.0 && w.holidayPayRate == null) 1.5 else multRaw,
+                        week1HolidayHours = w1Hol,
+                        week2HolidayHours = w2Hol,
+                        week1HolidayBonusAmount = w1Bonus,
+                        week2HolidayBonusAmount = w2Bonus
+                    )
+                )
+            }
             backup.spendingAlertConfig?.let { spendingAlertRepo.updateConfig(it) }
             backup.travelPayConfig?.let { travelRepo.updateTravelPayConfig(it) }
 

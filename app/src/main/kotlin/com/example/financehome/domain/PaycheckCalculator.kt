@@ -35,7 +35,9 @@ object PaycheckCalculator {
         isCurrentPeriodOvertime: Boolean = false,
         currentPeriodOvertimeHours: Double = 0.0,
         availableCashBuffer: Double = 0.0,
-        occurrences: List<BillOccurrenceEntity> = emptyList()
+        occurrences: List<BillOccurrenceEntity> = emptyList(),
+        wageEstimate: WageEstimate? = null,
+        travelCompensation: PayPeriodTravelCompensation = PayPeriodTravelCompensation()
     ): PaycheckBreakdown {
         val totalMonthlyBills = bills.sumOf { it.amount }
         val totalMonthlyDebtMinimums = debts.sumOf { it.minimumPayment }
@@ -126,6 +128,19 @@ object PaycheckCalculator {
             emptyList()
         }
 
+        val week1GrossPay = wageEstimate?.week1Breakdown?.totalGrossPay ?: 0.0
+        val week2GrossPay = wageEstimate?.week2Breakdown?.totalGrossPay ?: 0.0
+        val holidayHoursTotal = wageEstimate?.holidayHours ?: 0.0
+        val holidayPayTotal = wageEstimate?.holidayPay ?: 0.0
+        val travelPerDiemTotal = travelCompensation.perDiemTotal
+        val travelBonusTotal = travelCompensation.bonusTotal
+        val travelCompensationTotal = travelCompensation.totalExtraIncome
+        val combinedAnticipatedPayout = if (wageEstimate != null) {
+            wageEstimate.grossPay + travelCompensationTotal
+        } else {
+            currentTakeHomePay
+        }
+
         return PaycheckBreakdown(
             totalMonthlyBills = totalMonthlyBills,
             totalMonthlyDebtMinimums = totalMonthlyDebtMinimums,
@@ -156,7 +171,65 @@ object PaycheckCalculator {
             currentPeriodReserveHeldForFutureChecks = upcomingPayPeriods.firstOrNull()?.reserveHeldForFutureChecks ?: 0.0,
             unpaidWindowBillsTotal = unpaidWindowBillsTotal,
             unpaidWindowDebtsTotal = unpaidWindowDebtsTotal,
-            unpaidWindowObligationsTotal = unpaidWindowObligationsTotal
+            unpaidWindowObligationsTotal = unpaidWindowObligationsTotal,
+            week1GrossPay = week1GrossPay,
+            week2GrossPay = week2GrossPay,
+            holidayHoursTotal = holidayHoursTotal,
+            holidayPayTotal = holidayPayTotal,
+            travelPerDiemTotal = travelPerDiemTotal,
+            travelBonusTotal = travelBonusTotal,
+            travelCompensationTotal = travelCompensationTotal,
+            combinedAnticipatedPayout = combinedAnticipatedPayout
+        )
+    }
+
+    /**
+     * Splits hours worked in a week into standard regular hours and overtime hours
+     * above [regularThreshold] without mixing non-worked holiday credit hours.
+     */
+    fun splitStandardAndOvertimeHours(
+        hours: Double,
+        regularThreshold: Double = 40.0
+    ): Pair<Double, Double> {
+        val clampedHours = maxOf(0.0, hours)
+        val threshold = maxOf(0.0, regularThreshold)
+        val regular = minOf(clampedHours, threshold)
+        val overtime = maxOf(0.0, clampedHours - threshold)
+        return regular to overtime
+    }
+
+    /**
+     * Computes weekly gross wage components across worked regular/overtime hours and
+     * dedicated holiday hours/bonuses without altering standard overtime thresholds.
+     */
+    fun calculateWeeklyGrossPay(
+        workedHours: Double,
+        hourlyRate: Double,
+        overtimeMultiplier: Double = 1.5,
+        holidayHours: Double = 0.0,
+        holidayPayRate: Double = maxOf(0.0, hourlyRate) * maxOf(0.0, overtimeMultiplier),
+        holidayBonusAmount: Double = 0.0,
+        overtimeThresholdHours: Double = 40.0
+    ): WeeklyGrossBreakdown {
+        val (regularHours, overtimeHours) = splitStandardAndOvertimeHours(workedHours, overtimeThresholdHours)
+        val safeRate = maxOf(0.0, hourlyRate)
+        val safeOtMult = maxOf(0.0, overtimeMultiplier)
+        val regularPay = regularHours * safeRate
+        val overtimePay = overtimeHours * safeRate * safeOtMult
+        val safeHolidayHours = maxOf(0.0, holidayHours)
+        val safeHolidayRate = maxOf(0.0, holidayPayRate)
+        val holidayHourlyPay = safeHolidayHours * safeHolidayRate
+        val safeHolidayBonus = maxOf(0.0, holidayBonusAmount)
+        return WeeklyGrossBreakdown(
+            regularHours = regularHours,
+            overtimeHours = overtimeHours,
+            holidayHours = safeHolidayHours,
+            regularPay = regularPay,
+            overtimePay = overtimePay,
+            holidayHourlyPay = holidayHourlyPay,
+            holidayBonusAmount = safeHolidayBonus,
+            totalHolidayPay = holidayHourlyPay + safeHolidayBonus,
+            totalGrossPay = regularPay + overtimePay + holidayHourlyPay + safeHolidayBonus
         )
     }
 

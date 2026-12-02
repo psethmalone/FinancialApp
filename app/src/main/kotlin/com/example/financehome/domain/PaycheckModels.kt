@@ -127,7 +127,15 @@ data class PaycheckBreakdown(
     val currentPeriodReserveHeldForFutureChecks: Double = 0.0,
     val unpaidWindowBillsTotal: Double = windowBillsTotal,
     val unpaidWindowDebtsTotal: Double = windowDebtsTotal,
-    val unpaidWindowObligationsTotal: Double = windowObligationsTotal
+    val unpaidWindowObligationsTotal: Double = windowObligationsTotal,
+    val week1GrossPay: Double = 0.0,
+    val week2GrossPay: Double = 0.0,
+    val holidayHoursTotal: Double = 0.0,
+    val holidayPayTotal: Double = 0.0,
+    val travelPerDiemTotal: Double = 0.0,
+    val travelBonusTotal: Double = 0.0,
+    val travelCompensationTotal: Double = travelPerDiemTotal + travelBonusTotal,
+    val combinedAnticipatedPayout: Double = currentTakeHomePay
 ) {
     // Backwards compatibility properties
     val billsDueInPeriod: List<UpcomingBillScheduleItem>

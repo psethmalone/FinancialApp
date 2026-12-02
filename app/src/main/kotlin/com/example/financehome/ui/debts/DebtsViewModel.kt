@@ -6,6 +6,8 @@ import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.BillOccurrenceEntity
 import com.example.financehome.data.model.CategoryRule
 import com.example.financehome.data.model.Debt
+import com.example.financehome.data.model.ShiftStatus
+import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
@@ -26,11 +28,13 @@ import com.example.financehome.domain.DebtCalculator
 import com.example.financehome.domain.MultiDebtComparison
 import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.PayFrequency
+import com.example.financehome.domain.PayPeriodTravelCompensation
 import com.example.financehome.domain.PaycheckBreakdown
 import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.domain.SpendingAlertConfig
+import com.example.financehome.domain.TravelCalculator
 import com.example.financehome.domain.TravelDashboardSummary
 import com.example.financehome.domain.WageCalculator
 import com.example.financehome.domain.WageConfig
@@ -139,21 +143,48 @@ class DebtsViewModel @Inject constructor(
 
     private val payGroupFlow = combine(
         combine(billRepo.paycheckConfig, billRepo.currentCashBalance) { cfg, bal -> cfg to bal },
-        wageRepo.wageConfig,
-        travelRepo.activeIncludedTravelExtraIncome,
+        combine(wageRepo.wageConfig, wageRepo.allTimePunches) { wCfg, punches -> wCfg to punches },
+        combine(travelRepo.travelWeeks, travelRepo.travelPayConfig) { w, c -> w to c },
         travelRepo.summary,
         spendingAlertRepo.config
-    ) { payPair, wConfig, travelExtra, travelSum, alertCfg ->
+    ) { payPair, wagePair, travelPair, travelSum, alertCfg ->
         val (pConfig, cashBalance) = payPair
+        val (wConfig, punches) = wagePair
+        val currentDate = LocalDate.now()
+        val nowMillis = System.currentTimeMillis()
+        val cycle = PaycheckCalculator.getActivePayCycle(
+            anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay),
+            frequency = pConfig.frequency,
+            currentDate = currentDate
+        )
+        val travelComp = TravelCalculator.calculatePayPeriodCompensation(
+            weeks = travelPair.first,
+            config = travelPair.second,
+            cycleStartDate = cycle.startDate,
+            cycleEndDate = cycle.endDate
+        )
+        val activeShift = punches.firstOrNull { ShiftStatus.fromString(it.status) != ShiftStatus.CLOCKED_OUT }
+        val todayEpoch = currentDate.toEpochDay()
+        val todayWorkedHours = (punches.filter { it.shiftDateEpochDay == todayEpoch }
+            .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0).roundToInt() / 100.0
+        val cycleStartEpoch = cycle.startDate.toEpochDay()
+        val cycleEndEpoch = cycle.endDate.toEpochDay()
+        val cycleWorkedHours = (punches.filter { it.shiftDateEpochDay in cycleStartEpoch until cycleEndEpoch }
+            .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0).roundToInt() / 100.0
         PayGroupSnapshot(
             paycheckConfig = pConfig,
             currentCashBalance = cashBalance,
             wageConfig = wConfig,
             wageEstimate = WageCalculator.calculateEstimate(wConfig, pConfig.frequency),
             baselineWageEstimate = WageCalculator.calculateBaselineEstimate(wConfig, pConfig.frequency),
-            travelExtraIncomeIncluded = travelExtra,
+            travelCompensation = travelComp,
+            travelExtraIncomeIncluded = travelComp.totalExtraIncome,
             travelSummary = travelSum,
-            spendingAlertConfig = alertCfg
+            spendingAlertConfig = alertCfg,
+            timePunches = punches,
+            activeShift = activeShift,
+            todayWorkedHours = todayWorkedHours,
+            cycleWorkedHours = cycleWorkedHours
         )
     }
 
@@ -221,7 +252,9 @@ class DebtsViewModel @Inject constructor(
                 isCurrentPeriodOvertime = wageEst.overtimeHours > 0.0,
                 currentPeriodOvertimeHours = wageEst.overtimeHours,
                 availableCashBuffer = bufferCushion,
-                occurrences = ob.occurrences
+                occurrences = ob.occurrences,
+                wageEstimate = if (wConfig.autoSyncPaycheckPlanner) wageEst else null,
+                travelCompensation = pay.travelCompensation
             )
 
             val anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay)
@@ -318,7 +351,12 @@ class DebtsViewModel @Inject constructor(
                 cycleFilterState = filterState,
                 cycleFinancialSummary = cycleSummary,
                 travelSummary = pay.travelSummary,
+                travelCompensation = pay.travelCompensation,
                 travelExtraIncomeIncluded = pay.travelExtraIncomeIncluded,
+                timePunches = pay.timePunches,
+                activeShift = pay.activeShift,
+                todayWorkedHours = pay.todayWorkedHours,
+                cycleWorkedHours = pay.cycleWorkedHours,
                 unrecognizedNotifications = notifPair.first,
                 unresolvedNotificationCount = notifPair.second,
                 projectedScenarioItems = scenarioItems,
@@ -360,7 +398,7 @@ class DebtsViewModel @Inject constructor(
             is DebtsCashFlowUiEvent.ToggleBillPaid -> viewModelScope.launch { billRepo.toggleBillPaid(event.bill, event.targetDate) }
             is DebtsCashFlowUiEvent.PayBill -> payBillInternal(event.bill, event.targetDate)
             is DebtsCashFlowUiEvent.UpdatePaycheckConfig -> billRepo.updatePaycheckConfig(event.config)
-            is DebtsCashFlowUiEvent.UpdateWageConfig -> wageRepo.updateWageConfig(event.config)
+            is DebtsCashFlowUiEvent.UpdateWageConfig -> viewModelScope.launch { wageRepo.saveWageConfig(event.config) }
             is DebtsCashFlowUiEvent.SetHours -> wageRepo.setHours(event.week1, event.week2)
             is DebtsCashFlowUiEvent.AdjustWeek1Hours -> {
                 val cfg = wageRepo.wageConfig.value
@@ -369,6 +407,40 @@ class DebtsViewModel @Inject constructor(
             is DebtsCashFlowUiEvent.AdjustWeek2Hours -> {
                 val cfg = wageRepo.wageConfig.value
                 wageRepo.setHours(cfg.week1Hours, cfg.week2Hours + event.delta)
+            }
+            is DebtsCashFlowUiEvent.SetWeekHoursDirect -> {
+                val cfg = wageRepo.wageConfig.value
+                val clamped = maxOf(0.0, event.workedHours)
+                if (event.weekNumber == 1) {
+                    wageRepo.setHours(clamped, cfg.week2Hours)
+                } else {
+                    wageRepo.setHours(cfg.week1Hours, clamped)
+                }
+            }
+            is DebtsCashFlowUiEvent.SetWeekHolidayInputs -> {
+                if (event.weekNumber == 1) {
+                    wageRepo.setHolidayInputs(
+                        week1HolidayHours = event.holidayHours,
+                        week1HolidayBonusAmount = event.holidayBonusAmount
+                    )
+                } else {
+                    wageRepo.setHolidayInputs(
+                        week2HolidayHours = event.holidayHours,
+                        week2HolidayBonusAmount = event.holidayBonusAmount
+                    )
+                }
+            }
+            DebtsCashFlowUiEvent.AdvanceShiftPunch -> viewModelScope.launch {
+                wageRepo.advanceShiftPunch(billRepo.paycheckConfig.value)
+            }
+            is DebtsCashFlowUiEvent.SaveManualShiftPunch -> viewModelScope.launch {
+                wageRepo.saveManualTimePunch(event.punch, billRepo.paycheckConfig.value)
+            }
+            is DebtsCashFlowUiEvent.DeleteShiftPunch -> viewModelScope.launch {
+                wageRepo.deleteTimePunch(event.punch, billRepo.paycheckConfig.value)
+            }
+            DebtsCashFlowUiEvent.ResetActiveShift -> viewModelScope.launch {
+                wageRepo.resetActiveShift()
             }
             is DebtsCashFlowUiEvent.VerifyPaycheck -> {
                 wageRepo.verifyPaycheck(event.actualAmount)
@@ -619,8 +691,13 @@ class DebtsViewModel @Inject constructor(
         val wageConfig: WageConfig,
         val wageEstimate: WageEstimate,
         val baselineWageEstimate: WageEstimate,
+        val travelCompensation: PayPeriodTravelCompensation,
         val travelExtraIncomeIncluded: Double,
         val travelSummary: TravelDashboardSummary,
-        val spendingAlertConfig: SpendingAlertConfig
+        val spendingAlertConfig: SpendingAlertConfig,
+        val timePunches: List<TimePunchEntity>,
+        val activeShift: TimePunchEntity?,
+        val todayWorkedHours: Double,
+        val cycleWorkedHours: Double
     )
 }

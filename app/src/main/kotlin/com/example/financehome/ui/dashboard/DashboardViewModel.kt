@@ -33,10 +33,12 @@ import com.example.financehome.domain.InvestmentProjector
 import com.example.financehome.domain.MonthlyEventItem
 import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.OutlookStatusLevel
+import com.example.financehome.domain.PayPeriodTravelCompensation
 import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.domain.SpendingAlertConfig
+import com.example.financehome.domain.TravelCalculator
 import com.example.financehome.domain.TravelDashboardSummary
 import com.example.financehome.domain.UpcomingObligationItem
 import com.example.financehome.domain.WageCalculator
@@ -98,9 +100,19 @@ class DashboardViewModel @Inject constructor(
         wageRepo.wageConfig,
         spendingAlertRepo.config,
         billRepo.currentCashBalance,
-        travelRepo.activeIncludedTravelExtraIncome
-    ) { pConfig, wConfig, alertCfg, cashBal, travelExtra ->
-        PayCoreSnapshot(pConfig, wConfig, alertCfg, cashBal, travelExtra)
+        combine(travelRepo.travelWeeks, travelRepo.travelPayConfig) { weeks, cfg -> weeks to cfg }
+    ) { pConfig, wConfig, alertCfg, cashBal, travelPair ->
+        val cycle = PaycheckCalculator.getActivePayCycle(
+            anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay),
+            frequency = pConfig.frequency
+        )
+        val travelComp = TravelCalculator.calculatePayPeriodCompensation(
+            weeks = travelPair.first,
+            config = travelPair.second,
+            cycleStartDate = cycle.startDate,
+            cycleEndDate = cycle.endDate
+        )
+        PayCoreSnapshot(pConfig, wConfig, alertCfg, cashBal, travelComp)
     }
 
     private val obligationsAndTxFlow = combine(
@@ -242,7 +254,9 @@ class DashboardViewModel @Inject constructor(
                 isCurrentPeriodOvertime = wageEst.overtimeHours > 0.0,
                 currentPeriodOvertimeHours = wageEst.overtimeHours,
                 availableCashBuffer = bufferCushion,
-                occurrences = obTx.occurrences
+                occurrences = obTx.occurrences,
+                wageEstimate = if (wConfig.autoSyncPaycheckPlanner) wageEst else null,
+                travelCompensation = payCore.travelCompensation
             )
 
             val anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay)
@@ -698,8 +712,10 @@ class DashboardViewModel @Inject constructor(
         val wageConfig: WageConfig,
         val spendingAlertConfig: SpendingAlertConfig,
         val currentCashBalance: Double,
-        val travelExtra: Double
-    )
+        val travelCompensation: PayPeriodTravelCompensation
+    ) {
+        val travelExtra: Double get() = travelCompensation.totalExtraIncome
+    }
 
     private data class ObligationsTxSnapshot(
         val bills: List<Bill>,

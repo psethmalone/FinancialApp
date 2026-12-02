@@ -57,4 +57,7 @@ object DatabaseModule {
 
     @Provides
     fun provideTravelDao(db: AppDatabase): com.example.financehome.data.local.TravelDao = db.travelDao()
+
+    @Provides
+    fun provideWageDao(db: AppDatabase): com.example.financehome.data.local.WageDao = db.wageDao()
 }

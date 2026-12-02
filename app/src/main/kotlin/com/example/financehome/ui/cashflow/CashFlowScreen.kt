@@ -15,6 +15,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.domain.CycleFilterMode
 import com.example.financehome.domain.ObligationType
@@ -55,6 +56,8 @@ fun CashFlowScreen(
 
     var showEditPaycheckDialog by remember { mutableStateOf(false) }
     var showEditWageDialog by remember { mutableStateOf(false) }
+    var showEditShiftDialog by remember { mutableStateOf(false) }
+    var editingShiftPunch by remember { mutableStateOf<TimePunchEntity?>(null) }
     var showVerifyPaydayDialog by remember { mutableStateOf(false) }
     var showSpendingThresholdDialog by remember { mutableStateOf(false) }
     var showSafeToSpendBreakdown by remember { mutableStateOf(false) }
@@ -326,7 +329,7 @@ fun CashFlowScreen(
                             )
                         }
 
-                        // 6. Weekly Wage & Hours Worked Tracker Card
+                        // 6. Weekly Wage, Holiday Pay, Travel Comp & Time Clock Card
                         item {
                             CashFlowWageHoursCard(
                                 wageConfig = uiState.wageConfig,
@@ -338,7 +341,24 @@ fun CashFlowScreen(
                                 onAdjustW1 = { viewModel.onEvent(DebtsCashFlowUiEvent.AdjustWeek1Hours(it)) },
                                 onAdjustW2 = { viewModel.onEvent(DebtsCashFlowUiEvent.AdjustWeek2Hours(it)) },
                                 onVerifyPayday = { showVerifyPaydayDialog = true },
-                                onResetPeriod = { viewModel.onEvent(DebtsCashFlowUiEvent.ResetPayPeriodHours) }
+                                onResetPeriod = { viewModel.onEvent(DebtsCashFlowUiEvent.ResetPayPeriodHours) },
+                                travelCompensation = uiState.travelCompensation,
+                                activeShift = uiState.activeShift,
+                                recentPunches = uiState.timePunches,
+                                todayWorkedHours = uiState.todayWorkedHours,
+                                cycleWorkedHours = uiState.cycleWorkedHours,
+                                onSetWeekWorkedHours = { weekNum, workedHrs ->
+                                    viewModel.onEvent(DebtsCashFlowUiEvent.SetWeekHoursDirect(weekNum, workedHrs))
+                                },
+                                onSetWeekHolidayInputs = { weekNum, holHrs, holBonus ->
+                                    viewModel.onEvent(DebtsCashFlowUiEvent.SetWeekHolidayInputs(weekNum, holHrs, holBonus))
+                                },
+                                onPunchShift = { viewModel.onEvent(DebtsCashFlowUiEvent.AdvanceShiftPunch) },
+                                onResetActiveShift = { viewModel.onEvent(DebtsCashFlowUiEvent.ResetActiveShift) },
+                                onEditShiftPunch = { punch ->
+                                    editingShiftPunch = punch
+                                    showEditShiftDialog = true
+                                }
                             )
                         }
                     }
@@ -379,6 +399,22 @@ fun CashFlowScreen(
             onSave = { newConfig ->
                 viewModel.onEvent(DebtsCashFlowUiEvent.UpdateWageConfig(newConfig))
                 showEditWageDialog = false
+            }
+        )
+    }
+
+    if (showEditShiftDialog) {
+        CashFlowEditShiftDialog(
+            initialPunch = editingShiftPunch,
+            recentPunches = uiState.timePunches,
+            onDismiss = { showEditShiftDialog = false },
+            onSave = { punch ->
+                viewModel.onEvent(DebtsCashFlowUiEvent.SaveManualShiftPunch(punch))
+                showEditShiftDialog = false
+            },
+            onDelete = { punch ->
+                viewModel.onEvent(DebtsCashFlowUiEvent.DeleteShiftPunch(punch))
+                showEditShiftDialog = false
             }
         )
     }

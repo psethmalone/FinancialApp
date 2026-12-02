@@ -119,6 +119,20 @@
                 android:resource="@xml/widget_stocks_projections_info" />
         </receiver>
 
+        <receiver
+            android:name=".widget.TimeClockWidgetProvider"
+            android:exported="true"
+            android:label="@string/widget_time_clock_name">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+                <action android:name="com.example.financehome.ACTION_WIDGET_REFRESH" />
+                <action android:name="com.example.financehome.ACTION_PUNCH_ACTION" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_time_clock_info" />
+        </receiver>
+
     </application>
 
 </manifest>

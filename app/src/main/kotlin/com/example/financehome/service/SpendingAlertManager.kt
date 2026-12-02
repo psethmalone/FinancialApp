@@ -153,7 +153,8 @@ class SpendingAlertManager @Inject constructor(
             isCurrentPeriodOvertime = wageEstimate.overtimeHours > 0.0,
             currentPeriodOvertimeHours = wageEstimate.overtimeHours,
             availableCashBuffer = bufferCushion,
-            occurrences = occurrences
+            occurrences = occurrences,
+            wageEstimate = if (wageConfig.autoSyncPaycheckPlanner) wageEstimate else null
         )
 
         val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)

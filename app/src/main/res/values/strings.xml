@@ -10,4 +10,6 @@
     <string name="widget_bills_check_desc">Upcoming bills and debt minimums due on your active paycheck cycle.</string>
     <string name="widget_stocks_proj_name">Stocks &amp; Projected Values</string>
     <string name="widget_stocks_proj_desc">Tracked stock/ETF quotes plus monthly surplus and 5-yr / 10-yr projected values.</string>
+    <string name="widget_time_clock_name">Work Time Clock</string>
+    <string name="widget_time_clock_desc">One-tap 4-state shift punch widget (Punch In, Lunch, Clock Out) synced to paycheck hours.</string>
 </resources>

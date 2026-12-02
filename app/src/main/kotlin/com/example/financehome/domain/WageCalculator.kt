@@ -6,20 +6,44 @@ object WageCalculator {
         config: WageConfig,
         frequency: PayFrequency = PayFrequency.BI_WEEKLY
     ): WageEstimate {
-        val (regW1, otW1) = splitRegularAndOvertime(config.week1Hours)
-        val (regW2, otW2) = if (frequency == PayFrequency.WEEKLY) {
-            Pair(0.0, 0.0)
+        val holidayRate = config.effectiveHolidayRate
+        val week1 = PaycheckCalculator.calculateWeeklyGrossPay(
+            workedHours = config.week1Hours,
+            hourlyRate = config.hourlyWage,
+            overtimeMultiplier = config.overtimeMultiplier,
+            holidayHours = config.week1HolidayHours,
+            holidayPayRate = holidayRate,
+            holidayBonusAmount = config.week1HolidayBonusAmount,
+            overtimeThresholdHours = config.standardWeeklyHours
+        )
+        val week2 = if (frequency == PayFrequency.WEEKLY) {
+            WeeklyGrossBreakdown()
         } else {
-            splitRegularAndOvertime(config.week2Hours)
+            PaycheckCalculator.calculateWeeklyGrossPay(
+                workedHours = config.week2Hours,
+                hourlyRate = config.hourlyWage,
+                overtimeMultiplier = config.overtimeMultiplier,
+                holidayHours = config.week2HolidayHours,
+                holidayPayRate = holidayRate,
+                holidayBonusAmount = config.week2HolidayBonusAmount,
+                overtimeThresholdHours = config.standardWeeklyHours
+            )
         }
 
-        val totalRegular = regW1 + regW2
-        val totalOvertime = otW1 + otW2
-        val totalHours = if (frequency == PayFrequency.WEEKLY) config.week1Hours else (config.week1Hours + config.week2Hours)
+        val totalRegular = week1.regularHours + week2.regularHours
+        val totalOvertime = week1.overtimeHours + week2.overtimeHours
+        val totalHolidayHours = week1.holidayHours + week2.holidayHours
+        val totalWorkedHours = if (frequency == PayFrequency.WEEKLY) {
+            maxOf(0.0, config.week1Hours)
+        } else {
+            maxOf(0.0, config.week1Hours) + maxOf(0.0, config.week2Hours)
+        }
+        val totalHours = totalWorkedHours + totalHolidayHours
 
-        val regularPay = totalRegular * config.hourlyWage
-        val overtimePay = totalOvertime * (config.hourlyWage * config.overtimeMultiplier)
-        val grossPay = regularPay + overtimePay
+        val regularPay = week1.regularPay + week2.regularPay
+        val overtimePay = week1.overtimePay + week2.overtimePay
+        val holidayPay = week1.totalHolidayPay + week2.totalHolidayPay
+        val grossPay = week1.totalGrossPay + week2.totalGrossPay
 
         val deductionFraction = (config.estimatedDeductionPercent / 100.0).coerceIn(0.0, 1.0)
         val estimatedDeductions = grossPay * deductionFraction
@@ -40,13 +64,20 @@ object WageCalculator {
             estimatedNetPay = estimatedNetPay,
             isVerified = config.isPaycheckVerified,
             verifiedNetPay = config.verifiedNetPay,
-            effectiveTakeHomePay = effectiveTakeHome
+            effectiveTakeHomePay = effectiveTakeHome,
+            regularPay = regularPay,
+            overtimePay = overtimePay,
+            holidayHours = totalHolidayHours,
+            holidayPayRate = holidayRate,
+            holidayPay = holidayPay,
+            week1Breakdown = week1,
+            week2Breakdown = week2
         )
     }
 
     /**
      * Calculates the baseline/standard paycheck take-home pay based on standard regular hours
-     * (e.g. 40 hrs/wk, 80 hrs bi-weekly), completely free of temporary overtime.
+     * (e.g. 40 hrs/wk, 80 hrs bi-weekly), completely free of temporary overtime and holiday extras.
      * This is used for all future pay periods and equalized annual reserve targets.
      */
     fun calculateBaselineEstimate(
@@ -75,16 +106,8 @@ object WageCalculator {
             estimatedNetPay = estimatedNetPay,
             isVerified = false,
             verifiedNetPay = null,
-            effectiveTakeHomePay = estimatedNetPay
+            effectiveTakeHomePay = estimatedNetPay,
+            regularPay = grossPay
         )
-    }
-
-    private fun splitRegularAndOvertime(hours: Double): Pair<Double, Double> {
-        val clampedHours = maxOf(0.0, hours)
-        return if (clampedHours > 40.0) {
-            Pair(40.0, clampedHours - 40.0)
-        } else {
-            Pair(clampedHours, 0.0)
-        }
     }
 }

@@ -4,28 +4,43 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.FlightTakeoff
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.RemoveCircleOutline
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Work
 import androidx.compose.material3.*
-import androidx.compose.runtime.Composable
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.financehome.data.model.ShiftStatus
+import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.domain.PayFrequency
+import com.example.financehome.domain.PayPeriodTravelCompensation
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.WageConfig
 import com.example.financehome.domain.WageEstimate
+import com.example.financehome.domain.WeeklyGrossBreakdown
 import com.example.financehome.ui.theme.ColorIncome
 import java.text.NumberFormat
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+private val ShiftAmber = Color(0xFFF59E0B)
 
 @Composable
 fun CashFlowWageHoursCard(
@@ -39,8 +54,23 @@ fun CashFlowWageHoursCard(
     onAdjustW2: (Double) -> Unit,
     onVerifyPayday: () -> Unit,
     onResetPeriod: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    travelCompensation: PayPeriodTravelCompensation = PayPeriodTravelCompensation(),
+    activeShift: TimePunchEntity? = null,
+    recentPunches: List<TimePunchEntity> = emptyList(),
+    todayWorkedHours: Double = 0.0,
+    cycleWorkedHours: Double = 0.0,
+    onSetWeekWorkedHours: (Int, Double) -> Unit = { week, hrs ->
+        if (week == 1) onAdjustW1(hrs - wageConfig.week1Hours) else onAdjustW2(hrs - wageConfig.week2Hours)
+    },
+    onSetWeekHolidayInputs: (Int, Double, Double) -> Unit = { _, _, _ -> },
+    onPunchShift: () -> Unit = {},
+    onResetActiveShift: () -> Unit = {},
+    onEditShiftPunch: (TimePunchEntity?) -> Unit = {}
 ) {
+    val combinedGrossPayout = wageEstimate.grossPay + travelCompensation.totalExtraIncome
+    val combinedNetPayout = wageEstimate.effectiveTakeHomePay + travelCompensation.totalExtraIncome
+
     Card(
         modifier = modifier.fillMaxWidth(),
         shape = RoundedCornerShape(16.dp),
@@ -82,7 +112,7 @@ fun CashFlowWageHoursCard(
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "${currencyFormat.format(wageConfig.hourlyWage)}/hr • ${String.format(Locale.US, "%.1f", wageConfig.overtimeMultiplier)}x OT (>40h)",
+                            text = "${currencyFormat.format(wageConfig.hourlyWage)}/hr • ${String.format(Locale.US, "%.1f", wageConfig.overtimeMultiplier)}x OT • Holiday ${currencyFormat.format(wageConfig.effectiveHolidayRate)}/hr",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -160,7 +190,21 @@ fun CashFlowWageHoursCard(
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = if (wageEstimate.overtimeHours > 0.0) "This Check (with ${String.format(Locale.US, "%.1f", wageEstimate.overtimeHours)}h OT)" else "Estimated Take-Home Pay",
+                                text = buildString {
+                                    append("Estimated Take-Home Pay")
+                                    if (wageEstimate.overtimeHours > 0.0 || wageEstimate.holidayHours > 0.0) {
+                                        append(" (")
+                                        val tags = mutableListOf<String>()
+                                        if (wageEstimate.overtimeHours > 0.0) {
+                                            tags.add("${String.format(Locale.US, "%.1f", wageEstimate.overtimeHours)}h OT")
+                                        }
+                                        if (wageEstimate.holidayHours > 0.0) {
+                                            tags.add("${String.format(Locale.US, "%.1f", wageEstimate.holidayHours)}h Hol")
+                                        }
+                                        append(tags.joinToString(" + "))
+                                        append(")")
+                                    }
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
@@ -171,7 +215,7 @@ fun CashFlowWageHoursCard(
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Gross: ${currencyFormat.format(wageEstimate.grossPay)} • Baseline: ${currencyFormat.format(baselineEstimate.estimatedNetPay)}",
+                                text = "Wages Gross: ${currencyFormat.format(wageEstimate.grossPay)} • Baseline: ${currencyFormat.format(baselineEstimate.estimatedNetPay)}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                             )
@@ -186,24 +230,58 @@ fun CashFlowWageHoursCard(
                 }
             }
 
+            // Work Time Clock & Shift Controls
+            WorkShiftClockPanel(
+                activeShift = activeShift,
+                latestShift = recentPunches.firstOrNull(),
+                todayWorkedHours = todayWorkedHours,
+                cycleWorkedHours = cycleWorkedHours,
+                onPunchShift = onPunchShift,
+                onResetActiveShift = onResetActiveShift,
+                onEditShift = { onEditShiftPunch(activeShift ?: recentPunches.firstOrNull()) }
+            )
+
             Text(
-                text = "Hours Worked This Cycle (${String.format(Locale.US, "%.1f", wageEstimate.totalHours)}h total):",
+                text = "Hours & Holiday Pay This Cycle (${String.format(Locale.US, "%.1f", wageEstimate.totalHours)}h total):",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
             )
 
             CashFlowHoursRow(
                 label = "Week 1",
                 hours = wageConfig.week1Hours,
-                onDelta = onAdjustW1
+                onDelta = onAdjustW1,
+                standardThreshold = wageConfig.standardWeeklyHours,
+                holidayHours = wageConfig.week1HolidayHours,
+                holidayBonusAmount = wageConfig.week1HolidayBonusAmount,
+                weeklyBreakdown = wageEstimate.week1Breakdown,
+                currencyFormat = currencyFormat,
+                onDirectWorkedHoursChange = { onSetWeekWorkedHours(1, it) },
+                onHolidayInputsChange = { holHours, holBonus -> onSetWeekHolidayInputs(1, holHours, holBonus) }
             )
 
             if (paycheckConfig.frequency != PayFrequency.WEEKLY) {
                 CashFlowHoursRow(
                     label = "Week 2",
                     hours = wageConfig.week2Hours,
-                    onDelta = onAdjustW2
+                    onDelta = onAdjustW2,
+                    standardThreshold = wageConfig.standardWeeklyHours,
+                    holidayHours = wageConfig.week2HolidayHours,
+                    holidayBonusAmount = wageConfig.week2HolidayBonusAmount,
+                    weeklyBreakdown = wageEstimate.week2Breakdown,
+                    currencyFormat = currencyFormat,
+                    onDirectWorkedHoursChange = { onSetWeekWorkedHours(2, it) },
+                    onHolidayInputsChange = { holHours, holBonus -> onSetWeekHolidayInputs(2, holHours, holBonus) }
                 )
             }
+
+            // Active Pay Period Travel Compensation + Combined Anticipated Payout Subtotal
+            PayPeriodTravelAndCombinedPayoutPanel(
+                wageEstimate = wageEstimate,
+                travelCompensation = travelCompensation,
+                combinedGrossPayout = combinedGrossPayout,
+                combinedNetPayout = combinedNetPayout,
+                currencyFormat = currencyFormat
+            )
 
             Surface(
                 shape = RoundedCornerShape(8.dp),
@@ -222,7 +300,7 @@ fun CashFlowWageHoursCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Future pay periods use your baseline 40h/wk (${currencyFormat.format(baselineEstimate.estimatedNetPay)}) so single-week overtime doesn't skew forecasts.",
+                        text = "Holiday hours add paid holiday earnings at ${currencyFormat.format(wageConfig.effectiveHolidayRate)}/hr without inflating your ${String.format(Locale.US, "%.0f", wageConfig.standardWeeklyHours)}h OT threshold.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline
                     )
@@ -233,88 +311,121 @@ fun CashFlowWageHoursCard(
 }
 
 @Composable
-fun CashFlowHoursRow(
-    label: String,
-    hours: Double,
-    onDelta: (Double) -> Unit
+private fun WorkShiftClockPanel(
+    activeShift: TimePunchEntity?,
+    latestShift: TimePunchEntity?,
+    todayWorkedHours: Double,
+    cycleWorkedHours: Double,
+    onPunchShift: () -> Unit,
+    onResetActiveShift: () -> Unit,
+    onEditShift: () -> Unit
 ) {
+    val status = ShiftStatus.fromString(activeShift?.status)
+    val timeFmt = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.US) }
+    fun fmtTs(millis: Long?): String = millis?.let {
+        Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
+    } ?: "--"
+
+    val (buttonLabel, buttonColor, badgeColor) = when (status) {
+        ShiftStatus.CLOCKED_OUT -> Triple("Punch In", ColorIncome, MaterialTheme.colorScheme.outline)
+        ShiftStatus.WORKING -> Triple("Start Lunch", ShiftAmber, ColorIncome)
+        ShiftStatus.ON_LUNCH -> Triple("End Lunch", ColorIncome, ShiftAmber)
+        ShiftStatus.POST_LUNCH -> Triple("Clock Out", MaterialTheme.colorScheme.error, ColorIncome)
+    }
+
+    val activePunchSummary = when (status) {
+        ShiftStatus.CLOCKED_OUT ->
+            latestShift?.clockOutTime?.let { "Last out: ${fmtTs(it)}" } ?: "Not clocked in"
+        ShiftStatus.WORKING -> "In: ${fmtTs(activeShift?.clockInTime)}"
+        ShiftStatus.ON_LUNCH -> "In: ${fmtTs(activeShift?.clockInTime)} • Lunch: ${fmtTs(activeShift?.lunchOutTime)}"
+        ShiftStatus.POST_LUNCH -> "In: ${fmtTs(activeShift?.clockInTime)} • Back: ${fmtTs(activeShift?.lunchInTime)}"
+    }
+
     Surface(
-        shape = RoundedCornerShape(10.dp),
+        shape = RoundedCornerShape(12.dp),
         color = MaterialTheme.colorScheme.surface,
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Column {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
                 Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text(
-                        text = "$label: ${String.format(Locale.US, "%.1f", hours)} hrs",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                    Icon(
+                        imageVector = Icons.Default.AccessTime,
+                        contentDescription = null,
+                        tint = buttonColor,
+                        modifier = Modifier.size(18.dp)
                     )
-                    if (hours > 40.0) {
-                        Surface(
-                            shape = RoundedCornerShape(4.dp),
-                            color = ColorIncome.copy(alpha = 0.15f)
-                        ) {
-                            Text(
-                                text = "+${String.format(Locale.US, "%.1f", hours - 40.0)}h OT",
-                                style = MaterialTheme.typography.labelSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    fontSize = 10.sp
-                                ),
-                                color = ColorIncome,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                            )
-                        }
+                    Text(
+                        text = "Time Clock",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = badgeColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = status.displayLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = badgeColor,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
                     }
                 }
                 Text(
-                    text = if (hours > 40.0) "40.0 regular + ${String.format(Locale.US, "%.1f", hours - 40.0)} overtime"
-                    else "${String.format(Locale.US, "%.1f", hours)} regular",
+                    text = String.format(Locale.US, "Today %.2fh • Cycle %.2fh", todayWorkedHours, cycleWorkedHours),
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
+            Text(
+                text = activePunchSummary,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
             Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(
-                    onClick = { onDelta(-1.0) },
-                    enabled = hours >= 1.0,
-                    modifier = Modifier.size(32.dp)
+                Button(
+                    onClick = onPunchShift,
+                    colors = ButtonDefaults.buttonColors(containerColor = buttonColor),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Icon(Icons.Default.RemoveCircleOutline, contentDescription = "Decrease 1 hour", modifier = Modifier.size(20.dp))
+                    Text(buttonLabel, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
                 }
-                IconButton(
-                    onClick = { onDelta(1.0) },
-                    modifier = Modifier.size(32.dp)
+                OutlinedButton(
+                    onClick = onEditShift,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp)
                 ) {
-                    Icon(Icons.Default.AddCircleOutline, contentDescription = "Increase 1 hour", modifier = Modifier.size(20.dp))
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Edit / Fix", style = MaterialTheme.typography.labelSmall)
                 }
-                IconButton(
-                    onClick = { onDelta(5.0) },
-                    modifier = Modifier.size(32.dp)
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(6.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier.padding(2.dp)
+                if (activeShift != null) {
+                    IconButton(
+                        onClick = onResetActiveShift,
+                        modifier = Modifier.size(36.dp)
                     ) {
-                        Text(
-                            text = "+5h",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                        Icon(
+                            imageVector = Icons.Default.RestartAlt,
+                            contentDescription = "Reset active shift",
+                            tint = MaterialTheme.colorScheme.error
                         )
                     }
                 }
@@ -322,3 +433,352 @@ fun CashFlowHoursRow(
         }
     }
 }
+
+@Composable
+private fun PayPeriodTravelAndCombinedPayoutPanel(
+    wageEstimate: WageEstimate,
+    travelCompensation: PayPeriodTravelCompensation,
+    combinedGrossPayout: Double,
+    combinedNetPayout: Double,
+    currencyFormat: NumberFormat
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.FlightTakeoff,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Travel & Anticipated Payout",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+                if (travelCompensation.matchedWeeksCount > 0) {
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = ColorIncome.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "${travelCompensation.activeDaysOut}d out • ${travelCompensation.matchedWeeksCount} wk",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = ColorIncome,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                        )
+                    }
+                }
+            }
+
+            PayoutBreakdownLine("Regular + Overtime Wages", currencyFormat.format(wageEstimate.regularPay + wageEstimate.overtimePay))
+            if (wageEstimate.holidayPay > 0.0 || wageEstimate.holidayHours > 0.0) {
+                PayoutBreakdownLine(
+                    "Holiday Pay (${String.format(Locale.US, "%.1f", wageEstimate.holidayHours)}h)",
+                    currencyFormat.format(wageEstimate.holidayPay)
+                )
+            }
+            PayoutBreakdownLine("Travel Per Diem", currencyFormat.format(travelCompensation.perDiemTotal))
+            PayoutBreakdownLine("Travel Bonuses", currencyFormat.format(travelCompensation.bonusTotal))
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Combined Anticipated Payout",
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                )
+                Text(
+                    text = currencyFormat.format(combinedGrossPayout),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = ColorIncome
+                )
+            }
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Est. Take-Home + Travel Deposit",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Text(
+                    text = currencyFormat.format(combinedNetPayout),
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PayoutBreakdownLine(label: String, value: String) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+        )
+        Text(
+            text = value,
+            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
+fun CashFlowHoursRow(
+    label: String,
+    hours: Double,
+    onDelta: (Double) -> Unit,
+    standardThreshold: Double = 40.0,
+    holidayHours: Double = 0.0,
+    holidayBonusAmount: Double = 0.0,
+    weeklyBreakdown: WeeklyGrossBreakdown? = null,
+    currencyFormat: NumberFormat = NumberFormat.getCurrencyInstance(Locale.US),
+    onDirectWorkedHoursChange: (Double) -> Unit = { onDelta(it - hours) },
+    onHolidayInputsChange: (Double, Double) -> Unit = { _, _ -> }
+) {
+    var workedText by remember { mutableStateOf(formatHoursField(hours)) }
+    LaunchedEffect(hours) {
+        if (workedText.toDoubleOrNull() != hours) {
+            workedText = formatHoursField(hours)
+        }
+    }
+
+    var holidayHoursText by remember { mutableStateOf(formatHoursField(holidayHours)) }
+    LaunchedEffect(holidayHours) {
+        if (holidayHoursText.toDoubleOrNull() != holidayHours) {
+            holidayHoursText = formatHoursField(holidayHours)
+        }
+    }
+
+    var holidayBonusText by remember { mutableStateOf(formatHoursField(holidayBonusAmount)) }
+    LaunchedEffect(holidayBonusAmount) {
+        if (holidayBonusText.toDoubleOrNull() != holidayBonusAmount) {
+            holidayBonusText = formatHoursField(holidayBonusAmount)
+        }
+    }
+
+    val overtimeHours = maxOf(0.0, hours - standardThreshold)
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = "$label: ${String.format(Locale.US, "%.1f", hours)} hrs",
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        if (overtimeHours > 0.0) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = ColorIncome.copy(alpha = 0.15f)
+                            ) {
+                                Text(
+                                    text = "+${String.format(Locale.US, "%.1f", overtimeHours)}h OT",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp
+                                    ),
+                                    color = ColorIncome,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (holidayHours > 0.0) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.primaryContainer
+                            ) {
+                                Text(
+                                    text = "+${String.format(Locale.US, "%.1f", holidayHours)}h Hol",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                    }
+                    Text(
+                        text = if (overtimeHours > 0.0) {
+                            "${String.format(Locale.US, "%.0f", standardThreshold)}.0 regular + ${String.format(Locale.US, "%.1f", overtimeHours)} overtime"
+                        } else {
+                            "${String.format(Locale.US, "%.1f", hours)} regular"
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    IconButton(
+                        onClick = { onDelta(-1.0) },
+                        enabled = hours >= 1.0,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Default.RemoveCircleOutline, contentDescription = "Decrease 1 hour", modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(
+                        onClick = { onDelta(1.0) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Default.AddCircleOutline, contentDescription = "Increase 1 hour", modifier = Modifier.size(20.dp))
+                    }
+                    IconButton(
+                        onClick = { onDelta(5.0) },
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.padding(2.dp)
+                        ) {
+                            Text(
+                                text = "+5h",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                OutlinedTextField(
+                    value = workedText,
+                    onValueChange = { raw ->
+                        workedText = raw
+                        raw.toDoubleOrNull()?.let { parsed ->
+                            if (parsed >= 0.0) onDirectWorkedHoursChange(parsed)
+                        }
+                    },
+                    label = { Text("Worked Hrs") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = holidayHoursText,
+                    onValueChange = { raw ->
+                        holidayHoursText = raw
+                        raw.toDoubleOrNull()?.let { parsed ->
+                            if (parsed >= 0.0) {
+                                onHolidayInputsChange(parsed, holidayBonusText.toDoubleOrNull() ?: holidayBonusAmount)
+                            }
+                        }
+                    },
+                    label = { Text("Holiday Hrs") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = holidayBonusText,
+                    onValueChange = { raw ->
+                        holidayBonusText = raw
+                        raw.toDoubleOrNull()?.let { parsed ->
+                            if (parsed >= 0.0) {
+                                onHolidayInputsChange(holidayHoursText.toDoubleOrNull() ?: holidayHours, parsed)
+                            }
+                        }
+                    },
+                    label = { Text("Hol Bonus ($)") },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f)
+                )
+            }
+
+            if (weeklyBreakdown != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = buildString {
+                            append("Reg ${currencyFormat.format(weeklyBreakdown.regularPay)}")
+                            if (weeklyBreakdown.overtimePay > 0.0) {
+                                append(" • OT ${currencyFormat.format(weeklyBreakdown.overtimePay)}")
+                            }
+                            if (weeklyBreakdown.totalHolidayPay > 0.0) {
+                                append(" • Hol ${currencyFormat.format(weeklyBreakdown.totalHolidayPay)}")
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Gross ${currencyFormat.format(weeklyBreakdown.totalGrossPay)}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = ColorIncome
+                    )
+                }
+            }
+        }
+    }
+}
+
+private fun formatHoursField(value: Double): String =
+    if (value == value.toLong().toDouble()) {
+        String.format(Locale.US, "%.1f", value)
+    } else {
+        String.format(Locale.US, "%.2f", value)
+    }

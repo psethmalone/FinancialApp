@@ -11,19 +11,23 @@ import android.widget.RemoteViews
 import com.example.financehome.MainActivity
 import com.example.financehome.MainTab
 import com.example.financehome.R
+import com.example.financehome.data.model.ShiftStatus
 import com.example.financehome.domain.SafeToSpendAlertLevel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
+import java.time.Instant
 import java.time.LocalTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 object WidgetUpdateHelper {
 
     const val ACTION_WIDGET_REFRESH = "com.example.financehome.ACTION_WIDGET_REFRESH"
+    const val ACTION_PUNCH_ACTION = "com.example.financehome.ACTION_PUNCH_ACTION"
 
     private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
@@ -36,32 +40,68 @@ object WidgetUpdateHelper {
         val safeIds = manager.getAppWidgetIds(ComponentName(appContext, SafeToSpendWidgetProvider::class.java))
         val billsIds = manager.getAppWidgetIds(ComponentName(appContext, BillsThisCheckWidgetProvider::class.java))
         val stocksIds = manager.getAppWidgetIds(ComponentName(appContext, StocksProjectionsWidgetProvider::class.java))
+        val timeClockIds = manager.getAppWidgetIds(ComponentName(appContext, TimeClockWidgetProvider::class.java))
 
-        if (overviewIds.isEmpty() && bufferIds.isEmpty() && safeIds.isEmpty() && billsIds.isEmpty() && stocksIds.isEmpty()) {
+        if (
+            overviewIds.isEmpty() &&
+            bufferIds.isEmpty() &&
+            safeIds.isEmpty() &&
+            billsIds.isEmpty() &&
+            stocksIds.isEmpty() &&
+            timeClockIds.isEmpty()
+        ) {
             return
         }
 
         widgetScope.launch {
-            try {
-                val snapshot = WidgetDataLoader.loadSnapshot(appContext, forceStockRefresh)
-                if (overviewIds.isNotEmpty()) {
-                    WidgetRenderer.updateOverviewWidgets(appContext, manager, overviewIds, snapshot)
-                }
-                if (bufferIds.isNotEmpty()) {
-                    WidgetRenderer.updateMoneyBufferWidgets(appContext, manager, bufferIds, snapshot)
-                }
-                if (safeIds.isNotEmpty()) {
-                    WidgetRenderer.updateSafeToSpendWidgets(appContext, manager, safeIds, snapshot)
-                }
-                if (billsIds.isNotEmpty()) {
-                    WidgetRenderer.updateBillsThisCheckWidgets(appContext, manager, billsIds, snapshot)
-                }
-                if (stocksIds.isNotEmpty()) {
-                    WidgetRenderer.updateStocksProjectionsWidgets(appContext, manager, stocksIds, snapshot)
-                }
-            } catch (_: Exception) {
-                // Keep widget updates resilient against transient DB/state errors
+            refreshAllWidgetsNow(appContext, forceStockRefresh)
+        }
+    }
+
+    suspend fun refreshAllWidgetsNow(context: Context, forceStockRefresh: Boolean = false) {
+        val appContext = context.applicationContext
+        val manager = AppWidgetManager.getInstance(appContext) ?: return
+
+        val overviewIds = manager.getAppWidgetIds(ComponentName(appContext, FinanceOverviewWidgetProvider::class.java))
+        val bufferIds = manager.getAppWidgetIds(ComponentName(appContext, MoneyBufferWidgetProvider::class.java))
+        val safeIds = manager.getAppWidgetIds(ComponentName(appContext, SafeToSpendWidgetProvider::class.java))
+        val billsIds = manager.getAppWidgetIds(ComponentName(appContext, BillsThisCheckWidgetProvider::class.java))
+        val stocksIds = manager.getAppWidgetIds(ComponentName(appContext, StocksProjectionsWidgetProvider::class.java))
+        val timeClockIds = manager.getAppWidgetIds(ComponentName(appContext, TimeClockWidgetProvider::class.java))
+
+        if (
+            overviewIds.isEmpty() &&
+            bufferIds.isEmpty() &&
+            safeIds.isEmpty() &&
+            billsIds.isEmpty() &&
+            stocksIds.isEmpty() &&
+            timeClockIds.isEmpty()
+        ) {
+            return
+        }
+
+        try {
+            val snapshot = WidgetDataLoader.loadSnapshot(appContext, forceStockRefresh)
+            if (overviewIds.isNotEmpty()) {
+                WidgetRenderer.updateOverviewWidgets(appContext, manager, overviewIds, snapshot)
             }
+            if (bufferIds.isNotEmpty()) {
+                WidgetRenderer.updateMoneyBufferWidgets(appContext, manager, bufferIds, snapshot)
+            }
+            if (safeIds.isNotEmpty()) {
+                WidgetRenderer.updateSafeToSpendWidgets(appContext, manager, safeIds, snapshot)
+            }
+            if (billsIds.isNotEmpty()) {
+                WidgetRenderer.updateBillsThisCheckWidgets(appContext, manager, billsIds, snapshot)
+            }
+            if (stocksIds.isNotEmpty()) {
+                WidgetRenderer.updateStocksProjectionsWidgets(appContext, manager, stocksIds, snapshot)
+            }
+            if (timeClockIds.isNotEmpty()) {
+                WidgetRenderer.updateTimeClockWidgets(appContext, manager, timeClockIds, snapshot)
+            }
+        } catch (_: Exception) {
+            // Keep widget updates resilient against transient DB/state errors
         }
     }
 }
@@ -100,6 +140,23 @@ object WidgetRenderer {
     ): PendingIntent {
         val intent = Intent(context, providerClass).apply {
             action = WidgetUpdateHelper.ACTION_WIDGET_REFRESH
+            putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, appWidgetIds)
+        }
+        return PendingIntent.getBroadcast(
+            context,
+            requestCode,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+    }
+
+    private fun punchActionPendingIntent(
+        context: Context,
+        appWidgetIds: IntArray,
+        requestCode: Int
+    ): PendingIntent {
+        val intent = Intent(context, TimeClockWidgetProvider::class.java).apply {
+            action = WidgetUpdateHelper.ACTION_PUNCH_ACTION
             putExtra(AppWidgetManager.EXTRA_APPWIDGET_IDS, appWidgetIds)
         }
         return PendingIntent.getBroadcast(
@@ -361,6 +418,77 @@ object WidgetRenderer {
             views.setOnClickPendingIntent(
                 R.id.widget_btn_refresh,
                 refreshPendingIntent(context, StocksProjectionsWidgetProvider::class.java, intArrayOf(widgetId), 2400 + widgetId)
+            )
+            manager.updateAppWidget(widgetId, views)
+        }
+    }
+
+    fun updateTimeClockWidgets(
+        context: Context,
+        manager: AppWidgetManager,
+        appWidgetIds: IntArray,
+        snapshot: WidgetSnapshot
+    ) {
+        val tc = snapshot.timeClock
+        val timeFormatter = DateTimeFormatter.ofPattern("h:mm a", Locale.US)
+        fun formatPunchTime(millis: Long): String =
+            Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFormatter)
+
+        val (badgeText, badgeBg, badgeColor) = when (tc.status) {
+            ShiftStatus.CLOCKED_OUT -> Triple("CLOCKED OUT", R.drawable.widget_bg_tile, COLOR_MUTED)
+            ShiftStatus.WORKING -> Triple("WORKING", R.drawable.widget_bg_pill_green, COLOR_GREEN)
+            ShiftStatus.ON_LUNCH -> Triple("ON LUNCH", R.drawable.widget_bg_pill_amber, COLOR_AMBER)
+            ShiftStatus.POST_LUNCH -> Triple("POST LUNCH", R.drawable.widget_bg_pill_green, COLOR_GREEN)
+        }
+
+        val (punchLabel, pillBg, pillTextColor) = when (tc.status) {
+            ShiftStatus.CLOCKED_OUT -> Triple("Punch In", R.drawable.widget_bg_pill_green, COLOR_GREEN)
+            ShiftStatus.WORKING -> Triple("Start Lunch", R.drawable.widget_bg_pill_amber, COLOR_AMBER)
+            ShiftStatus.ON_LUNCH -> Triple("End Lunch", R.drawable.widget_bg_pill_green, COLOR_GREEN)
+            ShiftStatus.POST_LUNCH -> Triple("Clock Out", R.drawable.widget_bg_pill_red, COLOR_RED)
+        }
+
+        val punchTimeLabel = when (tc.status) {
+            ShiftStatus.CLOCKED_OUT -> tc.activeTimestampMillis?.let { "Last out: ${formatPunchTime(it)}" } ?: "Ready to clock in"
+            ShiftStatus.WORKING -> tc.activeTimestampMillis?.let { "In: ${formatPunchTime(it)}" } ?: "Clocked in"
+            ShiftStatus.ON_LUNCH -> tc.activeTimestampMillis?.let { "Lunch: ${formatPunchTime(it)}" } ?: "On lunch break"
+            ShiftStatus.POST_LUNCH -> tc.activeTimestampMillis?.let { "Back: ${formatPunchTime(it)}" } ?: "Back from lunch"
+        }
+
+        val hoursSummary = String.format(
+            Locale.US,
+            "Today: %.2fh • Cycle: %.2fh",
+            tc.todayWorkedHours,
+            tc.cycleWorkedHours
+        )
+        val weekSyncSummary = if (tc.payFrequencyLabel.equals("Weekly", ignoreCase = true)) {
+            String.format(Locale.US, "W1 synced: %.1fh", tc.week1Hours)
+        } else {
+            String.format(Locale.US, "W1: %.1fh • W2: %.1fh synced", tc.week1Hours, tc.week2Hours)
+        }
+
+        for (widgetId in appWidgetIds) {
+            val views = RemoteViews(context.packageName, R.layout.widget_time_clock)
+            views.setTextViewText(R.id.widget_timeclock_status_badge, badgeText)
+            views.setInt(R.id.widget_timeclock_status_badge, "setBackgroundResource", badgeBg)
+            views.setTextColor(R.id.widget_timeclock_status_badge, badgeColor)
+
+            views.setTextViewText(R.id.widget_timeclock_punch_time, punchTimeLabel)
+            views.setTextViewText(R.id.widget_timeclock_hours_summary, hoursSummary)
+            views.setTextViewText(R.id.widget_timeclock_week_sync, weekSyncSummary)
+
+            views.setTextViewText(R.id.widget_btn_punch, punchLabel)
+            views.setInt(R.id.widget_btn_punch, "setBackgroundResource", pillBg)
+            views.setTextColor(R.id.widget_btn_punch, pillTextColor)
+
+            views.setOnClickPendingIntent(
+                R.id.widget_btn_punch,
+                punchActionPendingIntent(context, intArrayOf(widgetId), 3000 + widgetId)
+            )
+            views.setOnClickPendingIntent(R.id.widget_root, openTabPendingIntent(context, MainTab.CASH_FLOW, 1006))
+            views.setOnClickPendingIntent(
+                R.id.widget_btn_refresh,
+                refreshPendingIntent(context, TimeClockWidgetProvider::class.java, intArrayOf(widgetId), 2500 + widgetId)
             )
             manager.updateAppWidget(widgetId, views)
         }

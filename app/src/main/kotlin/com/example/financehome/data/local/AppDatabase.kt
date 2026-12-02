@@ -26,9 +26,11 @@ import com.example.financehome.data.model.Transaction
         com.example.financehome.data.model.UnrecognizedNotification::class,
         com.example.financehome.data.model.TravelWeekEntity::class,
         com.example.financehome.data.model.RefundableExpenseEntity::class,
-        com.example.financehome.data.model.TravelInfoRecordEntity::class
+        com.example.financehome.data.model.TravelInfoRecordEntity::class,
+        com.example.financehome.data.model.TimePunchEntity::class,
+        com.example.financehome.data.model.PayPeriodWageEntity::class
     ],
-    version = 15,
+    version = 16,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -45,6 +47,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun merchantBillRuleDao(): MerchantBillRuleDao
     abstract fun unrecognizedNotificationDao(): UnrecognizedNotificationDao
     abstract fun travelDao(): TravelDao
+    abstract fun wageDao(): WageDao
 
     companion object {
         const val DATABASE_NAME = "financehome.db"
@@ -365,6 +368,53 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_15_16 = object : androidx.room.migration.Migration(15, 16) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `time_punches` (
+                        `id` TEXT NOT NULL,
+                        `shiftDate` TEXT NOT NULL,
+                        `shiftDateEpochDay` INTEGER NOT NULL,
+                        `clockInTime` INTEGER,
+                        `lunchOutTime` INTEGER,
+                        `lunchInTime` INTEGER,
+                        `clockOutTime` INTEGER,
+                        `status` TEXT NOT NULL,
+                        `netWorkedMillis` INTEGER NOT NULL,
+                        `notes` TEXT,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """.trimIndent())
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_time_punches_shiftDateEpochDay` ON `time_punches` (`shiftDateEpochDay`)")
+                db.execSQL("CREATE INDEX IF NOT EXISTS `index_time_punches_status` ON `time_punches` (`status`)")
+                db.execSQL("""
+                    CREATE TABLE IF NOT EXISTS `pay_period_wages` (
+                        `id` TEXT NOT NULL,
+                        `hourlyWage` REAL NOT NULL,
+                        `overtimeMultiplier` REAL NOT NULL,
+                        `estimatedDeductionPercent` REAL NOT NULL,
+                        `standardWeeklyHours` REAL NOT NULL,
+                        `week1Hours` REAL NOT NULL,
+                        `week2Hours` REAL NOT NULL,
+                        `week1HolidayHours` REAL NOT NULL,
+                        `week2HolidayHours` REAL NOT NULL,
+                        `holidayPayMultiplier` REAL NOT NULL,
+                        `holidayPayRate` REAL,
+                        `week1HolidayBonusAmount` REAL NOT NULL,
+                        `week2HolidayBonusAmount` REAL NOT NULL,
+                        `isPaycheckVerified` INTEGER NOT NULL,
+                        `verifiedNetPay` REAL,
+                        `lastVerifiedEpochDay` INTEGER,
+                        `autoSyncPaycheckPlanner` INTEGER NOT NULL,
+                        `updatedAtMillis` INTEGER NOT NULL,
+                        PRIMARY KEY(`id`)
+                    )
+                """.trimIndent())
+                db.execSQL("ALTER TABLE travel_weeks ADD COLUMN payPeriodStartEpochDay INTEGER")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -390,7 +440,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_12_13,
                         MIGRATION_11_13,
                         MIGRATION_13_14,
-                        MIGRATION_14_15
+                        MIGRATION_14_15,
+                        MIGRATION_15_16
                     )
                     .fallbackToDestructiveMigrationOnDowngrade(true)
                     .build()

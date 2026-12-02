@@ -1,6 +1,7 @@
 package com.example.financehome.widget
 
 import android.content.Context
+import com.example.financehome.data.model.ShiftStatus
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.data.model.isBillPaidForDate
 import com.example.financehome.data.repository.BillRepository
@@ -9,6 +10,7 @@ import com.example.financehome.data.repository.MarketDataRepository
 import com.example.financehome.data.repository.PortfolioRepository
 import com.example.financehome.data.repository.SpendingAlertRepository
 import com.example.financehome.data.repository.TransactionRepository
+import com.example.financehome.data.repository.TravelRepository
 import com.example.financehome.data.repository.WageRepository
 import com.example.financehome.domain.DateRangeHelper
 import com.example.financehome.domain.InvestmentProjector
@@ -41,7 +43,18 @@ interface WidgetEntryPoint {
     fun spendingAlertRepository(): SpendingAlertRepository
     fun portfolioRepository(): PortfolioRepository
     fun marketDataRepository(): MarketDataRepository
+    fun travelRepository(): TravelRepository
 }
+
+data class TimeClockWidgetState(
+    val status: ShiftStatus = ShiftStatus.CLOCKED_OUT,
+    val activeTimestampMillis: Long? = null,
+    val todayWorkedHours: Double = 0.0,
+    val cycleWorkedHours: Double = 0.0,
+    val week1Hours: Double = 40.0,
+    val week2Hours: Double = 40.0,
+    val payFrequencyLabel: String = "Bi-weekly"
+)
 
 data class WidgetSnapshot(
     val cashBuffer: LiveCashBufferState,
@@ -53,7 +66,8 @@ data class WidgetSnapshot(
     val stockQuotes: List<Pair<String, Double>>,
     val monthlySurplus: Double,
     val projected5Year: Double,
-    val projected10Year: Double
+    val projected10Year: Double,
+    val timeClock: TimeClockWidgetState = TimeClockWidgetState()
 )
 
 object WidgetDataLoader {
@@ -74,8 +88,10 @@ object WidgetDataLoader {
         val alertRepo = entry.spendingAlertRepository()
         val portfolioRepo = entry.portfolioRepository()
         val marketRepo = entry.marketDataRepository()
+        val travelRepo = entry.travelRepository()
 
         val currentDate = LocalDate.now()
+        val nowMillis = System.currentTimeMillis()
         val paycheckConfig = billRepo.paycheckConfig.value
         val wageConfig = wageRepo.wageConfig.value
         val alertConfig = alertRepo.config.value
@@ -87,9 +103,21 @@ object WidgetDataLoader {
         val holdings = portfolioRepo.holdings.first()
         val cashBuffer = billRepo.getLiveCashBufferStateSync()
 
+        val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
+        val payPeriodRange = DateRangeHelper.getPayPeriodRange(
+            anchorPayDate = anchorPayDate,
+            frequency = paycheckConfig.frequency,
+            currentDate = currentDate
+        )
+        val travelComp = travelRepo.getActivePayPeriodCompensationSync(
+            cycleStartDate = payPeriodRange.startDate,
+            cycleEndDate = payPeriodRange.endDate
+        )
+
         val wageEst = WageCalculator.calculateEstimate(wageConfig, paycheckConfig.frequency)
         val baseWageEst = WageCalculator.calculateBaselineEstimate(wageConfig, paycheckConfig.frequency)
-        val currentTakeHome = if (wageConfig.autoSyncPaycheckPlanner) wageEst.effectiveTakeHomePay else paycheckConfig.typicalTakeHomePay
+        val baseCurrentTakeHome = if (wageConfig.autoSyncPaycheckPlanner) wageEst.effectiveTakeHomePay else paycheckConfig.typicalTakeHomePay
+        val currentTakeHome = baseCurrentTakeHome + travelComp.totalExtraIncome
         val baselineTakeHome = if (wageConfig.autoSyncPaycheckPlanner) baseWageEst.effectiveTakeHomePay else paycheckConfig.typicalTakeHomePay
 
         val bufferCushion = (cashBuffer.liveBalance - alertConfig.lowCushionThreshold).coerceAtLeast(0.0)
@@ -103,15 +131,11 @@ object WidgetDataLoader {
             isCurrentPeriodOvertime = wageEst.overtimeHours > 0.0,
             currentPeriodOvertimeHours = wageEst.overtimeHours,
             availableCashBuffer = bufferCushion,
-            occurrences = occurrences
+            occurrences = occurrences,
+            wageEstimate = if (wageConfig.autoSyncPaycheckPlanner) wageEst else null,
+            travelCompensation = travelComp
         )
 
-        val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
-        val payPeriodRange = DateRangeHelper.getPayPeriodRange(
-            anchorPayDate = anchorPayDate,
-            frequency = paycheckConfig.frequency,
-            currentDate = currentDate
-        )
         val paidOccurrenceTxIds = occurrences.mapNotNull { it.matchedTransactionId }.toSet()
         val cycleTxs = allTxs.filter { payPeriodRange.containsMillis(it.timestampMillis) }
         val discretionaryTxs = cycleTxs.filter { tx ->
@@ -185,6 +209,21 @@ object WidgetDataLoader {
         val proj10Y = InvestmentProjector.futureValue(portfolioValue, 0.07, 10) +
             InvestmentProjector.dcaFutureValue(investMonthly, 0.07, 10)
 
+        val activeShift = wageRepo.getActiveShiftSync()
+        val latestShift = wageRepo.getLatestShiftSync()
+        val shiftStatus = ShiftStatus.fromString(activeShift?.status)
+        val activeTs = when (shiftStatus) {
+            ShiftStatus.WORKING -> activeShift?.clockInTime
+            ShiftStatus.ON_LUNCH -> activeShift?.lunchOutTime
+            ShiftStatus.POST_LUNCH -> activeShift?.lunchInTime
+            ShiftStatus.CLOCKED_OUT ->
+                latestShift?.takeIf { it.shiftDateEpochDay == currentDate.toEpochDay() }?.clockOutTime
+                    ?: latestShift?.clockOutTime
+                    ?: latestShift?.clockInTime
+        }
+        val todayHours = wageRepo.getTodayWorkedHoursSync(currentDate, nowMillis)
+        val cycleHours = wageRepo.getCycleWorkedHoursSync(paycheckConfig, currentDate, nowMillis)
+
         WidgetSnapshot(
             cashBuffer = cashBuffer,
             safeToSpend = safeStatus,
@@ -195,7 +234,16 @@ object WidgetDataLoader {
             stockQuotes = quotes,
             monthlySurplus = monthlySurplus,
             projected5Year = proj5Y,
-            projected10Year = proj10Y
+            projected10Year = proj10Y,
+            timeClock = TimeClockWidgetState(
+                status = shiftStatus,
+                activeTimestampMillis = activeTs,
+                todayWorkedHours = todayHours,
+                cycleWorkedHours = cycleHours,
+                week1Hours = wageConfig.week1Hours,
+                week2Hours = wageConfig.week2Hours,
+                payFrequencyLabel = paycheckConfig.frequency.displayName
+            )
         )
     }
 }

@@ -10,6 +10,7 @@ import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.data.model.TravelWeekEntity
+import com.example.financehome.domain.PayPeriodTravelCompensation
 import com.example.financehome.domain.RefundableStatus
 import com.example.financehome.domain.TravelBonusMode
 import com.example.financehome.domain.TravelCalculator
@@ -22,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.time.DayOfWeek
 import java.time.LocalDate
@@ -64,15 +66,40 @@ class TravelRepository @Inject constructor(
             TravelCalculator.summarize(weeks, expenses)
         }
 
-    val activeIncludedTravelExtraIncome: Flow<Double> =
+    val activeIncludedTravelCompensation: Flow<PayPeriodTravelCompensation> =
         combine(travelWeeks, travelPayConfig) { weeks, cfg ->
-            if (!cfg.includeActiveTravelIncomeInPaycheck) {
-                0.0
-            } else {
-                weeks.filter { !it.isPaidOut && it.isIncludedInPaycheck }
-                    .sumOf { TravelCalculator.calculateWeekBreakdown(it).totalExtraIncome }
-            }
+            TravelCalculator.calculatePayPeriodCompensation(weeks, cfg)
         }
+
+    fun observePayPeriodCompensation(
+        cycleStartDate: LocalDate?,
+        cycleEndDate: LocalDate?
+    ): Flow<PayPeriodTravelCompensation> =
+        combine(travelWeeks, travelPayConfig) { weeks, cfg ->
+            TravelCalculator.calculatePayPeriodCompensation(
+                weeks = weeks,
+                config = cfg,
+                cycleStartDate = cycleStartDate,
+                cycleEndDate = cycleEndDate
+            )
+        }
+
+    suspend fun getActivePayPeriodCompensationSync(
+        cycleStartDate: LocalDate? = null,
+        cycleEndDate: LocalDate? = null
+    ): PayPeriodTravelCompensation {
+        val weeks = travelWeeks.first()
+        val cfg = travelPayConfig.value
+        return TravelCalculator.calculatePayPeriodCompensation(
+            weeks = weeks,
+            config = cfg,
+            cycleStartDate = cycleStartDate,
+            cycleEndDate = cycleEndDate
+        )
+    }
+
+    val activeIncludedTravelExtraIncome: Flow<Double> =
+        activeIncludedTravelCompensation.map { it.totalExtraIncome }
 
     private fun loadPayConfig(): TravelPayConfig {
         val perDiem = prefs.getFloat(KEY_PER_DIEM_RATE, 60f).toDouble()

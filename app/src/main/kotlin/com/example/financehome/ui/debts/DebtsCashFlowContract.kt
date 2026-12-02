@@ -5,6 +5,7 @@ import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.BillOccurrenceEntity
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.DebtType
+import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.UnrecognizedNotification
 import com.example.financehome.domain.CycleFilterMode
 import com.example.financehome.domain.CycleFilterState
@@ -13,6 +14,7 @@ import com.example.financehome.domain.DebtCalculator
 import com.example.financehome.domain.MultiDebtComparison
 import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.PayFrequency
+import com.example.financehome.domain.PayPeriodTravelCompensation
 import com.example.financehome.domain.PaycheckBreakdown
 import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
@@ -45,7 +47,12 @@ data class DebtsCashFlowUiState(
     val cycleFilterState: CycleFilterState = CycleFilterState(),
     val cycleFinancialSummary: CycleFinancialSummary = CycleFinancialSummary.empty(),
     val travelSummary: TravelDashboardSummary = TravelDashboardSummary(),
+    val travelCompensation: PayPeriodTravelCompensation = PayPeriodTravelCompensation(),
     val travelExtraIncomeIncluded: Double = 0.0,
+    val timePunches: List<TimePunchEntity> = emptyList(),
+    val activeShift: TimePunchEntity? = null,
+    val todayWorkedHours: Double = 0.0,
+    val cycleWorkedHours: Double = 0.0,
     val unrecognizedNotifications: List<UnrecognizedNotification> = emptyList(),
     val unresolvedNotificationCount: Int = 0,
     val projectedScenarioItems: List<ProjectedScenarioItem> = emptyList(),
@@ -109,6 +116,16 @@ sealed interface DebtsCashFlowUiEvent {
     data class SetHours(val week1: Double, val week2: Double) : DebtsCashFlowUiEvent
     data class AdjustWeek1Hours(val delta: Double) : DebtsCashFlowUiEvent
     data class AdjustWeek2Hours(val delta: Double) : DebtsCashFlowUiEvent
+    data class SetWeekHoursDirect(val weekNumber: Int, val workedHours: Double) : DebtsCashFlowUiEvent
+    data class SetWeekHolidayInputs(
+        val weekNumber: Int,
+        val holidayHours: Double,
+        val holidayBonusAmount: Double = 0.0
+    ) : DebtsCashFlowUiEvent
+    data object AdvanceShiftPunch : DebtsCashFlowUiEvent
+    data class SaveManualShiftPunch(val punch: TimePunchEntity) : DebtsCashFlowUiEvent
+    data class DeleteShiftPunch(val punch: TimePunchEntity) : DebtsCashFlowUiEvent
+    data object ResetActiveShift : DebtsCashFlowUiEvent
     data class VerifyPaycheck(val actualAmount: Double) : DebtsCashFlowUiEvent
     data object ResetPayPeriodHours : DebtsCashFlowUiEvent
     data class SetCycleFilterMode(val mode: CycleFilterMode) : DebtsCashFlowUiEvent

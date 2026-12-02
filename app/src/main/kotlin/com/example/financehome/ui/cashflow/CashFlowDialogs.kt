@@ -1,25 +1,38 @@
 package com.example.financehome.ui.cashflow
 
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.ChevronLeft
+import androidx.compose.material.icons.filled.ChevronRight
+import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.financehome.data.model.ShiftStatus
+import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.WageConfig
 import com.example.financehome.ui.onboarding.PaydayDatePickerDialog
 import java.text.NumberFormat
+import java.time.Instant
 import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+import java.util.UUID
 
 @Composable
 fun CashFlowEditPaycheckDialog(
@@ -152,20 +165,35 @@ fun CashFlowEditWageDialog(
         mutableStateOf(String.format(Locale.US, "%.1f", currentConfig.estimatedDeductionPercent))
     }
     var standardHoursText by remember { mutableStateOf(currentConfig.standardWeeklyHours.toString()) }
+    var holidayMultiplierText by remember { mutableStateOf(currentConfig.holidayPayMultiplier.toString()) }
+    var customHolidayRateText by remember { mutableStateOf(currentConfig.holidayPayRate?.toString() ?: "") }
     var week1Text by remember { mutableStateOf(currentConfig.week1Hours.toString()) }
     var week2Text by remember { mutableStateOf(currentConfig.week2Hours.toString()) }
+    var w1HolidayHoursText by remember { mutableStateOf(currentConfig.week1HolidayHours.toString()) }
+    var w2HolidayHoursText by remember { mutableStateOf(currentConfig.week2HolidayHours.toString()) }
+    var w1HolidayBonusText by remember { mutableStateOf(currentConfig.week1HolidayBonusAmount.toString()) }
+    var w2HolidayBonusText by remember { mutableStateOf(currentConfig.week2HolidayBonusAmount.toString()) }
     var autoSync by remember { mutableStateOf(currentConfig.autoSyncPaycheckPlanner) }
+
+    val customHolidayRateParsed = customHolidayRateText.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
+    val isCustomHolidayValid = customHolidayRateText.trim().isEmpty() || (customHolidayRateParsed != null && customHolidayRateParsed > 0.0)
 
     val isValid = (hourlyWageText.toDoubleOrNull() ?: -1.0) >= 0.0 &&
         (otMultiplierText.toDoubleOrNull() ?: -1.0) >= 1.0 &&
         (deductionsPercentText.toDoubleOrNull() ?: -1.0) in 0.0..100.0 &&
         (standardHoursText.toDoubleOrNull() ?: -1.0) >= 0.0 &&
+        (holidayMultiplierText.toDoubleOrNull() ?: -1.0) >= 0.0 &&
+        isCustomHolidayValid &&
         (week1Text.toDoubleOrNull() ?: -1.0) >= 0.0 &&
-        (week2Text.toDoubleOrNull() ?: -1.0) >= 0.0
+        (week2Text.toDoubleOrNull() ?: -1.0) >= 0.0 &&
+        (w1HolidayHoursText.toDoubleOrNull() ?: -1.0) >= 0.0 &&
+        (w2HolidayHoursText.toDoubleOrNull() ?: -1.0) >= 0.0 &&
+        (w1HolidayBonusText.toDoubleOrNull() ?: -1.0) >= 0.0 &&
+        (w2HolidayBonusText.toDoubleOrNull() ?: -1.0) >= 0.0
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Wage & Hours Settings") },
+        title = { Text("Wage, Holiday & Hours Settings") },
         text = {
             Column(
                 modifier = Modifier
@@ -174,7 +202,7 @@ fun CashFlowEditWageDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Configure your hourly pay and baseline hours to estimate current and future paychecks.",
+                    text = "Configure your hourly pay, overtime, holiday pay rates, and weekly hours.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -186,6 +214,7 @@ fun CashFlowEditWageDialog(
                         label = { Text("Hourly Wage ($)") },
                         placeholder = { Text("25.00") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f)
                     )
                     OutlinedTextField(
@@ -194,6 +223,28 @@ fun CashFlowEditWageDialog(
                         label = { Text("OT Multiplier") },
                         placeholder = { Text("1.5") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = holidayMultiplierText,
+                        onValueChange = { holidayMultiplierText = it },
+                        label = { Text("Holiday Mult.") },
+                        placeholder = { Text("1.5") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = customHolidayRateText,
+                        onValueChange = { customHolidayRateText = it },
+                        label = { Text("Custom Hol. $/hr") },
+                        placeholder = { Text("Auto") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -204,6 +255,7 @@ fun CashFlowEditWageDialog(
                     label = { Text("Est. Deductions & Taxes (%)") },
                     placeholder = { Text("18.0") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth()
                 )
 
@@ -213,17 +265,18 @@ fun CashFlowEditWageDialog(
                     label = { Text("Standard Baseline Hours/Week") },
                     placeholder = { Text("40.0") },
                     singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.fillMaxWidth()
                 )
 
                 Text(
-                    text = "Baseline hours are used for all future pay periods so single-week overtime does not inflate future forecasts.",
+                    text = "Baseline hours apply to future pay periods so overtime and holiday weeks don't skew forecasts.",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.outline
                 )
 
                 Text(
-                    text = "Logged Hours This Period:",
+                    text = "Logged Worked Hours This Period:",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                 )
 
@@ -233,6 +286,7 @@ fun CashFlowEditWageDialog(
                         onValueChange = { week1Text = it },
                         label = { Text("Week 1 Hours") },
                         singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         modifier = Modifier.weight(1f)
                     )
                     if (frequency != PayFrequency.WEEKLY) {
@@ -241,6 +295,52 @@ fun CashFlowEditWageDialog(
                             onValueChange = { week2Text = it },
                             label = { Text("Week 2 Hours") },
                             singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Holiday Pay Hours & Flat Holiday Bonus:",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                )
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = w1HolidayHoursText,
+                        onValueChange = { w1HolidayHoursText = it },
+                        label = { Text("W1 Hol. Hrs") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = w1HolidayBonusText,
+                        onValueChange = { w1HolidayBonusText = it },
+                        label = { Text("W1 Hol. ($)") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                if (frequency != PayFrequency.WEEKLY) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        OutlinedTextField(
+                            value = w2HolidayHoursText,
+                            onValueChange = { w2HolidayHoursText = it },
+                            label = { Text("W2 Hol. Hrs") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedTextField(
+                            value = w2HolidayBonusText,
+                            onValueChange = { w2HolidayBonusText = it },
+                            label = { Text("W2 Hol. ($)") },
+                            singleLine = true,
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                             modifier = Modifier.weight(1f)
                         )
                     }
@@ -262,8 +362,14 @@ fun CashFlowEditWageDialog(
                             overtimeMultiplier = otMultiplierText.toDoubleOrNull() ?: currentConfig.overtimeMultiplier,
                             estimatedDeductionPercent = deductionsPercentText.toDoubleOrNull() ?: currentConfig.estimatedDeductionPercent,
                             standardWeeklyHours = standardHoursText.toDoubleOrNull() ?: currentConfig.standardWeeklyHours,
+                            holidayPayMultiplier = holidayMultiplierText.toDoubleOrNull() ?: currentConfig.holidayPayMultiplier,
+                            holidayPayRate = customHolidayRateParsed,
                             week1Hours = week1Text.toDoubleOrNull() ?: currentConfig.week1Hours,
                             week2Hours = week2Text.toDoubleOrNull() ?: currentConfig.week2Hours,
+                            week1HolidayHours = w1HolidayHoursText.toDoubleOrNull() ?: currentConfig.week1HolidayHours,
+                            week2HolidayHours = w2HolidayHoursText.toDoubleOrNull() ?: currentConfig.week2HolidayHours,
+                            week1HolidayBonusAmount = w1HolidayBonusText.toDoubleOrNull() ?: currentConfig.week1HolidayBonusAmount,
+                            week2HolidayBonusAmount = w2HolidayBonusText.toDoubleOrNull() ?: currentConfig.week2HolidayBonusAmount,
                             autoSyncPaycheckPlanner = autoSync
                         )
                     )
@@ -275,6 +381,302 @@ fun CashFlowEditWageDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+fun CashFlowEditShiftDialog(
+    initialPunch: TimePunchEntity?,
+    recentPunches: List<TimePunchEntity>,
+    onDismiss: () -> Unit,
+    onSave: (TimePunchEntity) -> Unit,
+    onDelete: (TimePunchEntity) -> Unit
+) {
+    val zone = remember { ZoneId.systemDefault() }
+    val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.US) }
+    val chipDateFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+
+    var selectedPunch by remember { mutableStateOf(initialPunch) }
+    var shiftDate by remember {
+        mutableStateOf(
+            initialPunch?.let { LocalDate.ofEpochDay(it.shiftDateEpochDay) } ?: LocalDate.now()
+        )
+    }
+
+    fun formatMillis(millis: Long?): String = millis?.let {
+        Instant.ofEpochMilli(it).atZone(zone).toLocalTime().format(timeFmt)
+    } ?: ""
+
+    var clockInText by remember { mutableStateOf(formatMillis(initialPunch?.clockInTime)) }
+    var lunchOutText by remember { mutableStateOf(formatMillis(initialPunch?.lunchOutTime)) }
+    var lunchInText by remember { mutableStateOf(formatMillis(initialPunch?.lunchInTime)) }
+    var clockOutText by remember { mutableStateOf(formatMillis(initialPunch?.clockOutTime)) }
+    var quickHoursText by remember { mutableStateOf("") }
+
+    fun loadPunchIntoFields(punch: TimePunchEntity?) {
+        selectedPunch = punch
+        shiftDate = punch?.let { LocalDate.ofEpochDay(it.shiftDateEpochDay) } ?: LocalDate.now()
+        clockInText = formatMillis(punch?.clockInTime)
+        lunchOutText = formatMillis(punch?.lunchOutTime)
+        lunchInText = formatMillis(punch?.lunchInTime)
+        clockOutText = formatMillis(punch?.clockOutTime)
+        quickHoursText = ""
+    }
+
+    val clockInMillis = parseShiftTime(clockInText)?.let { shiftDate.atTime(it).atZone(zone).toInstant().toEpochMilli() }
+    val lunchOutMillis = parseShiftTime(lunchOutText)?.let {
+        var dt = shiftDate.atTime(it)
+        if (clockInMillis != null && dt.atZone(zone).toInstant().toEpochMilli() < clockInMillis) {
+            dt = dt.plusDays(1)
+        }
+        dt.atZone(zone).toInstant().toEpochMilli()
+    }
+    val lunchInMillis = parseShiftTime(lunchInText)?.let {
+        var dt = shiftDate.atTime(it)
+        val ref = lunchOutMillis ?: clockInMillis
+        if (ref != null && dt.atZone(zone).toInstant().toEpochMilli() < ref) {
+            dt = dt.plusDays(1)
+        }
+        dt.atZone(zone).toInstant().toEpochMilli()
+    }
+    val clockOutMillis = parseShiftTime(clockOutText)?.let {
+        var dt = shiftDate.atTime(it)
+        val ref = lunchInMillis ?: lunchOutMillis ?: clockInMillis
+        if (ref != null && dt.atZone(zone).toInstant().toEpochMilli() < ref) {
+            dt = dt.plusDays(1)
+        }
+        dt.atZone(zone).toInstant().toEpochMilli()
+    }
+
+    val previewNetMillis = if (clockInMillis != null && clockOutMillis != null) {
+        val gross = (clockOutMillis - clockInMillis).coerceAtLeast(0L)
+        val lunch = if (lunchOutMillis != null && lunchInMillis != null) {
+            (lunchInMillis - lunchOutMillis).coerceAtLeast(0L)
+        } else {
+            0L
+        }
+        (gross - lunch).coerceAtLeast(0L)
+    } else {
+        0L
+    }
+    val previewHours = previewNetMillis / 3_600_000.0
+
+    val clockInValid = clockInText.isBlank() || parseShiftTime(clockInText) != null
+    val lunchOutValid = lunchOutText.isBlank() || parseShiftTime(lunchOutText) != null
+    val lunchInValid = lunchInText.isBlank() || parseShiftTime(lunchInText) != null
+    val clockOutValid = clockOutText.isBlank() || parseShiftTime(clockOutText) != null
+    val canSave = clockInMillis != null && clockInValid && lunchOutValid && lunchInValid && clockOutValid
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Edit or Fix Work Shift") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedPunch == null,
+                        onClick = { loadPunchIntoFields(null) },
+                        label = { Text("+ New Shift") }
+                    )
+                    recentPunches.take(5).forEach { punch ->
+                        val dateLabel = LocalDate.ofEpochDay(punch.shiftDateEpochDay).format(chipDateFmt)
+                        val hrsLabel = String.format(Locale.US, "%.2fh", punch.netWorkedMillis / 3_600_000.0)
+                        FilterChip(
+                            selected = selectedPunch?.id == punch.id,
+                            onClick = { loadPunchIntoFields(punch) },
+                            label = { Text("$dateLabel ($hrsLabel)") }
+                        )
+                    }
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        IconButton(onClick = { shiftDate = shiftDate.minusDays(1) }) {
+                            Icon(Icons.Default.ChevronLeft, contentDescription = "Previous day")
+                        }
+                        Text(
+                            text = anchorDateDisplay(shiftDate),
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        IconButton(onClick = { shiftDate = shiftDate.plusDays(1) }) {
+                            Icon(Icons.Default.ChevronRight, contentDescription = "Next day")
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedTextField(
+                        value = quickHoursText,
+                        onValueChange = { quickHoursText = it },
+                        label = { Text("Quick Total Hrs") },
+                        placeholder = { Text("8.0") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val hrs = quickHoursText.toDoubleOrNull()?.coerceIn(0.25, 24.0) ?: 8.0
+                            val start = LocalTime.of(8, 0)
+                            val includeLunch = hrs >= 6.0
+                            val lunchMins = if (includeLunch) 30L else 0L
+                            val end = start.plusMinutes((hrs * 60.0).toLong() + lunchMins)
+                            clockInText = start.format(timeFmt)
+                            lunchOutText = if (includeLunch) LocalTime.of(12, 0).format(timeFmt) else ""
+                            lunchInText = if (includeLunch) LocalTime.of(12, 30).format(timeFmt) else ""
+                            clockOutText = end.format(timeFmt)
+                        }
+                    ) {
+                        Text("Apply")
+                    }
+                }
+
+                Text(
+                    text = "Punch timestamps (HH:mm or 8:00 AM):",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = clockInText,
+                        onValueChange = { clockInText = it },
+                        label = { Text("Clock In *") },
+                        placeholder = { Text("08:00") },
+                        isError = !clockInValid,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = clockOutText,
+                        onValueChange = { clockOutText = it },
+                        label = { Text("Clock Out") },
+                        placeholder = { Text("17:00") },
+                        isError = !clockOutValid,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = lunchOutText,
+                        onValueChange = { lunchOutText = it },
+                        label = { Text("Lunch Out") },
+                        placeholder = { Text("12:00") },
+                        isError = !lunchOutValid,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = lunchInText,
+                        onValueChange = { lunchInText = it },
+                        label = { Text("Lunch In") },
+                        placeholder = { Text("12:30") },
+                        isError = !lunchInValid,
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                Text(
+                    text = if (clockInMillis != null && clockOutMillis != null) {
+                        String.format(Locale.US, "Calculated net hours: %.2fh (unpaid lunch subtracted)", previewHours)
+                    } else if (clockInMillis != null) {
+                        "Shift in progress (set Clock Out to complete & sync to paycheck)."
+                    } else {
+                        "Enter at least Clock In time."
+                    },
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.primary
+                )
+
+                if (selectedPunch != null) {
+                    TextButton(
+                        onClick = { onDelete(selectedPunch!!) },
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Delete This Shift Entry")
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val base = selectedPunch ?: TimePunchEntity(
+                        id = UUID.randomUUID().toString(),
+                        shiftDate = shiftDate.toString(),
+                        shiftDateEpochDay = shiftDate.toEpochDay()
+                    )
+                    val status = when {
+                        clockOutMillis != null -> ShiftStatus.CLOCKED_OUT.name
+                        lunchInMillis != null -> ShiftStatus.POST_LUNCH.name
+                        lunchOutMillis != null -> ShiftStatus.ON_LUNCH.name
+                        clockInMillis != null -> ShiftStatus.WORKING.name
+                        else -> ShiftStatus.CLOCKED_OUT.name
+                    }
+                    onSave(
+                        base.copy(
+                            shiftDate = shiftDate.toString(),
+                            shiftDateEpochDay = shiftDate.toEpochDay(),
+                            clockInTime = clockInMillis,
+                            lunchOutTime = lunchOutMillis,
+                            lunchInTime = lunchInMillis,
+                            clockOutTime = clockOutMillis,
+                            status = status,
+                            netWorkedMillis = previewNetMillis,
+                            updatedAtMillis = System.currentTimeMillis()
+                        )
+                    )
+                },
+                enabled = canSave
+            ) {
+                Text("Save Shift")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}
+
+private fun parseShiftTime(raw: String): LocalTime? {
+    val trimmed = raw.trim().uppercase(Locale.US)
+    if (trimmed.isEmpty()) return null
+    val patterns = listOf("H:mm", "HH:mm", "h:mm a", "hh:mm a", "h:mma", "hh:mma", "H:mm:ss")
+    for (p in patterns) {
+        try {
+            return LocalTime.parse(trimmed, DateTimeFormatter.ofPattern(p, Locale.US))
+        } catch (_: Exception) {
+        }
+    }
+    return null
 }
 
 @Composable

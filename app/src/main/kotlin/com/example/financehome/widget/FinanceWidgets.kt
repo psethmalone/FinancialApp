@@ -4,6 +4,7 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.content.Intent
+import dagger.hilt.android.EntryPointAccessors
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -13,7 +14,7 @@ abstract class BaseFinanceWidgetProvider(
     private val forceNetworkStockRefreshOnAction: Boolean = false
 ) : AppWidgetProvider() {
 
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    protected val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onUpdate(
         context: Context,
@@ -116,5 +117,47 @@ class StocksProjectionsWidgetProvider : BaseFinanceWidgetProvider(forceNetworkSt
         snapshot: WidgetSnapshot
     ) {
         WidgetRenderer.updateStocksProjectionsWidgets(context, manager, appWidgetIds, snapshot)
+    }
+}
+
+class TimeClockWidgetProvider : BaseFinanceWidgetProvider() {
+
+    companion object {
+        const val ACTION_PUNCH_ACTION = WidgetUpdateHelper.ACTION_PUNCH_ACTION
+    }
+
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_PUNCH_ACTION) {
+            val pendingResult = goAsync()
+            scope.launch {
+                try {
+                    val appContext = context.applicationContext
+                    val entry = EntryPointAccessors.fromApplication(
+                        appContext,
+                        WidgetEntryPoint::class.java
+                    )
+                    val wageRepo = entry.wageRepository()
+                    val billRepo = entry.billRepository()
+                    wageRepo.advanceShiftPunch(
+                        paycheckConfig = billRepo.paycheckConfig.value,
+                        refreshWidgets = false
+                    )
+                    WidgetUpdateHelper.refreshAllWidgetsNow(appContext, forceStockRefresh = false)
+                } finally {
+                    pendingResult.finish()
+                }
+            }
+            return
+        }
+        super.onReceive(context, intent)
+    }
+
+    override fun renderWidgets(
+        context: Context,
+        manager: AppWidgetManager,
+        appWidgetIds: IntArray,
+        snapshot: WidgetSnapshot
+    ) {
+        WidgetRenderer.updateTimeClockWidgets(context, manager, appWidgetIds, snapshot)
     }
 }

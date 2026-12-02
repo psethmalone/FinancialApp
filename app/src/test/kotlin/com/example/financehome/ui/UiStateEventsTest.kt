@@ -267,7 +267,7 @@ class UiStateEventsTest {
             db.transactionDao(),
             context
         )
-        val wageRepo = WageRepository(context)
+        val wageRepo = WageRepository(context, db.wageDao())
         val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
         val alertRepo = SpendingAlertRepository(context)
         val alertManager = SpendingAlertManager(
@@ -309,6 +309,8 @@ class UiStateEventsTest {
             )
             vm.onEvent(DebtsCashFlowUiEvent.SetExtraMonthlyPayoffBudget(200.0))
             vm.onEvent(DebtsCashFlowUiEvent.SetHours(week1 = 44.0, week2 = 40.0))
+            vm.onEvent(DebtsCashFlowUiEvent.SetWeekHolidayInputs(weekNumber = 1, holidayHours = 8.0, holidayBonusAmount = 50.0))
+            vm.onEvent(DebtsCashFlowUiEvent.AdvanceShiftPunch)
             vm.onEvent(
                 DebtsCashFlowUiEvent.AddBill(
                     name = "Internet",
@@ -323,17 +325,22 @@ class UiStateEventsTest {
                     it.debts.size == 1 &&
                         it.bills.size == 1 &&
                         it.extraMonthlyPayoffBudget == 200.0 &&
-                        it.wageConfig.week1Hours == 44.0
+                        it.wageConfig.week1Hours == 44.0 &&
+                        it.wageConfig.week1HolidayHours == 8.0 &&
+                        it.activeShift != null
                 }
             }
             assertEquals(4500.0, updated.totalDebt, 0.01)
             assertEquals(80.0, updated.totalMonthlyBills, 0.01)
             assertEquals(250.0, updated.totalMonthlyDebtMinimums, 0.01)
             assertEquals(330.0, updated.totalMonthlyFixedNut, 0.01)
+            assertEquals(350.0, updated.wageEstimate.holidayPay, 0.01)
+            assertEquals(350.0, updated.paycheckBreakdown.holidayPayTotal, 0.01)
 
+            vm.onEvent(DebtsCashFlowUiEvent.ResetActiveShift)
             vm.onEvent(DebtsCashFlowUiEvent.DeleteDebt(updated.debts.first()))
             val deleted = withTimeout(15000) {
-                vm.uiState.first { it.debts.isEmpty() }
+                vm.uiState.first { it.debts.isEmpty() && it.activeShift == null }
             }
             assertEquals(0.0, deleted.totalDebt, 0.01)
         } finally {

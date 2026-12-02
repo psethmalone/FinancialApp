@@ -137,4 +137,30 @@ class RoomMigrationTest {
             statements.any { it.contains("UPDATE transactions SET reimbursementStatus = 'PENDING'") }
         )
     }
+
+    @Test
+    fun testMigration15To16CreatesTimePunchesAndWageTables() {
+        val recorder = RecordingDatabase()
+        val db = recorder.createProxy()
+
+        AppDatabase.MIGRATION_15_16.migrate(db)
+
+        val statements = recorder.executedSql
+        assertTrue(
+            "Must create time_punches table",
+            statements.any { it.contains("CREATE TABLE IF NOT EXISTS `time_punches`") && it.contains("`status` TEXT NOT NULL") }
+        )
+        assertTrue(
+            "Must create pay_period_wages table with holiday pay columns",
+            statements.any {
+                it.contains("CREATE TABLE IF NOT EXISTS `pay_period_wages`") &&
+                    it.contains("`week1HolidayHours` REAL NOT NULL") &&
+                    it.contains("`holidayPayRate` REAL")
+            }
+        )
+        assertTrue(
+            "Must add payPeriodStartEpochDay column to travel_weeks",
+            statements.any { it.contains("ALTER TABLE travel_weeks ADD COLUMN payPeriodStartEpochDay INTEGER") }
+        )
+    }
 }

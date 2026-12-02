@@ -2,17 +2,30 @@ package com.example.financehome.data.repository
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.financehome.data.local.WageDao
+import com.example.financehome.data.model.PayPeriodWageEntity
+import com.example.financehome.data.model.ShiftStatus
+import com.example.financehome.data.model.TimePunchEntity
+import com.example.financehome.domain.PayFrequency
+import com.example.financehome.domain.PaycheckCalculator
+import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.WageConfig
+import com.example.financehome.widget.WidgetUpdateHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.roundToLong
 
 @Singleton
 class WageRepository @Inject constructor(
-    @ApplicationContext private val context: Context
+    @param:ApplicationContext private val context: Context,
+    private val wageDao: WageDao
 ) {
     private val prefs: SharedPreferences =
         context.getSharedPreferences("finance_wage_prefs", Context.MODE_PRIVATE)
@@ -28,12 +41,21 @@ class WageRepository @Inject constructor(
         private const val KEY_VERIFIED_NET = "wage_verified_net"
         private const val KEY_LAST_VERIFIED_EPOCH = "wage_last_verified_epoch"
         private const val KEY_AUTO_SYNC = "wage_auto_sync"
+        private const val KEY_HOLIDAY_MULTIPLIER = "wage_holiday_multiplier"
+        private const val KEY_HOLIDAY_RATE = "wage_holiday_rate"
+        private const val KEY_WEEK1_HOLIDAY_HOURS = "wage_week1_holiday_hours"
+        private const val KEY_WEEK2_HOLIDAY_HOURS = "wage_week2_holiday_hours"
+        private const val KEY_WEEK1_HOLIDAY_BONUS = "wage_week1_holiday_bonus"
+        private const val KEY_WEEK2_HOLIDAY_BONUS = "wage_week2_holiday_bonus"
+        private const val MILLIS_PER_HOUR = 3_600_000.0
     }
 
     private val _wageConfig = MutableStateFlow(loadWageConfig())
     val wageConfig = _wageConfig.asStateFlow()
 
-    fun updateWageConfig(config: WageConfig) {
+    val allTimePunches: Flow<List<TimePunchEntity>> = wageDao.getAllTimePunches()
+
+    fun updateWageConfig(config: WageConfig, refreshWidgets: Boolean = true) {
         prefs.edit()
             .putFloat(KEY_HOURLY_WAGE, config.hourlyWage.toFloat())
             .putFloat(KEY_OT_MULTIPLIER, config.overtimeMultiplier.toFloat())
@@ -45,13 +67,44 @@ class WageRepository @Inject constructor(
             .putFloat(KEY_VERIFIED_NET, config.verifiedNetPay?.toFloat() ?: -1f)
             .putLong(KEY_LAST_VERIFIED_EPOCH, config.lastVerifiedEpochDay ?: 0L)
             .putBoolean(KEY_AUTO_SYNC, config.autoSyncPaycheckPlanner)
+            .putFloat(KEY_HOLIDAY_MULTIPLIER, config.holidayPayMultiplier.toFloat())
+            .putFloat(KEY_HOLIDAY_RATE, config.holidayPayRate?.toFloat() ?: -1f)
+            .putFloat(KEY_WEEK1_HOLIDAY_HOURS, config.week1HolidayHours.toFloat())
+            .putFloat(KEY_WEEK2_HOLIDAY_HOURS, config.week2HolidayHours.toFloat())
+            .putFloat(KEY_WEEK1_HOLIDAY_BONUS, config.week1HolidayBonusAmount.toFloat())
+            .putFloat(KEY_WEEK2_HOLIDAY_BONUS, config.week2HolidayBonusAmount.toFloat())
             .apply()
         _wageConfig.value = config
+        if (refreshWidgets) {
+            WidgetUpdateHelper.refreshAllWidgets(context)
+        }
+    }
+
+    suspend fun saveWageConfig(config: WageConfig, refreshWidgets: Boolean = true) {
+        updateWageConfig(config, refreshWidgets = refreshWidgets)
+        wageDao.upsertWagePeriod(config.toPayPeriodEntity())
     }
 
     fun setHours(week1: Double, week2: Double) {
         val current = _wageConfig.value
-        updateWageConfig(current.copy(week1Hours = week1, week2Hours = week2))
+        updateWageConfig(current.copy(week1Hours = maxOf(0.0, week1), week2Hours = maxOf(0.0, week2)))
+    }
+
+    fun setHolidayInputs(
+        week1HolidayHours: Double = _wageConfig.value.week1HolidayHours,
+        week2HolidayHours: Double = _wageConfig.value.week2HolidayHours,
+        week1HolidayBonusAmount: Double = _wageConfig.value.week1HolidayBonusAmount,
+        week2HolidayBonusAmount: Double = _wageConfig.value.week2HolidayBonusAmount
+    ) {
+        val current = _wageConfig.value
+        updateWageConfig(
+            current.copy(
+                week1HolidayHours = maxOf(0.0, week1HolidayHours),
+                week2HolidayHours = maxOf(0.0, week2HolidayHours),
+                week1HolidayBonusAmount = maxOf(0.0, week1HolidayBonusAmount),
+                week2HolidayBonusAmount = maxOf(0.0, week2HolidayBonusAmount)
+            )
+        )
     }
 
     fun verifyPaycheck(actualNetPay: Double) {
@@ -69,13 +122,300 @@ class WageRepository @Inject constructor(
         val current = _wageConfig.value
         updateWageConfig(
             current.copy(
-                week1Hours = 40.0,
-                week2Hours = 40.0,
+                week1Hours = current.standardWeeklyHours,
+                week2Hours = current.standardWeeklyHours,
+                week1HolidayHours = 0.0,
+                week2HolidayHours = 0.0,
+                week1HolidayBonusAmount = 0.0,
+                week2HolidayBonusAmount = 0.0,
                 isPaycheckVerified = false,
                 verifiedNetPay = null
             )
         )
     }
+
+    fun observePunchesForCycle(
+        paycheckConfig: PaycheckConfig,
+        referenceDate: LocalDate = LocalDate.now()
+    ): Flow<List<TimePunchEntity>> {
+        val cycle = PaycheckCalculator.getActivePayCycle(
+            anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay),
+            frequency = paycheckConfig.frequency,
+            currentDate = referenceDate
+        )
+        return wageDao.getPunchesInRange(
+            startEpochDay = cycle.startDate.toEpochDay(),
+            endEpochDay = cycle.endDate.toEpochDay()
+        )
+    }
+
+    suspend fun getActiveShiftSync(): TimePunchEntity? = wageDao.getActiveShiftSync()
+
+    suspend fun getLatestShiftSync(): TimePunchEntity? = wageDao.getLatestShiftSync()
+
+    suspend fun getPunchesForDaySync(date: LocalDate = LocalDate.now()): List<TimePunchEntity> =
+        wageDao.getPunchesForDaySync(date.toEpochDay())
+
+    suspend fun getPunchesForCycleSync(
+        paycheckConfig: PaycheckConfig,
+        referenceDate: LocalDate = LocalDate.now()
+    ): List<TimePunchEntity> {
+        val cycle = PaycheckCalculator.getActivePayCycle(
+            anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay),
+            frequency = paycheckConfig.frequency,
+            currentDate = referenceDate
+        )
+        return wageDao.getPunchesInRangeSync(
+            startEpochDay = cycle.startDate.toEpochDay(),
+            endEpochDay = cycle.endDate.toEpochDay()
+        )
+    }
+
+    /**
+     * Computes net worked milliseconds for a shift, subtracting unpaid lunch break duration
+     * (`lunchInTime - lunchOutTime`, or `end - lunchOutTime` while actively on lunch).
+     */
+    fun computeNetWorkedMillis(
+        punch: TimePunchEntity,
+        nowMillis: Long = System.currentTimeMillis()
+    ): Long {
+        val clockIn = punch.clockInTime ?: return maxOf(0L, punch.netWorkedMillis)
+        val end = (punch.clockOutTime ?: nowMillis).coerceAtLeast(clockIn)
+        val grossSpan = (end - clockIn).coerceAtLeast(0L)
+        val status = ShiftStatus.fromString(punch.status)
+        val lunchDuration = when {
+            punch.lunchOutTime != null && punch.lunchInTime != null ->
+                (punch.lunchInTime - punch.lunchOutTime).coerceAtLeast(0L)
+            punch.lunchOutTime != null && status == ShiftStatus.ON_LUNCH ->
+                (end - punch.lunchOutTime).coerceAtLeast(0L)
+            else -> 0L
+        }
+        return (grossSpan - lunchDuration).coerceAtLeast(0L)
+    }
+
+    suspend fun getTodayWorkedHoursSync(
+        today: LocalDate = LocalDate.now(),
+        nowMillis: Long = System.currentTimeMillis()
+    ): Double {
+        val millis = wageDao.getPunchesForDaySync(today.toEpochDay())
+            .sumOf { computeNetWorkedMillis(it, nowMillis) }
+        return roundHours(millis / MILLIS_PER_HOUR)
+    }
+
+    suspend fun getCycleWorkedHoursSync(
+        paycheckConfig: PaycheckConfig,
+        referenceDate: LocalDate = LocalDate.now(),
+        nowMillis: Long = System.currentTimeMillis()
+    ): Double {
+        val millis = getPunchesForCycleSync(paycheckConfig, referenceDate)
+            .sumOf { computeNetWorkedMillis(it, nowMillis) }
+        return roundHours(millis / MILLIS_PER_HOUR)
+    }
+
+    /**
+     * Advances the active work shift through the 4-state time-clock cycle:
+     * CLOCKED_OUT -> WORKING -> ON_LUNCH -> POST_LUNCH -> CLOCKED_OUT.
+     * Upon clock-out, net hours are calculated and synced to the active Week 1 / Week 2 estimate.
+     */
+    suspend fun advanceShiftPunch(
+        paycheckConfig: PaycheckConfig,
+        nowMillis: Long = System.currentTimeMillis(),
+        today: LocalDate = Instant.ofEpochMilli(nowMillis).atZone(ZoneId.systemDefault()).toLocalDate(),
+        refreshWidgets: Boolean = true
+    ): TimePunchEntity {
+        val active = wageDao.getActiveShiftSync()
+        val updated = when (ShiftStatus.fromString(active?.status)) {
+            ShiftStatus.CLOCKED_OUT -> {
+                TimePunchEntity(
+                    shiftDate = today.toString(),
+                    shiftDateEpochDay = today.toEpochDay(),
+                    clockInTime = nowMillis,
+                    status = ShiftStatus.WORKING.name,
+                    netWorkedMillis = 0L,
+                    updatedAtMillis = nowMillis
+                )
+            }
+            ShiftStatus.WORKING -> {
+                val base = active!!.copy(
+                    clockInTime = active.clockInTime ?: nowMillis,
+                    lunchOutTime = nowMillis,
+                    status = ShiftStatus.ON_LUNCH.name,
+                    updatedAtMillis = nowMillis
+                )
+                base.copy(netWorkedMillis = computeNetWorkedMillis(base, nowMillis))
+            }
+            ShiftStatus.ON_LUNCH -> {
+                val base = active!!.copy(
+                    lunchInTime = nowMillis,
+                    status = ShiftStatus.POST_LUNCH.name,
+                    updatedAtMillis = nowMillis
+                )
+                base.copy(netWorkedMillis = computeNetWorkedMillis(base, nowMillis))
+            }
+            ShiftStatus.POST_LUNCH -> {
+                val base = active!!.copy(
+                    clockOutTime = nowMillis,
+                    status = ShiftStatus.CLOCKED_OUT.name,
+                    updatedAtMillis = nowMillis
+                )
+                base.copy(netWorkedMillis = computeNetWorkedMillis(base, nowMillis))
+            }
+        }
+
+        wageDao.upsertTimePunch(updated)
+        if (updated.status == ShiftStatus.CLOCKED_OUT.name) {
+            syncLoggedShiftHoursToPayPeriod(
+                paycheckConfig = paycheckConfig,
+                referenceDate = LocalDate.ofEpochDay(updated.shiftDateEpochDay),
+                refreshWidgets = refreshWidgets
+            )
+        } else {
+            wageDao.upsertWagePeriod(_wageConfig.value.toPayPeriodEntity())
+            if (refreshWidgets) {
+                WidgetUpdateHelper.refreshAllWidgets(context)
+            }
+        }
+        return updated
+    }
+
+    /**
+     * Saves or updates a manually edited work shift, deriving status and net hours from its
+     * timestamps and syncing completed weekly hours into the paycheck estimate.
+     */
+    suspend fun saveManualTimePunch(
+        punch: TimePunchEntity,
+        paycheckConfig: PaycheckConfig,
+        refreshWidgets: Boolean = true
+    ): TimePunchEntity {
+        val resolvedStatus = when {
+            punch.clockOutTime != null -> ShiftStatus.CLOCKED_OUT.name
+            punch.lunchInTime != null -> ShiftStatus.POST_LUNCH.name
+            punch.lunchOutTime != null -> ShiftStatus.ON_LUNCH.name
+            punch.clockInTime != null -> ShiftStatus.WORKING.name
+            else -> ShiftStatus.CLOCKED_OUT.name
+        }
+        val normalized = punch.copy(
+            status = resolvedStatus,
+            updatedAtMillis = System.currentTimeMillis()
+        )
+        val withNet = normalized.copy(netWorkedMillis = computeNetWorkedMillis(normalized))
+        wageDao.upsertTimePunch(withNet)
+        syncLoggedShiftHoursToPayPeriod(
+            paycheckConfig = paycheckConfig,
+            referenceDate = LocalDate.ofEpochDay(withNet.shiftDateEpochDay),
+            affectedEpochDay = withNet.shiftDateEpochDay,
+            refreshWidgets = refreshWidgets
+        )
+        return withNet
+    }
+
+    suspend fun deleteTimePunch(
+        punch: TimePunchEntity,
+        paycheckConfig: PaycheckConfig,
+        refreshWidgets: Boolean = true
+    ) {
+        wageDao.deleteTimePunch(punch)
+        syncLoggedShiftHoursToPayPeriod(
+            paycheckConfig = paycheckConfig,
+            referenceDate = LocalDate.ofEpochDay(punch.shiftDateEpochDay),
+            affectedEpochDay = punch.shiftDateEpochDay,
+            refreshWidgets = refreshWidgets
+        )
+    }
+
+    suspend fun resetActiveShift(refreshWidgets: Boolean = true) {
+        val active = wageDao.getActiveShiftSync() ?: return
+        wageDao.deleteTimePunch(active)
+        if (refreshWidgets) {
+            WidgetUpdateHelper.refreshAllWidgets(context)
+        }
+    }
+
+    /**
+     * Aggregates completed shift hours from `time_punches` for the pay cycle containing
+     * [referenceDate] and updates `week1Hours` / `week2Hours` in the wage configuration.
+     */
+    suspend fun syncLoggedShiftHoursToPayPeriod(
+        paycheckConfig: PaycheckConfig,
+        referenceDate: LocalDate = LocalDate.now(),
+        affectedEpochDay: Long? = null,
+        refreshWidgets: Boolean = true
+    ) {
+        val cycle = PaycheckCalculator.getActivePayCycle(
+            anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay),
+            frequency = paycheckConfig.frequency,
+            currentDate = referenceDate
+        )
+        val cycleStartEpoch = cycle.startDate.toEpochDay()
+        val cycleEndEpoch = cycle.endDate.toEpochDay()
+        if (cycleEndEpoch <= cycleStartEpoch) return
+
+        val week1EndEpoch = if (paycheckConfig.frequency == PayFrequency.WEEKLY) {
+            cycleEndEpoch
+        } else {
+            minOf(cycleEndEpoch, cycleStartEpoch + 7L)
+        }
+        val week2StartEpoch = week1EndEpoch
+        val week2EndEpoch = cycleEndEpoch
+
+        val punches = wageDao.getPunchesInRangeSync(cycleStartEpoch, cycleEndEpoch)
+            .filter {
+                ShiftStatus.fromString(it.status) == ShiftStatus.CLOCKED_OUT &&
+                    it.clockInTime != null &&
+                    it.clockOutTime != null
+            }
+
+        val week1Punches = punches.filter { it.shiftDateEpochDay in cycleStartEpoch until week1EndEpoch }
+        val week2Punches = if (week2EndEpoch > week2StartEpoch) {
+            punches.filter { it.shiftDateEpochDay in week2StartEpoch until week2EndEpoch }
+        } else {
+            emptyList()
+        }
+
+        val current = _wageConfig.value
+        val newWeek1Hours = when {
+            week1Punches.isNotEmpty() ->
+                roundHours(week1Punches.sumOf { computeNetWorkedMillis(it) } / MILLIS_PER_HOUR)
+            affectedEpochDay != null && affectedEpochDay in cycleStartEpoch until week1EndEpoch -> 0.0
+            else -> current.week1Hours
+        }
+        val newWeek2Hours = when {
+            paycheckConfig.frequency == PayFrequency.WEEKLY -> current.week2Hours
+            week2Punches.isNotEmpty() ->
+                roundHours(week2Punches.sumOf { computeNetWorkedMillis(it) } / MILLIS_PER_HOUR)
+            affectedEpochDay != null && affectedEpochDay in week2StartEpoch until week2EndEpoch -> 0.0
+            else -> current.week2Hours
+        }
+
+        val updated = current.copy(
+            week1Hours = newWeek1Hours,
+            week2Hours = newWeek2Hours
+        )
+        saveWageConfig(updated, refreshWidgets = refreshWidgets)
+    }
+
+    private fun roundHours(hours: Double): Double =
+        (maxOf(0.0, hours) * 100.0).roundToLong() / 100.0
+
+    private fun WageConfig.toPayPeriodEntity(): PayPeriodWageEntity = PayPeriodWageEntity(
+        hourlyWage = hourlyWage,
+        overtimeMultiplier = overtimeMultiplier,
+        estimatedDeductionPercent = estimatedDeductionPercent,
+        standardWeeklyHours = standardWeeklyHours,
+        week1Hours = week1Hours,
+        week2Hours = week2Hours,
+        week1HolidayHours = week1HolidayHours,
+        week2HolidayHours = week2HolidayHours,
+        holidayPayMultiplier = holidayPayMultiplier,
+        holidayPayRate = holidayPayRate,
+        week1HolidayBonusAmount = week1HolidayBonusAmount,
+        week2HolidayBonusAmount = week2HolidayBonusAmount,
+        isPaycheckVerified = isPaycheckVerified,
+        verifiedNetPay = verifiedNetPay,
+        lastVerifiedEpochDay = lastVerifiedEpochDay,
+        autoSyncPaycheckPlanner = autoSyncPaycheckPlanner,
+        updatedAtMillis = System.currentTimeMillis()
+    )
 
     private fun loadWageConfig(): WageConfig {
         val wage = prefs.getFloat(KEY_HOURLY_WAGE, 25f).toDouble()
@@ -90,6 +430,13 @@ class WageRepository @Inject constructor(
         val lastEpochRaw = prefs.getLong(KEY_LAST_VERIFIED_EPOCH, 0L)
         val lastEpoch = if (lastEpochRaw > 0L) lastEpochRaw else null
         val autoSync = prefs.getBoolean(KEY_AUTO_SYNC, true)
+        val holidayMult = prefs.getFloat(KEY_HOLIDAY_MULTIPLIER, 1.5f).toDouble()
+        val holidayRateRaw = prefs.getFloat(KEY_HOLIDAY_RATE, -1f)
+        val holidayRate = if (holidayRateRaw > 0f) holidayRateRaw.toDouble() else null
+        val w1HolidayHours = prefs.getFloat(KEY_WEEK1_HOLIDAY_HOURS, 0f).toDouble()
+        val w2HolidayHours = prefs.getFloat(KEY_WEEK2_HOLIDAY_HOURS, 0f).toDouble()
+        val w1HolidayBonus = prefs.getFloat(KEY_WEEK1_HOLIDAY_BONUS, 0f).toDouble()
+        val w2HolidayBonus = prefs.getFloat(KEY_WEEK2_HOLIDAY_BONUS, 0f).toDouble()
 
         return WageConfig(
             hourlyWage = wage,
@@ -101,7 +448,13 @@ class WageRepository @Inject constructor(
             isPaycheckVerified = isVerified,
             verifiedNetPay = verifiedNet,
             lastVerifiedEpochDay = lastEpoch,
-            autoSyncPaycheckPlanner = autoSync
+            autoSyncPaycheckPlanner = autoSync,
+            holidayPayMultiplier = holidayMult,
+            holidayPayRate = holidayRate,
+            week1HolidayHours = w1HolidayHours,
+            week2HolidayHours = w2HolidayHours,
+            week1HolidayBonusAmount = w1HolidayBonus,
+            week2HolidayBonusAmount = w2HolidayBonus
         )
     }
 }

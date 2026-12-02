@@ -142,4 +142,79 @@ class TravelModelsTest {
         assertEquals(1, summary.reimbursableTransactions.size)
         assertEquals("tx-work", summary.reimbursableTransactions.first().id)
     }
+
+    @Test
+    fun payPeriodTravelCompensation_combinesPerDiemAndBonusIntoPaycheckBreakdown() {
+        val cycleStart = LocalDate.of(2026, 3, 6)
+        val cycleEnd = LocalDate.of(2026, 3, 20)
+        val activeWeek1 = TravelWeekEntity(
+            id = "tw1",
+            weekStartEpochDay = LocalDate.of(2026, 3, 8).toEpochDay(),
+            weekLabel = "Mar 8 – Mar 14",
+            daysOut = 5,
+            perDiemDailyRate = 60.0, // 300.0
+            weeklyBonusRate = 50.0,
+            bonusMode = TravelBonusMode.PER_DAY_OUT.name, // 250.0
+            targetDaysForFullBonus = 5,
+            isPaidOut = false,
+            isIncludedInPaycheck = true,
+            payPeriodStartEpochDay = cycleStart.toEpochDay()
+        )
+        val paidOutWeek = activeWeek1.copy(
+            id = "tw-paid",
+            isPaidOut = true
+        )
+        val nextCycleWeek = activeWeek1.copy(
+            id = "tw-next",
+            weekStartEpochDay = LocalDate.of(2026, 3, 22).toEpochDay(),
+            payPeriodStartEpochDay = cycleEnd.toEpochDay()
+        )
+
+        val comp = TravelCalculator.calculatePayPeriodCompensation(
+            weeks = listOf(activeWeek1, paidOutWeek, nextCycleWeek),
+            config = TravelPayConfig(includeActiveTravelIncomeInPaycheck = true),
+            cycleStartDate = cycleStart,
+            cycleEndDate = cycleEnd
+        )
+
+        assertEquals(300.0, comp.perDiemTotal, 0.001)
+        assertEquals(250.0, comp.bonusTotal, 0.001)
+        assertEquals(550.0, comp.totalExtraIncome, 0.001)
+        assertEquals(5, comp.activeDaysOut)
+        assertEquals(1, comp.matchedWeeksCount)
+
+        val wageCfg = WageConfig(
+            hourlyWage = 25.0,
+            estimatedDeductionPercent = 20.0,
+            week1Hours = 42.0, // 40*25 + 2*37.5 = 1075
+            week2Hours = 40.0, // 1000
+            week1HolidayHours = 8.0 // 8*37.5 = 300
+        )
+        val wageEst = WageCalculator.calculateEstimate(wageCfg, PayFrequency.BI_WEEKLY)
+        // wage gross = 2375.0, net = 1900.0
+        val breakdown = PaycheckCalculator.calculateBreakdown(
+            bills = emptyList(),
+            debts = emptyList(),
+            config = PaycheckConfig(
+                frequency = PayFrequency.BI_WEEKLY,
+                typicalTakeHomePay = 1800.0,
+                anchorPayDateEpochDay = cycleStart.toEpochDay()
+            ),
+            currentDate = LocalDate.of(2026, 3, 10),
+            currentTakeHomePay = wageEst.effectiveTakeHomePay + comp.totalExtraIncome,
+            baselineTakeHomePay = 1600.0,
+            wageEstimate = wageEst,
+            travelCompensation = comp
+        )
+
+        assertEquals(1375.0, breakdown.week1GrossPay, 0.01)
+        assertEquals(1000.0, breakdown.week2GrossPay, 0.01)
+        assertEquals(8.0, breakdown.holidayHoursTotal, 0.01)
+        assertEquals(300.0, breakdown.holidayPayTotal, 0.01)
+        assertEquals(300.0, breakdown.travelPerDiemTotal, 0.01)
+        assertEquals(250.0, breakdown.travelBonusTotal, 0.01)
+        assertEquals(550.0, breakdown.travelCompensationTotal, 0.01)
+        // combinedAnticipatedPayout = regular + OT + holiday + per diem + bonus = 2375 + 550 = 2925
+        assertEquals(2925.0, breakdown.combinedAnticipatedPayout, 0.01)
+    }
 }

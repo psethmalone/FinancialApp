@@ -72,7 +72,50 @@ data class TravelDashboardSummary(
     val reimbursedTotal: Double = 0.0
 )
 
+data class PayPeriodTravelCompensation(
+    val perDiemTotal: Double = 0.0,
+    val bonusTotal: Double = 0.0,
+    val totalExtraIncome: Double = perDiemTotal + bonusTotal,
+    val activeDaysOut: Int = 0,
+    val matchedWeeksCount: Int = 0
+)
+
 object TravelCalculator {
+
+    fun calculatePayPeriodCompensation(
+        weeks: List<TravelWeekEntity>,
+        config: TravelPayConfig,
+        cycleStartDate: java.time.LocalDate? = null,
+        cycleEndDate: java.time.LocalDate? = null
+    ): PayPeriodTravelCompensation {
+        if (!config.includeActiveTravelIncomeInPaycheck) {
+            return PayPeriodTravelCompensation()
+        }
+        val cycleStartEpoch = cycleStartDate?.toEpochDay()
+        val cycleEndEpoch = cycleEndDate?.toEpochDay()
+        val includedWeeks = weeks.filter { week ->
+            if (week.isPaidOut || !week.isIncludedInPaycheck) return@filter false
+            when {
+                cycleStartEpoch != null && week.payPeriodStartEpochDay != null ->
+                    week.payPeriodStartEpochDay == cycleStartEpoch
+                cycleEndEpoch != null ->
+                    week.weekStartEpochDay < cycleEndEpoch
+                else -> true
+            }
+        }
+        if (includedWeeks.isEmpty()) return PayPeriodTravelCompensation()
+
+        val breakdowns = includedWeeks.map { calculateWeekBreakdown(it) }
+        val perDiem = breakdowns.sumOf { it.perDiemTotal }
+        val bonus = breakdowns.sumOf { it.weeklyBonusTotal }
+        return PayPeriodTravelCompensation(
+            perDiemTotal = perDiem,
+            bonusTotal = bonus,
+            totalExtraIncome = perDiem + bonus,
+            activeDaysOut = breakdowns.sumOf { it.clampedDaysOut },
+            matchedWeeksCount = breakdowns.size
+        )
+    }
 
     fun calculateWeekBreakdown(week: TravelWeekEntity): TravelWeekBreakdown {
         val days = week.daysOut.coerceIn(0, 7)

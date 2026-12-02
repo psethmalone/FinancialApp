@@ -17,7 +17,8 @@ data class TravelWeekEntity(
     val isIncludedInPaycheck: Boolean = true,
     val isPaidOut: Boolean = false,
     val notes: String? = null,
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val payPeriodStartEpochDay: Long? = null
 )
 
 @Entity(tableName = "refundable_expenses")
