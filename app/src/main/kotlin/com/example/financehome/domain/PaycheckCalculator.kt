@@ -33,7 +33,9 @@ object PaycheckCalculator {
         currentTakeHomePay: Double = config.typicalTakeHomePay,
         baselineTakeHomePay: Double = config.typicalTakeHomePay,
         isCurrentPeriodOvertime: Boolean = false,
-        currentPeriodOvertimeHours: Double = 0.0
+        currentPeriodOvertimeHours: Double = 0.0,
+        availableCashBuffer: Double = 0.0,
+        occurrences: List<BillOccurrenceEntity> = emptyList()
     ): PaycheckBreakdown {
         val totalMonthlyBills = bills.sumOf { it.amount }
         val totalMonthlyDebtMinimums = debts.sumOf { it.minimumPayment }
@@ -50,16 +52,25 @@ object PaycheckCalculator {
         val baselineSafeToSpend = baselineTakeHomePay - perPaycheckReserve
         val effectiveIsCurrentPeriodOvertime = isCurrentPeriodOvertime || (currentTakeHomePay > baselineTakeHomePay + 0.01)
 
-        // Anchor payday & upcoming pay dates
+        // Anchor payday & upcoming effective pay dates (advancing past already-deposited holiday early paydays)
         val anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay)
-        val nominalCurrentPayDate = calculateNextPayDate(anchorPayDate, config.frequency, currentDate)
-        val currentPayDate = BankHolidayUtil.adjustPayDateForBankHoliday(nominalCurrentPayDate)
-        val nominalFollowingPayDate = calculateFollowingPayDate(nominalCurrentPayDate, config.frequency)
-        val followingPayDate = BankHolidayUtil.adjustPayDateForBankHoliday(nominalFollowingPayDate)
+        val (nominalCurrentPayDate, currentPayDate) = calculateNextEffectivePayDate(anchorPayDate, config.frequency, currentDate)
+        val nominalFollowingPayDate = calculateFollowingPayDate(nominalCurrentPayDate, config.frequency, anchorPayDate.dayOfMonth)
+        val followingPayDate = adjustPayDateForSchedule(nominalFollowingPayDate, anchorPayDate, config.frequency)
         val daysUntilPay = ChronoUnit.DAYS.between(currentDate, currentPayDate).coerceAtLeast(0)
 
-        // Obligations (bills + debts) due in this exact pay window [currentPayDate, followingPayDate)
-        val obligationsDueInPeriod = getScheduledObligationsInWindow(bills, debts, currentPayDate, followingPayDate)
+        // Obligations (bills + debts) due in this exact pay window
+        val obligationsDueInPeriod = getScheduledObligationsForPeriod(
+            bills = bills,
+            debts = debts,
+            nominalStart = nominalCurrentPayDate,
+            nominalEnd = nominalFollowingPayDate,
+            effectiveStart = currentPayDate,
+            effectiveEnd = followingPayDate,
+            frequency = config.frequency,
+            currentDate = currentDate,
+            occurrences = occurrences
+        )
         val windowBillsTotal = obligationsDueInPeriod.filter { it.type == ObligationType.BILL }.sumOf { it.amount }
         val windowDebtsTotal = obligationsDueInPeriod.filter { it.type == ObligationType.DEBT }.sumOf { it.amount }
         val windowObligationsTotal = windowBillsTotal + windowDebtsTotal
@@ -88,7 +99,11 @@ object PaycheckCalculator {
             frequency = config.frequency,
             currentTakeHomePay = currentTakeHomePay,
             baselineTakeHomePay = baselineTakeHomePay,
-            periodCount = 3
+            periodCount = 3,
+            availableCashBuffer = availableCashBuffer,
+            preferredAnchorDay = anchorPayDate.dayOfMonth,
+            anchorPayDate = anchorPayDate,
+            occurrences = occurrences
         )
 
         // Current pay period safe to spend (incorporates current hours/overtime/verified pay)
@@ -198,27 +213,78 @@ object PaycheckCalculator {
         }
     }
 
+    fun adjustPayDateForSchedule(
+        nominalDate: LocalDate,
+        anchorPayDate: LocalDate,
+        frequency: PayFrequency
+    ): LocalDate {
+        val isFixedWeekendSchedule = (frequency == PayFrequency.WEEKLY || frequency == PayFrequency.BI_WEEKLY) &&
+            (anchorPayDate.dayOfWeek == DayOfWeek.SATURDAY || anchorPayDate.dayOfWeek == DayOfWeek.SUNDAY)
+        return if (isFixedWeekendSchedule) {
+            if (BankHolidayUtil.isBankHoliday(nominalDate)) {
+                var d = nominalDate.minusDays(1)
+                while (!BankHolidayUtil.isBankingBusinessDay(d)) d = d.minusDays(1)
+                d
+            } else {
+                nominalDate
+            }
+        } else {
+            BankHolidayUtil.adjustPayDateForBankHoliday(nominalDate)
+        }
+    }
+
     /**
-     * Calculates the pay date following `payDate`.
+     * Returns (nominalPayDate, effectivePayDate) such that `effectivePayDate >= currentDate`,
+     * avoiding stale dates in the past when a weekend/holiday backward shift already settled yesterday.
      */
-    fun calculateFollowingPayDate(payDate: LocalDate, frequency: PayFrequency): LocalDate {
+    fun calculateNextEffectivePayDate(
+        anchorPayDate: LocalDate,
+        frequency: PayFrequency,
+        currentDate: LocalDate = LocalDate.now()
+    ): Pair<LocalDate, LocalDate> {
+        var nominal = calculateNextPayDate(anchorPayDate, frequency, currentDate)
+        var effective = adjustPayDateForSchedule(nominal, anchorPayDate, frequency)
+        var guard = 0
+        while (effective.isBefore(currentDate) && guard < 4) {
+            nominal = calculateFollowingPayDate(nominal, frequency, anchorPayDate.dayOfMonth)
+            effective = adjustPayDateForSchedule(nominal, anchorPayDate, frequency)
+            guard++
+        }
+        return nominal to effective
+    }
+
+    /**
+     * Calculates the pay date following `payDate`, preserving original month-end anchor days across short months.
+     */
+    fun calculateFollowingPayDate(
+        payDate: LocalDate,
+        frequency: PayFrequency,
+        preferredAnchorDay: Int? = null
+    ): LocalDate {
         return when (frequency) {
             PayFrequency.BI_WEEKLY -> payDate.plusDays(14)
             PayFrequency.WEEKLY -> payDate.plusDays(7)
             PayFrequency.SEMI_MONTHLY -> {
-                val anchorDay = payDate.dayOfMonth
-                if (anchorDay <= 15) {
-                    val second = (anchorDay + 15).coerceAtMost(payDate.lengthOfMonth())
-                    payDate.withDayOfMonth(second)
+                val baseDay = preferredAnchorDay ?: payDate.dayOfMonth
+                val secondDay = if (baseDay <= 15) {
+                    (baseDay + 15).coerceAtMost(30)
+                } else {
+                    (baseDay - 15).coerceAtLeast(1)
+                }
+                val d1 = minOf(baseDay, secondDay)
+                val d2 = maxOf(baseDay, secondDay)
+                val thisMonthSecond = minOf(d2, payDate.lengthOfMonth())
+                if (payDate.dayOfMonth < thisMonthSecond) {
+                    payDate.withDayOfMonth(thisMonthSecond)
                 } else {
                     val nextMonth = payDate.plusMonths(1)
-                    val first = (anchorDay - 15).coerceAtLeast(1)
-                    nextMonth.withDayOfMonth(minOf(first, nextMonth.lengthOfMonth()))
+                    nextMonth.withDayOfMonth(minOf(d1, nextMonth.lengthOfMonth()))
                 }
             }
             PayFrequency.MONTHLY -> {
+                val targetDay = preferredAnchorDay ?: payDate.dayOfMonth
                 val nextMonth = payDate.plusMonths(1)
-                nextMonth.withDayOfMonth(minOf(payDate.dayOfMonth, nextMonth.lengthOfMonth()))
+                nextMonth.withDayOfMonth(minOf(targetDay, nextMonth.lengthOfMonth()))
             }
         }
     }
@@ -226,26 +292,39 @@ object PaycheckCalculator {
     /**
      * Calculates the pay date preceding `payDate`.
      */
-    fun calculatePreviousPayDate(payDate: LocalDate, frequency: PayFrequency): LocalDate {
+    fun calculatePreviousPayDate(
+        payDate: LocalDate,
+        frequency: PayFrequency,
+        preferredAnchorDay: Int? = null
+    ): LocalDate {
         return when (frequency) {
             PayFrequency.BI_WEEKLY -> payDate.minusDays(14)
             PayFrequency.WEEKLY -> payDate.minusDays(7)
             PayFrequency.SEMI_MONTHLY -> {
-                val day = payDate.dayOfMonth
-                if (day > 15) {
-                    val first = (day - 15).coerceAtLeast(1)
-                    payDate.withDayOfMonth(first)
-                } else if (day == 15) {
-                    payDate.withDayOfMonth(1)
+                val baseDay = preferredAnchorDay ?: payDate.dayOfMonth
+                val secondDay = if (baseDay <= 15) {
+                    (baseDay + 15).coerceAtMost(30)
+                } else {
+                    (baseDay - 15).coerceAtLeast(1)
+                }
+                val d1 = minOf(baseDay, secondDay)
+                val d2 = maxOf(baseDay, secondDay)
+                val thisMonthSecond = minOf(d2, payDate.lengthOfMonth())
+                if (payDate.dayOfMonth > d1) {
+                    if (payDate.dayOfMonth > thisMonthSecond) {
+                        payDate.withDayOfMonth(thisMonthSecond)
+                    } else {
+                        payDate.withDayOfMonth(minOf(d1, payDate.lengthOfMonth()))
+                    }
                 } else {
                     val prevMonth = payDate.minusMonths(1)
-                    val second = (day + 15).coerceAtMost(prevMonth.lengthOfMonth())
-                    prevMonth.withDayOfMonth(second)
+                    prevMonth.withDayOfMonth(minOf(d2, prevMonth.lengthOfMonth()))
                 }
             }
             PayFrequency.MONTHLY -> {
+                val targetDay = preferredAnchorDay ?: payDate.dayOfMonth
                 val prevMonth = payDate.minusMonths(1)
-                prevMonth.withDayOfMonth(minOf(payDate.dayOfMonth, prevMonth.lengthOfMonth()))
+                prevMonth.withDayOfMonth(minOf(targetDay, prevMonth.lengthOfMonth()))
             }
         }
     }
@@ -370,7 +449,10 @@ object PaycheckCalculator {
         alertConfig: SpendingAlertConfig,
         currentDate: LocalDate = LocalDate.now(),
         cycleStartDate: LocalDate? = null,
-        nextPayDate: LocalDate? = null
+        nextPayDate: LocalDate? = null,
+        currentCashBalance: Double? = null,
+        unpaidCycleObligations: Double? = null,
+        availableBufferCushion: Double = 0.0
     ): SafeToSpendStatus {
         val anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay)
         val cycle = if (cycleStartDate != null && nextPayDate != null) {
@@ -381,7 +463,25 @@ object PaycheckCalculator {
         val effectiveCycleStart = cycle.startDate
         val effectiveNextPayDate = cycle.endDate
 
-        val initialCushion = breakdown.currentSafeToSpend
+        val rawInitialCushion = breakdown.currentSafeToSpend
+        val rawRemaining = rawInitialCushion - spentThisCycle
+        val remainingObls = unpaidCycleObligations ?: breakdown.unpaidWindowObligationsTotal
+        val cycleActualSurplus = breakdown.currentTakeHomePay - remainingObls
+        val bufferPostObligationHeadroom = currentCashBalance?.let {
+            it - remainingObls - alertConfig.lowCushionThreshold
+        }
+
+        val initialCushion = if (
+            rawRemaining < 0.0 &&
+            availableBufferCushion > 0.0 &&
+            (bufferPostObligationHeadroom == null || bufferPostObligationHeadroom >= 0.0) &&
+            cycleActualSurplus + availableBufferCushion >= spentThisCycle
+        ) {
+            rawInitialCushion + minOf(availableBufferCushion, maxOf(0.0, spentThisCycle - rawInitialCushion))
+        } else {
+            rawInitialCushion
+        }
+
         val remaining = initialCushion - spentThisCycle
         val isDeficit = remaining < 0.0
         val isLowWarning = !isDeficit && remaining <= alertConfig.lowCushionThreshold
@@ -553,31 +653,40 @@ object PaycheckCalculator {
         debts: List<Debt>,
         startDate: LocalDate,
         endDate: LocalDate,
-        currentDate: LocalDate = LocalDate.now()
+        currentDate: LocalDate = LocalDate.now(),
+        occurrences: List<BillOccurrenceEntity> = emptyList()
     ): List<UpcomingObligationItem> {
         val scheduled = mutableListOf<UpcomingObligationItem>()
+        val monthsInSpan = mutableListOf<YearMonth>()
+        var ymCursor = YearMonth.from(startDate)
+        val endYm = YearMonth.from(endDate)
+        while (!ymCursor.isAfter(endYm)) {
+            monthsInSpan.add(ymCursor)
+            ymCursor = ymCursor.plusMonths(1)
+        }
 
-        // 1. Process Bills
+        // 1. Process Bills (supporting MONTHLY, BI_WEEKLY, WEEKLY, YEARLY)
         for (bill in bills) {
-            var curr = startDate
-            while (curr.isBefore(endDate)) {
-                val effectiveDueDay = minOf(bill.dueDayOfMonth, curr.lengthOfMonth())
-                if (curr.dayOfMonth == effectiveDueDay) {
-                    scheduled.add(
-                        UpcomingObligationItem(
-                            id = bill.id,
-                            name = bill.name,
-                            amount = bill.amount,
-                            dueDayOfMonth = bill.dueDayOfMonth,
-                            dueDate = curr,
-                            type = ObligationType.BILL,
-                            isPaid = bill.isPaidForDate(curr, currentDate),
-                            subtitle = bill.category,
-                            originalBill = bill
-                        )
+            val dueDates = monthsInSpan
+                .flatMap { ym -> bill.getDueDatesInMonth(ym.year, ym.monthValue) }
+                .distinct()
+                .filter { !it.isBefore(startDate) && it.isBefore(endDate) }
+                .sorted()
+            for (dueDate in dueDates) {
+                val occPaid = occurrences.isBillPaidForDate(bill.id, dueDate)
+                scheduled.add(
+                    UpcomingObligationItem(
+                        id = bill.id,
+                        name = bill.name,
+                        amount = bill.amount,
+                        dueDayOfMonth = bill.dueDayOfMonth,
+                        dueDate = dueDate,
+                        type = ObligationType.BILL,
+                        isPaid = occPaid ?: bill.isPaidForDate(dueDate, currentDate),
+                        subtitle = bill.category,
+                        originalBill = bill
                     )
-                }
-                curr = curr.plusDays(1)
+                )
             }
         }
 
@@ -647,6 +756,30 @@ object PaycheckCalculator {
      * The future check's safe-to-spend is brought up to $0.00 (covered), and the prior check's safe-to-spend
      * is reduced by the reserved amount so the user cannot overspend and be left stranded.
      */
+    /**
+     * Resolves scheduled obligations for a pay period.
+     * For MONTHLY pay schedules, holiday-shifted effective boundaries can span > 31 days
+     * (e.g. Dec 31 .. Feb 1 when Jan 1 shifts to Dec 31); using [nominalStart, nominalEnd)
+     * prevents double-counting day-30/31 bills or dropping month-end obligations across boundaries.
+     */
+    private fun getScheduledObligationsForPeriod(
+        bills: List<Bill>,
+        debts: List<Debt>,
+        nominalStart: LocalDate,
+        nominalEnd: LocalDate,
+        effectiveStart: LocalDate,
+        effectiveEnd: LocalDate,
+        frequency: PayFrequency,
+        currentDate: LocalDate = LocalDate.now(),
+        occurrences: List<BillOccurrenceEntity> = emptyList()
+    ): List<UpcomingObligationItem> {
+        return if (frequency == PayFrequency.MONTHLY) {
+            getScheduledObligationsInWindow(bills, debts, nominalStart, nominalEnd, currentDate, occurrences)
+        } else {
+            getScheduledObligationsInWindow(bills, debts, effectiveStart, effectiveEnd, currentDate, occurrences)
+        }
+    }
+
     fun projectUpcomingPayPeriods(
         bills: List<Bill>,
         debts: List<Debt> = emptyList(),
@@ -654,7 +787,11 @@ object PaycheckCalculator {
         frequency: PayFrequency,
         currentTakeHomePay: Double,
         baselineTakeHomePay: Double,
-        periodCount: Int = 3
+        periodCount: Int = 3,
+        availableCashBuffer: Double = 0.0,
+        preferredAnchorDay: Int? = null,
+        anchorPayDate: LocalDate = firstPayDate,
+        occurrences: List<BillOccurrenceEntity> = emptyList()
     ): List<PayPeriodSchedule> {
         val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)
 
@@ -672,32 +809,25 @@ object PaycheckCalculator {
 
         val rawPeriods = mutableListOf<RawPeriod>()
         var nominalStart = firstPayDate
-        val isAnchorWeekend = firstPayDate.dayOfWeek == DayOfWeek.SATURDAY || firstPayDate.dayOfWeek == DayOfWeek.SUNDAY
+        val effectiveAnchorDay = preferredAnchorDay ?: anchorPayDate.dayOfMonth
 
         for (i in 0 until periodCount) {
             val isCurrent = (i == 0)
             val takeHome = if (isCurrent) currentTakeHomePay else baselineTakeHomePay
-            val nominalNext = calculateFollowingPayDate(nominalStart, frequency)
-            val effectiveStart = if (isAnchorWeekend) {
-                if (BankHolidayUtil.isBankHoliday(nominalStart)) {
-                    var d = nominalStart.minusDays(1)
-                    while (!BankHolidayUtil.isBankingBusinessDay(d)) d = d.minusDays(1)
-                    d
-                } else nominalStart
-            } else {
-                BankHolidayUtil.adjustPayDateForBankHoliday(nominalStart)
-            }
-            val effectiveNext = if (isAnchorWeekend) {
-                if (BankHolidayUtil.isBankHoliday(nominalNext)) {
-                    var d = nominalNext.minusDays(1)
-                    while (!BankHolidayUtil.isBankingBusinessDay(d)) d = d.minusDays(1)
-                    d
-                } else nominalNext
-            } else {
-                BankHolidayUtil.adjustPayDateForBankHoliday(nominalNext)
-            }
+            val nominalNext = calculateFollowingPayDate(nominalStart, frequency, effectiveAnchorDay)
+            val effectiveStart = adjustPayDateForSchedule(nominalStart, anchorPayDate, frequency)
+            val effectiveNext = adjustPayDateForSchedule(nominalNext, anchorPayDate, frequency)
 
-            val windowObligations = getScheduledObligationsInWindow(bills, debts, effectiveStart, effectiveNext)
+            val windowObligations = getScheduledObligationsForPeriod(
+                bills = bills,
+                debts = debts,
+                nominalStart = nominalStart,
+                nominalEnd = nominalNext,
+                effectiveStart = effectiveStart,
+                effectiveEnd = effectiveNext,
+                frequency = frequency,
+                occurrences = occurrences
+            )
             val totalObligations = windowObligations.sumOf { it.amount }
             val unpaidTotalObligations = windowObligations.filter { !it.isPaid }.sumOf { it.amount }
 
@@ -759,12 +889,14 @@ object PaycheckCalculator {
             }
         }
 
-        // Phase 3: Sequential Forward Pass — Deficit Carry-Forward & Zero Safe-to-Spend enforcement
-        // Any unfunded deficit from period i carries forward into period i+1.
+        // Phase 3: Sequential Forward Pass — Existing Buffer Cushion + Deficit Carry-Forward & Zero Safe-to-Spend enforcement
+        // Any shortfall covered by existing cash buffer above threshold does NOT create a phantom deficit.
         val adjustedSafeArray = DoubleArray(periodCount) { 0.0 }
         val unfundedDeficitArray = DoubleArray(periodCount) { 0.0 }
         val carriedOverDeficitArray = DoubleArray(periodCount) { 0.0 }
+        val coveredByBufferArray = DoubleArray(periodCount) { 0.0 }
         var carriedForward = 0.0
+        var remainingBufferCushion = availableCashBuffer.coerceAtLeast(0.0)
 
         for (i in 0 until periodCount) {
             val p = rawPeriods[i]
@@ -778,11 +910,20 @@ object PaycheckCalculator {
             val cashAfterObligations = startingCash - p.unpaidTotalObligations
 
             if (cashAfterObligations < 0.0) {
-                // Deficit! Total available cannot cover obligations.
-                // Enforce zero safe-to-spend: all remaining cash goes toward bills.
+                val shortfall = -cashAfterObligations
+                val absorbedByBuffer = minOf(remainingBufferCushion, shortfall)
+                remainingBufferCushion -= absorbedByBuffer
+                coveredByBufferArray[i] = absorbedByBuffer
+                val residualShortfall = shortfall - absorbedByBuffer
+
                 adjustedSafeArray[i] = 0.0
-                unfundedDeficitArray[i] = cashAfterObligations // e.g. -400.0
-                carriedForward = -cashAfterObligations // carry forward 400.0 to next check
+                if (residualShortfall > 0.001) {
+                    unfundedDeficitArray[i] = -residualShortfall
+                    carriedForward = residualShortfall
+                } else {
+                    unfundedDeficitArray[i] = 0.0
+                    carriedForward = 0.0
+                }
             } else {
                 // Surplus! Deduct reserve held for future periods
                 val safeRemaining = (cashAfterObligations - reserveHeld).coerceAtLeast(0.0)
@@ -800,11 +941,15 @@ object PaycheckCalculator {
             val coveredDeficit = coveredDeficitByPrior[i]
             val unfunded = unfundedDeficitArray[i]
             val carriedOver = carriedOverDeficitArray[i]
+            val coveredByBuffer = coveredByBufferArray[i]
             val safe = adjustedSafeArray[i]
 
             val note = when {
                 unfunded < -0.001 -> {
                     "(Unfunded deficit ${currencyFormat.format(unfunded)})"
+                }
+                coveredByBuffer > 0.001 -> {
+                    "(+${currencyFormat.format(coveredByBuffer)} covered by buffer)"
                 }
                 reserveHeld > 0.001 -> {
                     val targets = fundingBreakdown[i]
@@ -951,7 +1096,8 @@ object PaycheckCalculator {
         config: PaycheckConfig,
         anchorPayDate: LocalDate,
         currentTakeHomePay: Double = config.typicalTakeHomePay,
-        currentDate: LocalDate = LocalDate.now()
+        currentDate: LocalDate = LocalDate.now(),
+        occurrences: List<BillOccurrenceEntity> = emptyList()
     ): MonthlyGlimpse {
         val payDays = getPayDatesForMonth(year, month, anchorPayDate, config.frequency)
         val isCurrentMonth = currentDate.year == year && currentDate.monthValue == month
@@ -965,17 +1111,23 @@ object PaycheckCalculator {
             payDays.size * config.typicalTakeHomePay
         }
 
-        val totalBills = bills.sumOf { it.amount }
+        val totalBills = bills.sumOf { bill ->
+            bill.getDueDatesInMonth(year, month).size * bill.amount
+        }
         val totalDebts = debts.filter { it.currentBalance > 0.0 }.sumOf { it.minimumPayment }
         val totalObligations = totalBills + totalDebts
         val netSurplus = estimatedIncome - totalObligations
 
         val daysInMonth = YearMonth.of(year, month).lengthOfMonth()
-        val unpaidBills = bills.filter {
-            val dueDay = minOf(it.dueDayOfMonth, daysInMonth)
-            val dueDate = LocalDate.of(year, month, dueDay)
-            !it.isPaidForDate(dueDate, currentDate)
-        }.sumOf { it.amount }
+        val unpaidBills = bills.sumOf { bill ->
+            val dueDates = bill.getDueDatesInMonth(year, month)
+            val unpaidCount = dueDates.count { dueDate ->
+                val isPaid = occurrences.isBillPaidForDate(bill.id, dueDate)
+                    ?: bill.isPaidForDate(dueDate, currentDate)
+                !isPaid
+            }
+            unpaidCount * bill.amount
+        }
 
         val unpaidDebts = debts.filter {
             val dueDay = minOf(it.dueDayOfMonth, daysInMonth)
@@ -1018,7 +1170,8 @@ object PaycheckCalculator {
         targetMonthOffset: Int,
         currentDate: LocalDate = LocalDate.now(),
         occurrences: List<BillOccurrenceEntity> = emptyList(),
-        paidOccurrenceEpochDays: Set<Long> = emptySet()
+        paidOccurrenceEpochDays: Set<Long> = emptySet(),
+        lowBufferThreshold: Double = 250.0
     ): MultiMonthOutlookResult {
         var runningBuffer = currentBalance
         val startYm = YearMonth.from(currentDate)
@@ -1059,28 +1212,28 @@ object PaycheckCalculator {
             // 2. Bills & Debts in this month
             val obligationEvents = mutableListOf<MonthlyEventItem>()
             for (bill in bills) {
-                val dueDay = minOf(bill.dueDayOfMonth, daysInMonth)
-                val dueDate = LocalDate.of(year, month, dueDay)
-                val isPaid = occurrences.isBillPaidForDate(bill.id, dueDate)
-                    ?: if (paidOccurrenceEpochDays.isNotEmpty()) {
-                        paidOccurrenceEpochDays.contains(dueDate.toEpochDay())
-                    } else {
-                        bill.isPaidForDate(dueDate, currentDate)
-                    }
-                val isConsideredPaid = if (isCurrentMonth) isPaid else false
-                obligationEvents.add(
-                    MonthlyEventItem(
-                        id = "bill_${bill.id}_${dueDate}",
-                        title = bill.name,
-                        subtitle = bill.category,
-                        date = dueDate,
-                        amount = bill.amount,
-                        isIncome = false,
-                        isPaid = isConsideredPaid,
-                        originalBill = bill,
-                        originalDebt = null
+                for (dueDate in bill.getDueDatesInMonth(year, month)) {
+                    val isPaid = occurrences.isBillPaidForDate(bill.id, dueDate)
+                        ?: if (occurrences.isEmpty() && paidOccurrenceEpochDays.isNotEmpty()) {
+                            paidOccurrenceEpochDays.contains(dueDate.toEpochDay())
+                        } else {
+                            bill.isPaidForDate(dueDate, currentDate)
+                        }
+                    val isConsideredPaid = if (isCurrentMonth) isPaid else false
+                    obligationEvents.add(
+                        MonthlyEventItem(
+                            id = "bill_${bill.id}_${dueDate}",
+                            title = bill.name,
+                            subtitle = bill.category,
+                            date = dueDate,
+                            amount = bill.amount,
+                            isIncome = false,
+                            isPaid = isConsideredPaid,
+                            originalBill = bill,
+                            originalDebt = null
+                        )
                     )
-                )
+                }
             }
 
             for (debt in debts) {
@@ -1109,17 +1262,17 @@ object PaycheckCalculator {
             val remainingBills = if (isCurrentMonth) {
                 obligationEvents.filter { !it.isPaid }.sumOf { it.amount }
             } else {
-                bills.sumOf { it.amount } +
-                        debts.filter { it.currentBalance > 0.0 }.sumOf { it.minimumPayment }
+                obligationEvents.sumOf { it.amount }
             }
 
             val startingBalanceForMonth = if (isCurrentMonth) currentBalance else runningBuffer
             val endOfMonthBuffer = startingBalanceForMonth + expectedInflows - remainingBills
 
             if (offset == targetMonthOffset) {
+                val threshold = lowBufferThreshold.coerceAtLeast(0.0)
                 val statusLevel = when {
                     endOfMonthBuffer < 0.0 -> OutlookStatusLevel.SHORTFALL
-                    endOfMonthBuffer <= 250.0 -> OutlookStatusLevel.TIGHT
+                    threshold > 0.0 && endOfMonthBuffer <= threshold -> OutlookStatusLevel.TIGHT
                     else -> OutlookStatusLevel.ON_TRACK
                 }
 
@@ -1153,26 +1306,27 @@ object PaycheckCalculator {
                     }
                     val nextObligationEvents = mutableListOf<MonthlyEventItem>()
                     for (bill in bills) {
-                        val dueDay = minOf(bill.dueDayOfMonth, nextDaysInMonth)
-                        val dueDate = LocalDate.of(nextYear, nextMonth, dueDay)
-                        val isPaid = if (paidOccurrenceEpochDays.isNotEmpty()) {
-                            paidOccurrenceEpochDays.contains(dueDate.toEpochDay())
-                        } else {
-                            false
-                        }
-                        nextObligationEvents.add(
-                            MonthlyEventItem(
-                                id = "bill_${bill.id}_${dueDate}",
-                                title = bill.name,
-                                subtitle = bill.category,
-                                date = dueDate,
-                                amount = bill.amount,
-                                isIncome = false,
-                                isPaid = isPaid,
-                                originalBill = bill,
-                                originalDebt = null
+                        for (dueDate in bill.getDueDatesInMonth(nextYear, nextMonth)) {
+                            val isPaid = occurrences.isBillPaidForDate(bill.id, dueDate)
+                                ?: if (occurrences.isEmpty() && paidOccurrenceEpochDays.isNotEmpty()) {
+                                    paidOccurrenceEpochDays.contains(dueDate.toEpochDay())
+                                } else {
+                                    bill.isPaidForDate(dueDate, currentDate)
+                                }
+                            nextObligationEvents.add(
+                                MonthlyEventItem(
+                                    id = "bill_${bill.id}_${dueDate}",
+                                    title = bill.name,
+                                    subtitle = bill.category,
+                                    date = dueDate,
+                                    amount = bill.amount,
+                                    isIncome = false,
+                                    isPaid = isPaid,
+                                    originalBill = bill,
+                                    originalDebt = null
+                                )
                             )
-                        )
+                        }
                     }
                     for (debt in debts) {
                         if (debt.currentBalance <= 0.0 || debt.minimumPayment <= 0.0) continue

@@ -93,6 +93,8 @@ sealed interface DashboardUiEvent {
     data class SelectCategory(val category: String?) : DashboardUiEvent
     data class UpdateTransactionCategory(val transaction: Transaction, val newCategory: String) : DashboardUiEvent
     data class ToggleDiscretionary(val transaction: Transaction, val isDiscretionary: Boolean) : DashboardUiEvent
+    data class ToggleReimbursable(val transaction: Transaction, val isReimbursable: Boolean) : DashboardUiEvent
+    data class SetReimbursementStatus(val transaction: Transaction, val newStatus: String) : DashboardUiEvent
     data class DeleteTransaction(val transaction: Transaction) : DashboardUiEvent
     data class DismissMissingReceiptsBanner(val markAllAsNoReceipt: Boolean = false) : DashboardUiEvent
     data class MarkNoReceiptNeeded(val transactionId: String, val noReceipt: Boolean = true) : DashboardUiEvent

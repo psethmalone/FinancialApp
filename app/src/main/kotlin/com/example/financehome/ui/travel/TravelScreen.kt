@@ -3,8 +3,14 @@ package com.example.financehome.ui.travel
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.net.Uri
 import android.widget.Toast
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -20,15 +26,23 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import coil.compose.AsyncImage
+import com.example.financehome.data.model.ReceiptItem
+import com.example.financehome.data.model.ReceiptItemCategory
 import com.example.financehome.data.model.RefundableExpenseEntity
+import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.data.model.TravelWeekEntity
 import com.example.financehome.domain.RefundableStatus
@@ -39,6 +53,8 @@ import com.example.financehome.domain.TravelWeekBreakdown
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
+import kotlinx.coroutines.launch
+import java.io.File
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.time.DayOfWeek
@@ -47,6 +63,7 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.TemporalAdjusters
 import java.util.Date
 import java.util.Locale
+import java.util.UUID
 
 private enum class TravelTab(val label: String, val icon: ImageVector) {
     PER_DIEM_BONUS("Per Diem & Bonus", Icons.Default.AttachMoney),
@@ -75,6 +92,7 @@ fun TravelScreen(
     var editingWeek by remember { mutableStateOf<TravelWeekEntity?>(null) }
     var showNewWeekDialog by remember { mutableStateOf(false) }
     var showAddRefundableDialog by remember { mutableStateOf(false) }
+    var inspectingExpenseId by remember { mutableStateOf<String?>(null) }
     var reimbursingExpense by remember { mutableStateOf<RefundableExpenseEntity?>(null) }
     var refundableFilter by remember { mutableStateOf<String?>(null) }
     var editingInfoRecord by remember { mutableStateOf<TravelInfoRecordEntity?>(null) }
@@ -257,9 +275,22 @@ fun TravelScreen(
                 TravelTab.REFUNDABLE -> {
                     RefundableExpensesTab(
                         expenses = refundableExpenses,
+                        unlinkedReimbursableTxs = uiState.unlinkedReimbursableTransactions,
+                        linkedTransactionsByExpenseId = uiState.linkedTransactionsByExpenseId,
                         selectedStatusFilter = refundableFilter,
                         onSelectStatusFilter = { refundableFilter = it },
                         currencyFormat = currencyFormat,
+                        onOpenExpenseDetail = { expense ->
+                            inspectingExpenseId = expense.id
+                        },
+                        onTrackUnlinkedTransaction = { tx ->
+                            viewModel.onEvent(
+                                TravelUiEvent.SetTransactionReimbursementStatus(
+                                    transaction = tx,
+                                    newStatus = tx.reimbursementStatus.takeIf { it != RefundableStatus.NONE } ?: RefundableStatus.PENDING
+                                )
+                            )
+                        },
                         onMarkSubmitted = { expense ->
                             viewModel.onEvent(
                                 TravelUiEvent.UpdateRefundableStatus(expense, RefundableStatus.SUBMITTED)
@@ -346,11 +377,71 @@ fun TravelScreen(
     if (showAddRefundableDialog) {
         AddRefundableExpenseDialog(
             onDismiss = { showAddRefundableDialog = false },
-            onSave = { merchant, amount, category, tripName, notes, logBankTx ->
+            onCreateCaptureUri = { viewModel.createReceiptCaptureFile() },
+            onSavePickedUri = { uri -> viewModel.savePickedImageToInternalStorage(uri) },
+            onSave = { merchant, amount, category, tripName, notes, logBankTx, receiptUri ->
                 viewModel.onEvent(
-                    TravelUiEvent.AddRefundableExpense(merchant, amount, category, tripName, notes, logBankTx)
+                    TravelUiEvent.AddRefundableExpense(
+                        merchant = merchant,
+                        amount = amount,
+                        category = category,
+                        tripName = tripName,
+                        notes = notes,
+                        alsoLogBankTransaction = logBankTx,
+                        receiptImageUri = receiptUri
+                    )
                 )
                 showAddRefundableDialog = false
+            }
+        )
+    }
+
+    val inspectingExpense = remember(inspectingExpenseId, refundableExpenses) {
+        inspectingExpenseId?.let { id -> refundableExpenses.firstOrNull { it.id == id } }
+    }
+    if (inspectingExpense != null) {
+        val expenseReceiptItems by viewModel.getReceiptItemsForExpense(inspectingExpense)
+            .collectAsState(initial = emptyList())
+        val linkedTransaction = uiState.linkedTransactionsByExpenseId[inspectingExpense.id]
+
+        TravelExpenseDetailSheet(
+            expense = inspectingExpense,
+            linkedTransaction = linkedTransaction,
+            candidateTransactions = uiState.candidateTransactionsForLinking,
+            receiptItems = expenseReceiptItems,
+            isScanning = uiState.isScanningReceipt,
+            currencyFormat = currencyFormat,
+            onDismiss = { inspectingExpenseId = null },
+            onUpdateStatus = { newStatus ->
+                if (newStatus == RefundableStatus.REIMBURSED) {
+                    reimbursingExpense = inspectingExpense
+                } else {
+                    viewModel.onEvent(TravelUiEvent.UpdateRefundableStatus(inspectingExpense, newStatus))
+                }
+            },
+            onCreateCaptureUri = { viewModel.createReceiptCaptureFile() },
+            onSavePickedUri = { uri -> viewModel.savePickedImageToInternalStorage(uri) },
+            onAttachReceipt = { uriStr ->
+                viewModel.onEvent(TravelUiEvent.AttachExpenseReceipt(inspectingExpense.id, uriStr))
+            },
+            onRemoveReceipt = {
+                viewModel.onEvent(TravelUiEvent.RemoveExpenseReceipt(inspectingExpense))
+            },
+            onAddReceiptItem = { item ->
+                viewModel.onEvent(TravelUiEvent.AddExpenseReceiptItem(inspectingExpense, item))
+            },
+            onDeleteReceiptItem = { item ->
+                viewModel.onEvent(TravelUiEvent.DeleteExpenseReceiptItem(item))
+            },
+            onLinkTransaction = { tx ->
+                viewModel.onEvent(TravelUiEvent.LinkTransactionToExpense(inspectingExpense.id, tx))
+            },
+            onCreateBankTransaction = {
+                viewModel.onEvent(TravelUiEvent.CreateBankTransactionForExpense(inspectingExpense))
+            },
+            onDeleteExpense = {
+                viewModel.onEvent(TravelUiEvent.DeleteRefundableExpense(inspectingExpense))
+                inspectingExpenseId = null
             }
         )
     }
@@ -669,16 +760,39 @@ private fun PerDiemBonusTab(
 @Composable
 private fun RefundableExpensesTab(
     expenses: List<RefundableExpenseEntity>,
+    unlinkedReimbursableTxs: List<Transaction>,
+    linkedTransactionsByExpenseId: Map<String, Transaction>,
     selectedStatusFilter: String?,
     onSelectStatusFilter: (String?) -> Unit,
     currencyFormat: NumberFormat,
+    onOpenExpenseDetail: (RefundableExpenseEntity) -> Unit,
+    onTrackUnlinkedTransaction: (Transaction) -> Unit,
     onMarkSubmitted: (RefundableExpenseEntity) -> Unit,
     onMarkReimbursedClick: (RefundableExpenseEntity) -> Unit,
     onDeleteExpense: (RefundableExpenseEntity) -> Unit
 ) {
     val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.US) }
+    val outstandingExpenses = remember(expenses) {
+        expenses.filter { RefundableStatus.isOutstanding(it.status) }
+    }
+    val pendingTotal = remember(expenses) {
+        expenses.filter { it.status == RefundableStatus.PENDING }.sumOf { it.amount }
+    }
+    val submittedTotal = remember(expenses) {
+        expenses.filter { it.status == RefundableStatus.SUBMITTED }.sumOf { it.amount }
+    }
+    val reimbursedTotal = remember(expenses) {
+        expenses.filter { it.status == RefundableStatus.REIMBURSED }.sumOf { it.reimbursedAmount }
+    }
+    val outstandingTotal = pendingTotal + submittedTotal
+    val totalTracked = outstandingTotal + reimbursedTotal
+
     val filtered = remember(expenses, selectedStatusFilter) {
-        if (selectedStatusFilter == null) expenses else expenses.filter { it.status == selectedStatusFilter }
+        when (selectedStatusFilter) {
+            null -> expenses
+            RefundableStatus.OUTSTANDING -> expenses.filter { RefundableStatus.isOutstanding(it.status) }
+            else -> expenses.filter { it.status == selectedStatusFilter }
+        }
     }
 
     LazyColumn(
@@ -686,6 +800,145 @@ private fun RefundableExpensesTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Reimbursement Tracker Overview Card
+        item {
+            Card(
+                shape = RoundedCornerShape(18.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.5f)
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Reimbursement Tracker",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = if (outstandingExpenses.isEmpty()) {
+                                    "All tracked expenses reimbursed"
+                                } else {
+                                    "Awaiting payout across ${outstandingExpenses.size} open item(s)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Text(
+                            text = currencyFormat.format(outstandingTotal),
+                            style = MaterialTheme.typography.titleLarge.copy(
+                                fontWeight = FontWeight.ExtraBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = if (outstandingTotal > 0.0) ColorWarning else ColorIncome
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        ReimbursementMiniStat(
+                            label = "Pending",
+                            amountText = currencyFormat.format(pendingTotal),
+                            color = ColorWarning,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ReimbursementMiniStat(
+                            label = "Submitted",
+                            amountText = currencyFormat.format(submittedTotal),
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.weight(1f)
+                        )
+                        ReimbursementMiniStat(
+                            label = "Reimbursed",
+                            amountText = currencyFormat.format(reimbursedTotal),
+                            color = ColorIncome,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    if (totalTracked > 0.0) {
+                        val settledRatio = (reimbursedTotal / totalTracked).toFloat().coerceIn(0f, 1f)
+                        LinearProgressIndicator(
+                            progress = { settledRatio },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(6.dp)
+                                .clip(RoundedCornerShape(3.dp)),
+                            color = ColorIncome,
+                            trackColor = MaterialTheme.colorScheme.surfaceVariant
+                        )
+                    }
+                }
+            }
+        }
+
+        // Unlinked Work-Reimbursable Bank Transactions (Instant Sync)
+        if (unlinkedReimbursableTxs.isNotEmpty()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.5f)
+                    ),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "${unlinkedReimbursableTxs.size} work-tagged bank transaction(s) not in a trip container yet",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onTertiaryContainer
+                        )
+                        unlinkedReimbursableTxs.take(3).forEach { tx ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = tx.merchant,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "${currencyFormat.format(tx.amount)} • ${dateFormat.format(Date(tx.timestampMillis))}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                FilledTonalButton(
+                                    onClick = { onTrackUnlinkedTransaction(tx) },
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                                    modifier = Modifier.height(30.dp)
+                                ) {
+                                    Text("Track Receipt", style = MaterialTheme.typography.labelSmall)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
         item {
             Row(
                 modifier = Modifier
@@ -693,6 +946,15 @@ private fun RefundableExpensesTab(
                     .horizontalScroll(rememberScrollState()),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                FilterChip(
+                    selected = selectedStatusFilter == RefundableStatus.OUTSTANDING,
+                    onClick = {
+                        onSelectStatusFilter(
+                            if (selectedStatusFilter == RefundableStatus.OUTSTANDING) null else RefundableStatus.OUTSTANDING
+                        )
+                    },
+                    label = { Text("Outstanding (${outstandingExpenses.size})") }
+                )
                 FilterChip(
                     selected = selectedStatusFilter == null,
                     onClick = { onSelectStatusFilter(null) },
@@ -729,7 +991,7 @@ private fun RefundableExpensesTab(
                         Icon(Icons.Default.ReceiptLong, contentDescription = null, modifier = Modifier.size(36.dp), tint = MaterialTheme.colorScheme.tertiary)
                         Text("No refundable work expenses", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "Add work trip charges here—or toggle \"Refundable Work Expense\" on any transaction—to track reimbursements without skewing Safe-to-Spend.",
+                            "Add work trip charges here—or toggle \"Refundable Work Expense\" on any transaction—to track receipts and reimbursements.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -743,7 +1005,12 @@ private fun RefundableExpensesTab(
                     RefundableStatus.SUBMITTED -> MaterialTheme.colorScheme.primary
                     else -> ColorWarning
                 }
+                val linkedTx = linkedTransactionsByExpenseId[expense.id]
+                val effectiveReceiptUri = expense.receiptImageUri ?: linkedTx?.receiptImageUri
+                val daysWaiting = ((System.currentTimeMillis() - expense.expenseDateMillis) / 86_400_000L).coerceAtLeast(0L)
+
                 Card(
+                    onClick = { onOpenExpenseDetail(expense) },
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
                 ) {
@@ -767,7 +1034,13 @@ private fun RefundableExpensesTab(
                                 )
                             }
                             Column(horizontalAlignment = Alignment.End) {
-                                Text(currencyFormat.format(expense.amount), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                                Text(
+                                    text = currencyFormat.format(expense.amount),
+                                    style = MaterialTheme.typography.titleMedium.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontFeatureSettings = "tnum"
+                                    )
+                                )
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
                                     color = statusColor.copy(alpha = 0.14f)
@@ -777,6 +1050,68 @@ private fun RefundableExpensesTab(
                                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
                                         color = statusColor,
                                         modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        // Direct Receipt & Bank-Link Status Strip
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = if (!effectiveReceiptUri.isNullOrBlank()) {
+                                    ColorIncome.copy(alpha = 0.12f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceVariant
+                                }
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = if (!effectiveReceiptUri.isNullOrBlank()) Icons.Default.Photo else Icons.Default.AddAPhoto,
+                                        contentDescription = null,
+                                        tint = if (!effectiveReceiptUri.isNullOrBlank()) ColorIncome else MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(13.dp)
+                                    )
+                                    Text(
+                                        text = if (!effectiveReceiptUri.isNullOrBlank()) "Receipt Attached" else "Attach Receipt",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                        color = if (!effectiveReceiptUri.isNullOrBlank()) ColorIncome else MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            ) {
+                                Text(
+                                    text = if (linkedTx != null) "Bank Tx Linked" else "No Bank Tx",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                )
+                            }
+
+                            if (RefundableStatus.isOutstanding(expense.status) && daysWaiting > 0) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = ColorWarning.copy(alpha = 0.12f)
+                                ) {
+                                    Text(
+                                        text = "${daysWaiting}d open",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Medium),
+                                        color = ColorWarning,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                     )
                                 }
                             }
@@ -818,6 +1153,578 @@ private fun RefundableExpensesTab(
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ReimbursementMiniStat(
+    label: String,
+    amountText: String,
+    color: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1
+            )
+            Text(
+                text = amountText,
+                style = MaterialTheme.typography.labelLarge.copy(
+                    fontWeight = FontWeight.Bold,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = color,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TravelExpenseDetailSheet(
+    expense: RefundableExpenseEntity,
+    linkedTransaction: Transaction?,
+    candidateTransactions: List<Transaction>,
+    receiptItems: List<ReceiptItem>,
+    isScanning: Boolean,
+    currencyFormat: NumberFormat,
+    onDismiss: () -> Unit,
+    onUpdateStatus: (String) -> Unit,
+    onCreateCaptureUri: () -> Pair<File, Uri>,
+    onSavePickedUri: suspend (Uri) -> String,
+    onAttachReceipt: (String) -> Unit,
+    onRemoveReceipt: () -> Unit,
+    onAddReceiptItem: (ReceiptItem) -> Unit,
+    onDeleteReceiptItem: (ReceiptItem) -> Unit,
+    onLinkTransaction: (Transaction) -> Unit,
+    onCreateBankTransaction: () -> Unit,
+    onDeleteExpense: () -> Unit
+) {
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    val coroutineScope = rememberCoroutineScope()
+    val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.US) }
+    var showZoomImage by remember { mutableStateOf(false) }
+    var showLinkTxDialog by remember { mutableStateOf(false) }
+    var showAddItemDialog by remember { mutableStateOf(false) }
+    var tempCameraUri by remember { mutableStateOf<String?>(null) }
+
+    val effectiveReceiptUri = expense.receiptImageUri ?: linkedTransaction?.receiptImageUri
+
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        val savedUri = tempCameraUri
+        if (success && savedUri != null) {
+            onAttachReceipt(savedUri)
+        }
+        tempCameraUri = null
+    }
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                val persisted = onSavePickedUri(uri)
+                onAttachReceipt(persisted)
+            }
+        }
+    }
+
+    fun launchCamera() {
+        val (file, contentUri) = onCreateCaptureUri()
+        tempCameraUri = file.toURI().toString()
+        cameraLauncher.launch(contentUri)
+    }
+
+    fun launchGallery() {
+        galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        sheetState = sheetState
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.Top
+            ) {
+                Column(modifier = Modifier.weight(1f).padding(end = 10.dp)) {
+                    Text(
+                        text = expense.merchant,
+                        style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "${expense.tripName} • ${expense.category} • ${dateFormat.format(Date(expense.expenseDateMillis))}",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!expense.notes.isNullOrBlank()) {
+                        Text(
+                            text = expense.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+                Text(
+                    text = currencyFormat.format(expense.amount),
+                    style = MaterialTheme.typography.titleLarge.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = MaterialTheme.colorScheme.primary
+                )
+            }
+
+            // Lifecycle Status Selector
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "Reimbursement Status",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                )
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    listOf(
+                        RefundableStatus.PENDING to "Pending",
+                        RefundableStatus.SUBMITTED to "Submitted",
+                        RefundableStatus.REIMBURSED to "Reimbursed"
+                    ).forEach { (code, label) ->
+                        FilterChip(
+                            selected = expense.status == code,
+                            onClick = { onUpdateStatus(code) },
+                            label = { Text(label) }
+                        )
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            // Receipt Photo & Scanning Section
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Travel Receipt",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton(
+                            onClick = { launchCamera() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Camera", style = MaterialTheme.typography.labelSmall)
+                        }
+                        OutlinedButton(
+                            onClick = { launchGallery() },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(15.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Gallery", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+
+                if (isScanning) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    Text(
+                        text = "Scanning receipt line items...",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                }
+
+                if (!effectiveReceiptUri.isNullOrBlank()) {
+                    Card(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(72.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .clickable { showZoomImage = true }
+                            ) {
+                                AsyncImage(
+                                    model = effectiveReceiptUri,
+                                    contentDescription = "Travel receipt image",
+                                    contentScale = ContentScale.Crop,
+                                    modifier = Modifier.fillMaxSize()
+                                )
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text("Receipt Attached", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold))
+                                Text("Tap image to inspect full receipt", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    TextButton(onClick = { launchCamera() }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                                        Text("Retake", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    TextButton(
+                                        onClick = onRemoveReceipt,
+                                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                                        contentPadding = PaddingValues(horizontal = 4.dp)
+                                    ) {
+                                        Text("Remove", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } else if (!isScanning) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No receipt attached yet. Snap a photo or pick from Gallery right here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(12.dp)
+                        )
+                    }
+                }
+            }
+
+            // Itemized Receipt Breakdown
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Itemized Line Items (${receiptItems.size})",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    TextButton(
+                        onClick = { showAddItemDialog = true },
+                        enabled = linkedTransaction != null
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Add Item")
+                    }
+                }
+                if (linkedTransaction == null) {
+                    Text(
+                        text = "Link or record a bank transaction below to add itemized line items.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                if (receiptItems.isNotEmpty()) {
+                    Card(
+                        shape = RoundedCornerShape(10.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            receiptItems.forEach { item ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                        Text(
+                                            text = if (item.quantity > 1) "${item.name} (x${item.quantity})" else item.name,
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = item.category.displayName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = currencyFormat.format(item.price),
+                                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
+                                        )
+                                        IconButton(
+                                            onClick = { onDeleteReceiptItem(item) },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.Close, contentDescription = "Remove item", modifier = Modifier.size(14.dp))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider()
+
+            // Linked Bank Transaction Section
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Linked Bank Transaction",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                )
+                if (linkedTransaction != null) {
+                    Card(
+                        shape = RoundedCornerShape(12.dp),
+                        colors = CardDefaults.cardColors(containerColor = ColorIncome.copy(alpha = 0.1f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = linkedTransaction.merchant,
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = currencyFormat.format(linkedTransaction.amount),
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                            }
+                            Text(
+                                text = "${linkedTransaction.category} • ${dateFormat.format(Date(linkedTransaction.timestampMillis))} • Status: ${RefundableStatus.displayLabel(linkedTransaction.reimbursementStatus)}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedButton(
+                            onClick = { showLinkTxDialog = true },
+                            enabled = candidateTransactions.isNotEmpty(),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.Link, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Link Existing Tx")
+                        }
+                        FilledTonalButton(
+                            onClick = onCreateBankTransaction,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Icon(Icons.Default.AddCard, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Record Bank Tx")
+                        }
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TextButton(
+                    onClick = onDeleteExpense,
+                    colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Delete Expense")
+                }
+                Button(onClick = onDismiss) {
+                    Text("Done")
+                }
+            }
+        }
+    }
+
+    if (showZoomImage && !effectiveReceiptUri.isNullOrBlank()) {
+        Dialog(
+            onDismissRequest = { showZoomImage = false },
+            properties = DialogProperties(usePlatformDefaultWidth = false)
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .clickable { showZoomImage = false },
+                contentAlignment = Alignment.Center
+            ) {
+                AsyncImage(
+                    model = effectiveReceiptUri,
+                    contentDescription = "Full size travel receipt",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+                IconButton(
+                    onClick = { showZoomImage = false },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(16.dp)
+                ) {
+                    Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White)
+                }
+            }
+        }
+    }
+
+    if (showLinkTxDialog) {
+        AlertDialog(
+            onDismissRequest = { showLinkTxDialog = false },
+            title = { Text("Link Bank Transaction") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    candidateTransactions.forEach { tx ->
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable {
+                                    onLinkTransaction(tx)
+                                    showLinkTxDialog = false
+                                }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(10.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(tx.merchant, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold), maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                    Text(
+                                        "${tx.category} • ${dateFormat.format(Date(tx.timestampMillis))}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Text(currencyFormat.format(tx.amount), style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold))
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {},
+            dismissButton = {
+                TextButton(onClick = { showLinkTxDialog = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showAddItemDialog) {
+        var name by remember { mutableStateOf("") }
+        var priceText by remember { mutableStateOf("") }
+        var qtyText by remember { mutableStateOf("1") }
+        AlertDialog(
+            onDismissRequest = { showAddItemDialog = false },
+            title = { Text("Add Receipt Item") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        label = { Text("Item Description") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = priceText,
+                        onValueChange = { priceText = it },
+                        label = { Text("Amount ($)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                    OutlinedTextField(
+                        value = qtyText,
+                        onValueChange = { qtyText = it },
+                        label = { Text("Quantity") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            },
+            confirmButton = {
+                val p = priceText.toDoubleOrNull()
+                val q = qtyText.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                Button(
+                    onClick = {
+                        if (name.isNotBlank() && p != null && p > 0.0) {
+                            onAddReceiptItem(
+                                    ReceiptItem(
+                                        id = UUID.randomUUID().toString(),
+                                        transactionId = linkedTransaction?.id ?: expense.linkedTransactionId ?: "",
+                                        name = name.trim(),
+                                        price = p,
+                                        quantity = q.toDouble(),
+                                        unitPrice = p / q,
+                                        category = ReceiptItemCategory.OTHER
+                                    )
+                            )
+                            showAddItemDialog = false
+                        }
+                    },
+                    enabled = name.isNotBlank() && p != null && p > 0.0
+                ) { Text("Save") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddItemDialog = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -1286,7 +2193,9 @@ private fun TravelWeekEditorDialog(
 @Composable
 private fun AddRefundableExpenseDialog(
     onDismiss: () -> Unit,
-    onSave: (String, Double, String, String, String?, Boolean) -> Unit
+    onCreateCaptureUri: () -> Pair<File, Uri>,
+    onSavePickedUri: suspend (Uri) -> String,
+    onSave: (String, Double, String, String, String?, Boolean, String?) -> Unit
 ) {
     var merchant by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
@@ -1294,6 +2203,24 @@ private fun AddRefundableExpenseDialog(
     var tripName by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var logBankTx by remember { mutableStateOf(true) }
+    var receiptUri by remember { mutableStateOf<String?>(null) }
+    var tempCameraUri by remember { mutableStateOf<String?>(null) }
+    val coroutineScope = rememberCoroutineScope()
+
+    val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
+        val uri = tempCameraUri
+        if (success && uri != null) {
+            receiptUri = uri
+        }
+        tempCameraUri = null
+    }
+    val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
+        if (uri != null) {
+            coroutineScope.launch {
+                receiptUri = onSavePickedUri(uri)
+            }
+        }
+    }
 
     val categories = remember { listOf("Flight", "Hotel", "Rental Car", "Meals", "Mileage", "Supplies", "Work Travel") }
 
@@ -1348,6 +2275,52 @@ private fun AddRefundableExpenseDialog(
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    OutlinedButton(
+                        onClick = {
+                            val (file, contentUri) = onCreateCaptureUri()
+                            tempCameraUri = file.toURI().toString()
+                            cameraLauncher.launch(contentUri)
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Camera")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            galleryLauncher.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Default.PhotoLibrary, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Gallery")
+                    }
+                }
+                if (receiptUri != null) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = ColorIncome.copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text("Receipt ready to scan & attach", style = MaterialTheme.typography.labelSmall, color = ColorIncome)
+                            TextButton(onClick = { receiptUri = null }, contentPadding = PaddingValues(0.dp)) {
+                                Text("Remove", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
@@ -1371,7 +2344,8 @@ private fun AddRefundableExpenseDialog(
                             category,
                             tripName.trim().ifBlank { "Work Trip" },
                             notes.trim().ifBlank { null },
-                            logBankTx
+                            logBankTx,
+                            receiptUri
                         )
                     }
                 },

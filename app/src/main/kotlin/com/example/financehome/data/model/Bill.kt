@@ -2,7 +2,12 @@ package com.example.financehome.data.model
 
 import androidx.room.Entity
 import androidx.room.PrimaryKey
+import java.time.Instant
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
+import java.time.temporal.ChronoUnit
+import kotlin.math.abs
 
 enum class BillRecurrence(val displayName: String) {
     MONTHLY("Monthly"),
@@ -59,21 +64,91 @@ data class Bill(
 
     /**
      * Determines whether a specific scheduled date occurrence has been settled.
-     * An occurrence is settled if it falls strictly before the effective [nextDueDate],
-     * OR if it explicitly matches [lastSettledDateEpochDay].
+     * Never cascades across unrelated historical/future dates: only matches [lastSettledDateEpochDay],
+     * the immediate single cycle preceding [nextDueDateEpochDay] when unrecorded, or the current month legacy flag.
      */
     fun isPaidForDate(date: LocalDate, currentDate: LocalDate = LocalDate.now()): Boolean {
-        if (lastSettledDateEpochDay != null && date.toEpochDay() == lastSettledDateEpochDay) {
-            return true
+        if (lastSettledDateEpochDay != null) {
+            return date.toEpochDay() == lastSettledDateEpochDay
         }
         if (nextDueDateEpochDay > 0L) {
-            return date.isBefore(LocalDate.ofEpochDay(nextDueDateEpochDay))
+            val nextDue = LocalDate.ofEpochDay(nextDueDateEpochDay)
+            return date == rollbackDueDate(nextDue)
         }
         // Fallback for bills where single-cycle tracking is not yet initialized
         if (date.year == currentDate.year && date.monthValue == currentDate.monthValue) {
             return isPaidThisMonth
         }
         return false
+    }
+
+    /**
+     * Returns all scheduled due dates of this bill within the given [year] and [month],
+     * respecting [recurrence] (MONTHLY, BI_WEEKLY, WEEKLY, YEARLY).
+     */
+    fun getDueDatesInMonth(year: Int, month: Int): List<LocalDate> {
+        val ym = YearMonth.of(year, month)
+        val monthStart = ym.atDay(1)
+        val monthEnd = ym.atEndOfMonth()
+
+        return when (recurrence) {
+            BillRecurrence.MONTHLY -> {
+                listOf(ym.atDay(minOf(dueDayOfMonth.coerceIn(1, 31), ym.lengthOfMonth())))
+            }
+            BillRecurrence.WEEKLY, BillRecurrence.BI_WEEKLY -> {
+                val stepDays = if (recurrence == BillRecurrence.WEEKLY) 7L else 14L
+                val anchor = when {
+                    nextDueDateEpochDay > 0L -> LocalDate.ofEpochDay(nextDueDateEpochDay)
+                    lastSettledDateEpochDay != null -> LocalDate.ofEpochDay(lastSettledDateEpochDay)
+                    createdAtMillis > 0L -> Instant.ofEpochMilli(createdAtMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+                        .let { created -> created.withDayOfMonth(minOf(dueDayOfMonth.coerceIn(1, 31), created.lengthOfMonth())) }
+                    else -> ym.atDay(minOf(dueDayOfMonth.coerceIn(1, 31), ym.lengthOfMonth()))
+                }
+                val diff = monthStart.toEpochDay() - anchor.toEpochDay()
+                val rem = Math.floorMod(diff, stepDays)
+                var cursor = if (rem == 0L) monthStart else monthStart.plusDays(stepDays - rem)
+                val result = mutableListOf<LocalDate>()
+                while (!cursor.isAfter(monthEnd)) {
+                    result.add(cursor)
+                    cursor = cursor.plusDays(stepDays)
+                }
+                result
+            }
+            BillRecurrence.YEARLY -> {
+                val anchorMonth = when {
+                    nextDueDateEpochDay > 0L -> LocalDate.ofEpochDay(nextDueDateEpochDay).monthValue
+                    lastSettledDateEpochDay != null -> LocalDate.ofEpochDay(lastSettledDateEpochDay).monthValue
+                    createdAtMillis > 0L -> Instant.ofEpochMilli(createdAtMillis).atZone(ZoneId.systemDefault()).toLocalDate().monthValue
+                    else -> month
+                }
+                if (anchorMonth == month) {
+                    listOf(ym.atDay(minOf(dueDayOfMonth.coerceIn(1, 31), ym.lengthOfMonth())))
+                } else {
+                    emptyList()
+                }
+            }
+        }
+    }
+
+    /**
+     * Finds the nearest candidate due date to [referenceDate] across adjacent months
+     * (supporting all recurrence cadences).
+     */
+    fun findNearestDueDate(referenceDate: LocalDate, maxWindowDays: Long? = null): LocalDate? {
+        val baseYm = YearMonth.from(referenceDate)
+        val candidates = listOf(baseYm.minusMonths(1), baseYm, baseYm.plusMonths(1))
+            .flatMap { ym -> getDueDatesInMonth(ym.year, ym.monthValue) }
+            .distinct()
+        val window = maxWindowDays ?: when (recurrence) {
+            BillRecurrence.WEEKLY -> 4L
+            BillRecurrence.BI_WEEKLY -> 7L
+            BillRecurrence.MONTHLY, BillRecurrence.YEARLY -> 15L
+        }
+        return candidates
+            .map { d -> d to abs(ChronoUnit.DAYS.between(referenceDate, d)) }
+            .filter { it.second <= window }
+            .minByOrNull { it.second }
+            ?.first
     }
 
     /**

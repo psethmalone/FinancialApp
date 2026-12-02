@@ -28,7 +28,7 @@ import com.example.financehome.data.model.Transaction
         com.example.financehome.data.model.RefundableExpenseEntity::class,
         com.example.financehome.data.model.TravelInfoRecordEntity::class
     ],
-    version = 14,
+    version = 15,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -323,6 +323,48 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_14_15 = object : androidx.room.migration.Migration(14, 15) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transactions ADD COLUMN reimbursementStatus TEXT NOT NULL DEFAULT 'NONE'")
+                db.execSQL("ALTER TABLE transactions ADD COLUMN linkedTravelExpenseId TEXT")
+                db.execSQL("ALTER TABLE refundable_expenses ADD COLUMN receiptImageUri TEXT")
+                db.execSQL("UPDATE transactions SET reimbursementStatus = 'PENDING' WHERE isReimbursable = 1 AND reimbursementStatus = 'NONE'")
+                db.execSQL(
+                    """
+                    UPDATE transactions
+                    SET linkedTravelExpenseId = (
+                        SELECT r.id FROM refundable_expenses r
+                        WHERE r.linkedTransactionId = transactions.id
+                        LIMIT 1
+                    ),
+                    reimbursementStatus = COALESCE(
+                        (
+                            SELECT r.status FROM refundable_expenses r
+                            WHERE r.linkedTransactionId = transactions.id
+                            LIMIT 1
+                        ),
+                        reimbursementStatus
+                    )
+                    WHERE EXISTS (
+                        SELECT 1 FROM refundable_expenses r
+                        WHERE r.linkedTransactionId = transactions.id
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    """
+                    UPDATE refundable_expenses
+                    SET receiptImageUri = (
+                        SELECT t.receiptImageUri FROM transactions t
+                        WHERE t.id = refundable_expenses.linkedTransactionId
+                        LIMIT 1
+                    )
+                    WHERE linkedTransactionId IS NOT NULL AND receiptImageUri IS NULL
+                    """.trimIndent()
+                )
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -347,7 +389,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_11_12,
                         MIGRATION_12_13,
                         MIGRATION_11_13,
-                        MIGRATION_13_14
+                        MIGRATION_13_14,
+                        MIGRATION_14_15
                     )
                     .fallbackToDestructiveMigrationOnDowngrade(true)
                     .build()

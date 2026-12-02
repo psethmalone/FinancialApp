@@ -28,9 +28,20 @@ enum class TravelInfoType(val label: String) {
 }
 
 object RefundableStatus {
+    const val NONE = "NONE"
     const val PENDING = "PENDING"
     const val SUBMITTED = "SUBMITTED"
     const val REIMBURSED = "REIMBURSED"
+    const val OUTSTANDING = "OUTSTANDING"
+
+    fun isOutstanding(status: String): Boolean = status == PENDING || status == SUBMITTED
+
+    fun displayLabel(status: String): String = when (status) {
+        PENDING -> "Pending Reimbursement"
+        SUBMITTED -> "Submitted"
+        REIMBURSED -> "Reimbursed"
+        else -> "Not Reimbursable"
+    }
 }
 
 data class TravelPayConfig(

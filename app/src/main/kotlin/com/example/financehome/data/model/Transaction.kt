@@ -43,5 +43,7 @@ data class Transaction(
     val noReceiptNeeded: Boolean = false,
     val linkedBillId: String? = null,
     val linkedDebtId: String? = null,
-    val isReimbursable: Boolean = false
+    val isReimbursable: Boolean = false,
+    val reimbursementStatus: String = "NONE",
+    val linkedTravelExpenseId: String? = null
 )

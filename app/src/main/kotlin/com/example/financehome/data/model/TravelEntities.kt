@@ -33,7 +33,8 @@ data class RefundableExpenseEntity(
     val reimbursedDateMillis: Long? = null,
     val linkedTransactionId: String? = null,
     val notes: String? = null,
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val receiptImageUri: String? = null
 )
 
 @Entity(tableName = "travel_info_records")

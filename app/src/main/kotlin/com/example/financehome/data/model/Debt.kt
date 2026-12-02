@@ -70,18 +70,27 @@ data class Debt(
     }
 
     /**
+     * Steps back a concrete due date by one month to roll back / undo a settlement.
+     */
+    fun rollbackDueDate(currentDue: java.time.LocalDate): java.time.LocalDate {
+        val prevMonth = currentDue.minusMonths(1)
+        val targetDay = minOf(dueDayOfMonth, prevMonth.lengthOfMonth())
+        return prevMonth.withDayOfMonth(targetDay)
+    }
+
+    /**
      * Determines whether a specific scheduled date occurrence has been settled.
-     * An occurrence is settled if it explicitly matches [lastSettledDateEpochDay],
-     * OR if it falls strictly before the effective [nextDueDate].
-     * In fallback mode (when single-cycle tracking is not initialized), it strictly
-     * checks only the current month and returns false for any other month.
+     * Strictly scoped to the explicit [lastSettledDateEpochDay] (or the single cycle
+     * directly preceding [nextDueDateEpochDay] when legacy-initialized) — never cascades
+     * onto unrelated past or future months.
      */
     fun isPaidForDate(date: java.time.LocalDate, currentDate: java.time.LocalDate = java.time.LocalDate.now()): Boolean {
-        if (lastSettledDateEpochDay != null && date.toEpochDay() == lastSettledDateEpochDay) {
-            return true
+        if (lastSettledDateEpochDay != null) {
+            return date.toEpochDay() == lastSettledDateEpochDay
         }
         if (nextDueDateEpochDay > 0L) {
-            return date.isBefore(java.time.LocalDate.ofEpochDay(nextDueDateEpochDay))
+            val nextDue = java.time.LocalDate.ofEpochDay(nextDueDateEpochDay)
+            return date == rollbackDueDate(nextDue)
         }
         // Fallback for debts where single-cycle tracking is not yet initialized:
         // ONLY valid for the active current month. NEVER marks future or past months as paid!

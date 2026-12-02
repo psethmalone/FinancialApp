@@ -138,14 +138,16 @@ class DebtsViewModel @Inject constructor(
     }
 
     private val payGroupFlow = combine(
-        billRepo.paycheckConfig,
+        combine(billRepo.paycheckConfig, billRepo.currentCashBalance) { cfg, bal -> cfg to bal },
         wageRepo.wageConfig,
         travelRepo.activeIncludedTravelExtraIncome,
         travelRepo.summary,
         spendingAlertRepo.config
-    ) { pConfig, wConfig, travelExtra, travelSum, alertCfg ->
+    ) { payPair, wConfig, travelExtra, travelSum, alertCfg ->
+        val (pConfig, cashBalance) = payPair
         PayGroupSnapshot(
             paycheckConfig = pConfig,
+            currentCashBalance = cashBalance,
             wageConfig = wConfig,
             wageEstimate = WageCalculator.calculateEstimate(wConfig, pConfig.frequency),
             baselineWageEstimate = WageCalculator.calculateBaselineEstimate(wConfig, pConfig.frequency),
@@ -207,6 +209,8 @@ class DebtsViewModel @Inject constructor(
                 pConfig.typicalTakeHomePay
             }
 
+            val bufferCushion = (pay.currentCashBalance - pay.spendingAlertConfig.lowCushionThreshold)
+                .coerceAtLeast(0.0)
             val breakdown = PaycheckCalculator.calculateBreakdown(
                 bills = ob.bills,
                 debts = ob.debts,
@@ -215,7 +219,9 @@ class DebtsViewModel @Inject constructor(
                 currentTakeHomePay = currentTakeHome,
                 baselineTakeHomePay = baselineTakeHome,
                 isCurrentPeriodOvertime = wageEst.overtimeHours > 0.0,
-                currentPeriodOvertimeHours = wageEst.overtimeHours
+                currentPeriodOvertimeHours = wageEst.overtimeHours,
+                availableCashBuffer = bufferCushion,
+                occurrences = ob.occurrences
             )
 
             val anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay)
@@ -243,7 +249,9 @@ class DebtsViewModel @Inject constructor(
                 alertConfig = pay.spendingAlertConfig,
                 currentDate = currentDate,
                 cycleStartDate = payPeriodRange.startDate,
-                nextPayDate = payPeriodRange.endDate
+                nextPayDate = payPeriodRange.endDate,
+                currentCashBalance = pay.currentCashBalance,
+                availableBufferCushion = bufferCushion
             )
 
             val cycleSummary = PaycheckCalculator.calculateCycleFinancialSummary(
@@ -607,6 +615,7 @@ class DebtsViewModel @Inject constructor(
 
     private data class PayGroupSnapshot(
         val paycheckConfig: PaycheckConfig,
+        val currentCashBalance: Double,
         val wageConfig: WageConfig,
         val wageEstimate: WageEstimate,
         val baselineWageEstimate: WageEstimate,

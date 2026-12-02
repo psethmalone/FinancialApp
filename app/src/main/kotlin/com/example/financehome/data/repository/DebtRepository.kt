@@ -89,9 +89,15 @@ class DebtRepository @Inject constructor(
         targetDate: java.time.LocalDate? = null,
         currentDate: java.time.LocalDate = java.time.LocalDate.now()
     ) {
-        val dueToSettle = targetDate ?: debt.getEffectiveNextDueDate(currentDate)
-        val advancedDue = debt.advanceDueDate(dueToSettle)
-        val isPaidThisMonth = (dueToSettle.year == currentDate.year && dueToSettle.monthValue == currentDate.monthValue)
+        val currentNextDue = debt.getEffectiveNextDueDate(currentDate)
+        val dueToSettle = targetDate ?: currentNextDue
+        val advancedDue = if (debt.nextDueDateEpochDay <= 0L || !dueToSettle.isAfter(currentNextDue)) {
+            debt.advanceDueDate(dueToSettle)
+        } else {
+            currentNextDue
+        }
+        val isPaidThisMonth = (dueToSettle.year == currentDate.year && dueToSettle.monthValue == currentDate.monthValue) ||
+            debt.isPaidThisMonth
         val timestamp = System.currentTimeMillis()
 
         debtDao.updateDebtSettlement(
@@ -135,9 +141,15 @@ class DebtRepository @Inject constructor(
     ) {
         val debt = debtDao.getDebtById(debtId) ?: return
         val newBalance = maxOf(0.0, debt.currentBalance - amount)
-        val dueToSettle = targetDate ?: debt.getEffectiveNextDueDate(currentDate)
-        val advancedDue = debt.advanceDueDate(dueToSettle)
-        val isPaidThisMonth = (dueToSettle.year == currentDate.year && dueToSettle.monthValue == currentDate.monthValue)
+        val currentNextDue = debt.getEffectiveNextDueDate(currentDate)
+        val dueToSettle = targetDate ?: currentNextDue
+        val advancedDue = if (debt.nextDueDateEpochDay <= 0L || !dueToSettle.isAfter(currentNextDue)) {
+            debt.advanceDueDate(dueToSettle)
+        } else {
+            currentNextDue
+        }
+        val isPaidThisMonth = (dueToSettle.year == currentDate.year && dueToSettle.monthValue == currentDate.monthValue) ||
+            debt.isPaidThisMonth
         val timestamp = System.currentTimeMillis()
 
         debtDao.updateDebt(

@@ -86,4 +86,39 @@ class CashBufferCalculatorTest {
         assertEquals(40.0, result.postAnchorSpending, 0.001)
         assertEquals(0.0, result.postAnchorIncome, 0.001)
     }
+
+    @Test
+    fun monthEndBufferThresholdClassifiesHealthyTightAndBelowThreshold() {
+        val snapshot = CashBufferSnapshot(anchorBalance = 1200.0, anchorTimestampMillis = 1_000_000L)
+
+        val healthy = CashBufferCalculator.calculateLiveBuffer(
+            snapshot = snapshot,
+            transactions = emptyList(),
+            pendingMonthEndObligations = 600.0,
+            remainingExpectedIncome = 0.0,
+            minimumThreshold = 250.0
+        )
+        assertEquals(600.0, healthy.projectedMonthEndBuffer, 0.001)
+        assertEquals(350.0, healthy.availableAboveThreshold, 0.001)
+        assertEquals(BufferHealthLevel.HEALTHY, healthy.bufferHealth)
+
+        val tight = CashBufferCalculator.withMonthEndThreshold(
+            state = healthy,
+            pendingMonthEndObligations = 1000.0,
+            remainingExpectedIncome = 0.0,
+            minimumThreshold = 250.0
+        )
+        assertEquals(200.0, tight.projectedMonthEndBuffer, 0.001)
+        assertEquals(0.0, tight.availableAboveThreshold, 0.001)
+        assertEquals(BufferHealthLevel.TIGHT, tight.bufferHealth)
+
+        val below = CashBufferCalculator.withMonthEndThreshold(
+            state = healthy,
+            pendingMonthEndObligations = 1350.0,
+            remainingExpectedIncome = 0.0,
+            minimumThreshold = 250.0
+        )
+        assertEquals(-150.0, below.projectedMonthEndBuffer, 0.001)
+        assertEquals(BufferHealthLevel.BELOW_THRESHOLD, below.bufferHealth)
+    }
 }

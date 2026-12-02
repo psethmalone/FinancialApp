@@ -122,6 +122,9 @@ class TransactionsViewModel @Inject constructor(
             is TransactionsUiEvent.ToggleReimbursable -> viewModelScope.launch {
                 travelRepo.syncTransactionReimbursableFlag(event.transaction, event.isReimbursable)
             }
+            is TransactionsUiEvent.SetReimbursementStatus -> viewModelScope.launch {
+                travelRepo.setTransactionReimbursementStatus(event.transaction, event.newStatus)
+            }
             is TransactionsUiEvent.DeleteTransaction -> viewModelScope.launch {
                 transactionRepo.deleteTransaction(event.transaction)
             }
@@ -149,6 +152,14 @@ class TransactionsViewModel @Inject constructor(
                 isScanningReceipt.value = true
                 try {
                     val parsed = receiptRepo.processAndAttachReceipt(event.imageUriString, event.transactionId)
+                    val linkedExpenseId = transactionRepo.getTransactionById(event.transactionId)?.linkedTravelExpenseId
+                    if (linkedExpenseId != null) {
+                        travelRepo.updateExpenseReceiptUri(
+                            expenseId = linkedExpenseId,
+                            uriString = event.imageUriString,
+                            hasItemizedReceipt = parsed.items.isNotEmpty()
+                        )
+                    }
                     event.onDone?.invoke(Result.success(parsed))
                 } catch (e: Exception) {
                     event.onDone?.invoke(Result.failure(e))
@@ -166,7 +177,11 @@ class TransactionsViewModel @Inject constructor(
                 receiptRepo.deleteReceiptItem(event.item)
             }
             is TransactionsUiEvent.RemoveReceipt -> viewModelScope.launch {
+                val linkedExpenseId = transactionRepo.getTransactionById(event.transactionId)?.linkedTravelExpenseId
                 receiptRepo.removeReceipt(event.transactionId)
+                if (linkedExpenseId != null) {
+                    travelRepo.updateExpenseReceiptUri(linkedExpenseId, null, hasItemizedReceipt = false)
+                }
             }
             is TransactionsUiEvent.LinkTransactionToBill -> linkTransactionToBillInternal(event.transactionId, event.billId)
             is TransactionsUiEvent.LinkTransactionToDebt -> linkTransactionToDebtInternal(event.transactionId, event.debtId, event.amount)
@@ -215,7 +230,8 @@ class TransactionsViewModel @Inject constructor(
                 noReceiptNeeded = event.noReceiptNeeded,
                 linkedBillId = event.linkedBillId,
                 linkedDebtId = event.linkedDebtId,
-                isReimbursable = effectiveReimbursable
+                isReimbursable = effectiveReimbursable,
+                reimbursementStatus = if (effectiveReimbursable) com.example.financehome.domain.RefundableStatus.PENDING else com.example.financehome.domain.RefundableStatus.NONE
             )
             transactionRepo.insertTransaction(transaction)
             if (effectiveReimbursable) {
@@ -241,8 +257,14 @@ class TransactionsViewModel @Inject constructor(
                 val billsList = billRepo.getAllBills().firstOrNull() ?: emptyList()
                 val bill = billsList.find { it.id == event.linkedBillId }
                 if (bill != null) {
-                    val nearestDue = findNearestDueDate(txDate, bill.dueDayOfMonth)
-                    billRepo.toggleOccurrencePaid(bill, nearestDue, matchedTxId = transactionId, currentDate = txDate)
+                    val nearestDue = bill.findNearestDueDate(txDate) ?: findNearestDueDate(txDate, bill.dueDayOfMonth)
+                    billRepo.markOccurrencePaid(
+                        bill = bill,
+                        targetDate = nearestDue,
+                        matchedTxId = transactionId,
+                        currentDate = txDate,
+                        paymentAmount = event.amount
+                    )
                 } else {
                     billRepo.markBillPaid(event.linkedBillId, true)
                 }
@@ -280,8 +302,14 @@ class TransactionsViewModel @Inject constructor(
                 val txDate = Instant.ofEpochMilli(tx.timestampMillis).atZone(ZoneId.systemDefault()).toLocalDate()
                 val bill = (billRepo.getAllBills().firstOrNull() ?: emptyList()).find { it.id == billId }
                 if (bill != null) {
-                    val nearestDue = findNearestDueDate(txDate, bill.dueDayOfMonth)
-                    billRepo.toggleOccurrencePaid(bill, nearestDue, matchedTxId = transactionId, currentDate = txDate)
+                    val nearestDue = bill.findNearestDueDate(txDate) ?: findNearestDueDate(txDate, bill.dueDayOfMonth)
+                    billRepo.markOccurrencePaid(
+                        bill = bill,
+                        targetDate = nearestDue,
+                        matchedTxId = transactionId,
+                        currentDate = txDate,
+                        paymentAmount = tx.amount
+                    )
                 } else {
                     billRepo.markBillPaid(billId, true)
                 }

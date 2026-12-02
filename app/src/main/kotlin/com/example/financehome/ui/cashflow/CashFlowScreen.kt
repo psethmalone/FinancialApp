@@ -308,18 +308,7 @@ fun CashFlowScreen(
                             )
                         }
 
-                        // 4. Monthly Financial Outlook Card
-                        item {
-                            CashFlowMonthlyOutlookCard(
-                                bills = uiState.bills,
-                                debts = uiState.debts,
-                                paycheckConfig = uiState.paycheckConfig,
-                                wageEstimate = uiState.wageEstimate,
-                                currencyFormat = currencyFormat
-                            )
-                        }
-
-                        // 5. Paycheck Allocation Card
+                        // 4. Paycheck Allocation Card
                         item {
                             CashFlowPaycheckPlannerCard(
                                 breakdown = uiState.paycheckBreakdown,

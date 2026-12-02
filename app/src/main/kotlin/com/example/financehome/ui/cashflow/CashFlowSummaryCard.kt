@@ -11,6 +11,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,8 +50,8 @@ fun CashFlowSummaryCard(
     onSafeToSpendClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val dtf = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
-    val nextPayDateStr = breakdown.currentPayDate.format(dtf)
+    val dtf = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
+    val nextPayDateStr = remember(breakdown.currentPayDate, dtf) { breakdown.currentPayDate.format(dtf) }
     val safeColor = when (safeToSpendStatus.alertLevel) {
         SafeToSpendAlertLevel.DEFICIT_STOP -> MaterialTheme.colorScheme.error
         SafeToSpendAlertLevel.LOW_WARNING -> ColorWarning

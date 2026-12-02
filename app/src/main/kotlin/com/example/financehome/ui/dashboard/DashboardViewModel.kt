@@ -230,6 +230,8 @@ class DashboardViewModel @Inject constructor(
             val currentTakeHome = baseCurrentTakeHome + payCore.travelExtra
             val baselineTakeHome = if (wConfig.autoSyncPaycheckPlanner) baseWageEst.effectiveTakeHomePay else pConfig.typicalTakeHomePay
 
+            val bufferCushion = (payCore.currentCashBalance - payCore.spendingAlertConfig.lowCushionThreshold)
+                .coerceAtLeast(0.0)
             val breakdown = PaycheckCalculator.calculateBreakdown(
                 bills = obTx.bills,
                 debts = obTx.debts,
@@ -238,7 +240,9 @@ class DashboardViewModel @Inject constructor(
                 currentTakeHomePay = currentTakeHome,
                 baselineTakeHomePay = baselineTakeHome,
                 isCurrentPeriodOvertime = wageEst.overtimeHours > 0.0,
-                currentPeriodOvertimeHours = wageEst.overtimeHours
+                currentPeriodOvertimeHours = wageEst.overtimeHours,
+                availableCashBuffer = bufferCushion,
+                occurrences = obTx.occurrences
             )
 
             val anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay)
@@ -263,7 +267,9 @@ class DashboardViewModel @Inject constructor(
                 alertConfig = payCore.spendingAlertConfig,
                 currentDate = currentDate,
                 cycleStartDate = payPeriodRange.startDate,
-                nextPayDate = payPeriodRange.endDate
+                nextPayDate = payPeriodRange.endDate,
+                currentCashBalance = payCore.currentCashBalance,
+                availableBufferCushion = bufferCushion
             )
 
             val paidEpochDays = obTx.occurrences.filter { it.isPaid }.map { it.dueDateEpochDay }.toSet()
@@ -276,8 +282,28 @@ class DashboardViewModel @Inject constructor(
                 targetMonthOffset = ctrl.monthOffset,
                 currentDate = currentDate,
                 occurrences = obTx.occurrences,
-                paidOccurrenceEpochDays = paidEpochDays
+                paidOccurrenceEpochDays = paidEpochDays,
+                lowBufferThreshold = payCore.spendingAlertConfig.lowCushionThreshold
             )
+            val anchorDate = if (pConfig.anchorPayDateEpochDay > 0L) {
+                LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay)
+            } else {
+                currentDate
+            }
+            val monthlyGlimpse = PaycheckCalculator.calculateMonthlyGlimpse(
+                year = outlookResult.targetYearMonth.year,
+                month = outlookResult.targetYearMonth.monthValue,
+                bills = obTx.bills,
+                debts = obTx.debts,
+                config = pConfig,
+                anchorPayDate = anchorDate,
+                currentTakeHomePay = baseCurrentTakeHome,
+                currentDate = currentDate,
+                occurrences = obTx.occurrences
+            )
+            val remainingDebtsInOutlook = outlookResult.chronologicalEvents
+                .filter { !it.isPaid && it.originalDebt != null }
+                .sumOf { it.amount }
             val monthlyOutlook = DashboardMonthlyOutlook(
                 selectedYearMonth = outlookResult.targetYearMonth,
                 monthOffset = outlookResult.monthOffset,
@@ -288,7 +314,15 @@ class DashboardViewModel @Inject constructor(
                 statusLevel = outlookResult.statusLevel,
                 bufferCoverageRatio = outlookResult.bufferCoverageRatio,
                 chronologicalEvents = outlookResult.chronologicalEvents,
-                immediateNextEvent = outlookResult.immediateNextEvent
+                immediateNextEvent = outlookResult.immediateNextEvent,
+                payDaysCount = monthlyGlimpse.payDaysCount,
+                estimatedMonthlyIncome = monthlyGlimpse.estimatedIncome,
+                totalMonthlyBills = monthlyGlimpse.totalBills,
+                totalMonthlyDebts = monthlyGlimpse.totalDebts,
+                unpaidMonthlyBills = monthlyGlimpse.unpaidBills,
+                unpaidMonthlyDebts = monthlyGlimpse.unpaidDebts,
+                totalObligations = monthlyGlimpse.totalObligations,
+                remainingDebts = remainingDebtsInOutlook
             )
 
             val syncedItems = breakdown.obligationsDueInPeriod.map { item ->
@@ -357,9 +391,16 @@ class DashboardViewModel @Inject constructor(
                 matchesQuery && matchesCategory
             }
 
+            val updatedCashBuffer = com.example.financehome.domain.CashBufferCalculator.withMonthEndThreshold(
+                state = meta.cashBufferState,
+                pendingMonthEndObligations = monthlyOutlook.remainingBills,
+                remainingExpectedIncome = monthlyOutlook.expectedInflows,
+                minimumThreshold = payCore.spendingAlertConfig.lowCushionThreshold
+            )
+
             DashboardUiState(
                 currentCashBalance = payCore.currentCashBalance,
-                cashBufferState = meta.cashBufferState,
+                cashBufferState = updatedCashBuffer,
                 homeModules = meta.homeModules,
                 safeToSpendStatus = safeToSpend,
                 monthlyOutlook = monthlyOutlook,
@@ -458,6 +499,12 @@ class DashboardViewModel @Inject constructor(
             is DashboardUiEvent.ToggleDiscretionary -> viewModelScope.launch {
                 transactionRepo.updateTransaction(event.transaction.copy(isDiscretionary = event.isDiscretionary))
             }
+            is DashboardUiEvent.ToggleReimbursable -> viewModelScope.launch {
+                travelRepo.syncTransactionReimbursableFlag(event.transaction, event.isReimbursable)
+            }
+            is DashboardUiEvent.SetReimbursementStatus -> viewModelScope.launch {
+                travelRepo.setTransactionReimbursementStatus(event.transaction, event.newStatus)
+            }
             is DashboardUiEvent.DeleteTransaction -> viewModelScope.launch {
                 transactionRepo.deleteTransaction(event.transaction)
             }
@@ -474,6 +521,14 @@ class DashboardViewModel @Inject constructor(
                 isScanningReceipt.value = true
                 try {
                     val parsed = receiptRepo.processAndAttachReceipt(event.imageUriString, event.transactionId)
+                    val linkedExpenseId = transactionRepo.getTransactionById(event.transactionId)?.linkedTravelExpenseId
+                    if (linkedExpenseId != null) {
+                        travelRepo.updateExpenseReceiptUri(
+                            expenseId = linkedExpenseId,
+                            uriString = event.imageUriString,
+                            hasItemizedReceipt = parsed.items.isNotEmpty()
+                        )
+                    }
                     event.onDone?.invoke(Result.success(parsed))
                 } catch (e: Exception) {
                     event.onDone?.invoke(Result.failure(e))
@@ -484,14 +539,65 @@ class DashboardViewModel @Inject constructor(
             is DashboardUiEvent.AddReceiptItem -> viewModelScope.launch { receiptRepo.addReceiptItem(event.item) }
             is DashboardUiEvent.UpdateReceiptItem -> viewModelScope.launch { receiptRepo.updateReceiptItem(event.item) }
             is DashboardUiEvent.DeleteReceiptItem -> viewModelScope.launch { receiptRepo.deleteReceiptItem(event.item) }
-            is DashboardUiEvent.RemoveReceipt -> viewModelScope.launch { receiptRepo.removeReceipt(event.transactionId) }
+            is DashboardUiEvent.RemoveReceipt -> viewModelScope.launch {
+                val linkedExpenseId = transactionRepo.getTransactionById(event.transactionId)?.linkedTravelExpenseId
+                receiptRepo.removeReceipt(event.transactionId)
+                if (linkedExpenseId != null) {
+                    travelRepo.updateExpenseReceiptUri(linkedExpenseId, null, hasItemizedReceipt = false)
+                }
+            }
             is DashboardUiEvent.LinkTransactionToBill -> viewModelScope.launch {
+                val tx = transactionRepo.getTransactionById(event.transactionId)
                 transactionRepo.updateTransactionLinks(event.transactionId, event.billId, null, false, true)
-                billRepo.markBillPaid(event.billId, true)
+                if (tx != null) {
+                    val normalized = com.example.financehome.domain.MerchantNormalizer.normalize(tx.merchant)
+                    if (normalized.isNotEmpty()) {
+                        billRepo.saveMerchantRule(normalized, event.billId, isDebt = false)
+                    }
+                    val txDate = java.time.Instant.ofEpochMilli(tx.timestampMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+                    val bill = (billRepo.getAllBills().firstOrNull() ?: emptyList()).find { it.id == event.billId }
+                    if (bill != null) {
+                        val nearestDue = bill.findNearestDueDate(txDate) ?: bill.getEffectiveNextDueDate(txDate)
+                        billRepo.markOccurrencePaid(
+                            bill = bill,
+                            targetDate = nearestDue,
+                            matchedTxId = event.transactionId,
+                            currentDate = txDate,
+                            paymentAmount = tx.amount
+                        )
+                    } else {
+                        billRepo.markBillPaid(event.billId, true)
+                    }
+                } else {
+                    billRepo.markBillPaid(event.billId, true)
+                }
             }
             is DashboardUiEvent.LinkTransactionToDebt -> viewModelScope.launch {
+                val tx = transactionRepo.getTransactionById(event.transactionId)
                 transactionRepo.updateTransactionLinks(event.transactionId, null, event.debtId, false, true)
-                debtRepo.payDebt(event.debtId, event.amount)
+                if (tx != null) {
+                    val normalized = com.example.financehome.domain.MerchantNormalizer.normalize(tx.merchant)
+                    if (normalized.isNotEmpty()) {
+                        billRepo.saveMerchantRule(normalized, event.debtId, isDebt = true)
+                    }
+                    val txDate = java.time.Instant.ofEpochMilli(tx.timestampMillis).atZone(ZoneId.systemDefault()).toLocalDate()
+                    val debt = debtRepo.getDebtById(event.debtId)
+                    if (debt != null) {
+                        val candidateMonths = listOf(
+                            YearMonth.from(txDate).minusMonths(1),
+                            YearMonth.from(txDate),
+                            YearMonth.from(txDate).plusMonths(1)
+                        )
+                        val nearestDue = candidateMonths.map { ym ->
+                            ym.atDay(minOf(debt.dueDayOfMonth, ym.lengthOfMonth()))
+                        }.minByOrNull { kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(txDate, it)) } ?: txDate
+                        debtRepo.payDebt(event.debtId, event.amount, targetDate = nearestDue, currentDate = txDate)
+                    } else {
+                        debtRepo.payDebt(event.debtId, event.amount)
+                    }
+                } else {
+                    debtRepo.payDebt(event.debtId, event.amount)
+                }
             }
             is DashboardUiEvent.UnlinkTransactionObligation -> viewModelScope.launch {
                 transactionRepo.updateTransactionLinks(event.transactionId, null, null, true, false)
@@ -628,6 +734,7 @@ class DashboardViewModel @Inject constructor(
     )
 }
 
+@androidx.compose.runtime.Immutable
 data class DashboardMonthlyOutlook(
     val selectedYearMonth: YearMonth = YearMonth.now(),
     val monthOffset: Int = 0,
@@ -638,9 +745,18 @@ data class DashboardMonthlyOutlook(
     val statusLevel: OutlookStatusLevel = OutlookStatusLevel.ON_TRACK,
     val bufferCoverageRatio: Float = 1.0f,
     val chronologicalEvents: List<MonthlyEventItem> = emptyList(),
-    val immediateNextEvent: MonthlyEventItem? = null
+    val immediateNextEvent: MonthlyEventItem? = null,
+    val payDaysCount: Int = 0,
+    val estimatedMonthlyIncome: Double = 0.0,
+    val totalMonthlyBills: Double = 0.0,
+    val totalMonthlyDebts: Double = 0.0,
+    val unpaidMonthlyBills: Double = 0.0,
+    val unpaidMonthlyDebts: Double = 0.0,
+    val totalObligations: Double = 0.0,
+    val remainingDebts: Double = 0.0
 )
 
+@androidx.compose.runtime.Immutable
 data class BillsThisCheckState(
     val payDate: LocalDate = LocalDate.now(),
     val followingPayDate: LocalDate = LocalDate.now().plusDays(14),
@@ -652,6 +768,7 @@ data class BillsThisCheckState(
     val takeHomePay: Double = 0.0
 )
 
+@androidx.compose.runtime.Immutable
 data class HomeStockQuote(
     val ticker: String,
     val price: Double,
@@ -661,6 +778,7 @@ data class HomeStockQuote(
     val gainLossPercent: Double = 0.0
 )
 
+@androidx.compose.runtime.Immutable
 data class StockWatchlistState(
     val quotes: List<HomeStockQuote> = emptyList(),
     val totalPortfolioValue: Double = 0.0,
@@ -671,6 +789,7 @@ data class StockWatchlistState(
     val lastUpdatedMillis: Long = 0L
 )
 
+@androidx.compose.runtime.Immutable
 data class ProjectedValuesState(
     val projectedEndOfMonthBuffer: Double = 0.0,
     val projectedMonthlySurplus: Double = 0.0,

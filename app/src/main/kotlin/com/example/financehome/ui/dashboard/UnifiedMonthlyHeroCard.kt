@@ -103,7 +103,7 @@ fun UnifiedMonthlyHeroCard(
                         )
                     }
 
-                    val monthFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
+                    val monthFormatter = remember { DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US) }
                     Text(
                         text = outlook.selectedYearMonth.format(monthFormatter),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -217,8 +217,7 @@ fun UnifiedMonthlyHeroCard(
             Spacer(modifier = Modifier.height(14.dp))
 
             MonthlySummaryMetricsRow(
-                expectedInflows = outlook.expectedInflows,
-                remainingBills = outlook.remainingBills,
+                outlook = outlook,
                 currencyFormat = currencyFormat
             )
 
@@ -445,7 +444,7 @@ private fun MonthlyRunwayBar(
                         )
                 )
                 Text(
-                    text = "Unpaid Bills: ${currencyFormat.format(remainingBills)}",
+                    text = "Unpaid Obligations: ${currencyFormat.format(remainingBills)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -456,96 +455,208 @@ private fun MonthlyRunwayBar(
 
 @Composable
 private fun MonthlySummaryMetricsRow(
-    expectedInflows: Double,
-    remainingBills: Double,
+    outlook: DashboardMonthlyOutlook,
     currencyFormat: NumberFormat
 ) {
+    val expectedInflows = outlook.expectedInflows
+    val remainingBills = outlook.remainingBills
+    val totalObligations = outlook.totalObligations
+    val totalUnpaidInMonth = (outlook.unpaidMonthlyBills + outlook.unpaidMonthlyDebts).coerceAtMost(totalObligations)
+    val settledObligations = (totalObligations - totalUnpaidInMonth).coerceAtLeast(0.0)
+    val settlementProgress = if (totalObligations > 0.0) {
+        (settledObligations / totalObligations).toFloat().coerceIn(0f, 1f)
+    } else 1f
+    val monthlyCashNet = outlook.estimatedMonthlyIncome - totalObligations
+
     Surface(
         shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
         modifier = Modifier.fillMaxWidth()
     ) {
-        Row(
+        Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 12.dp, horizontal = 8.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
+                .padding(vertical = 12.dp, horizontal = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Inflows",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "Monthly Financial Outlook",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "+${currencyFormat.format(expectedInflows)}",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = ColorIncome
-                )
+                if (outlook.estimatedMonthlyIncome > 0.0 || totalObligations > 0.0) {
+                    val isCashNetPositive = monthlyCashNet >= 0.0
+                    Surface(
+                        color = if (isCashNetPositive) ColorIncome.copy(alpha = 0.14f) else ColorExpense.copy(alpha = 0.14f),
+                        shape = RoundedCornerShape(8.dp)
+                    ) {
+                        Text(
+                            text = "${if (isCashNetPositive) "Surplus" else "Deficit"}: ${if (isCashNetPositive) "+" else ""}${currencyFormat.format(monthlyCashNet)}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = if (isCashNetPositive) ColorIncome else ColorExpense,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            maxLines = 1
+                        )
+                    }
+                }
             }
 
-            VerticalDivider(
-                modifier = Modifier
-                    .height(30.dp)
-                    .padding(vertical = 2.dp),
-                color = MaterialTheme.colorScheme.outlineVariant
-            )
-
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Remaining Bills",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = if (outlook.monthOffset == 0) "Remaining Inflows" else "Est. Income",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "+${currencyFormat.format(expectedInflows)}",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = ColorIncome,
+                        maxLines = 1
+                    )
+                    if (outlook.payDaysCount > 0) {
+                        Text(
+                            text = "${currencyFormat.format(outlook.estimatedMonthlyIncome)} (${outlook.payDaysCount}x/mo)",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                VerticalDivider(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .padding(vertical = 2.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant
                 )
-                Spacer(modifier = Modifier.height(2.dp))
-                Text(
-                    text = "-${currencyFormat.format(remainingBills)}",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = if (remainingBills > 0) ColorExpense else MaterialTheme.colorScheme.onSurface
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Unpaid Due",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = "-${currencyFormat.format(remainingBills)}",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = if (remainingBills > 0) ColorExpense else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1
+                    )
+                    if (outlook.totalObligations > 0.0) {
+                        Text(
+                            text = "Bills ${currencyFormat.format(outlook.totalMonthlyBills)} • Debt ${currencyFormat.format(outlook.totalMonthlyDebts)}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+
+                VerticalDivider(
+                    modifier = Modifier
+                        .height(34.dp)
+                        .padding(vertical = 2.dp),
+                    color = MaterialTheme.colorScheme.outlineVariant
                 )
+
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = "Cycle Net",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    val projectedNet = expectedInflows - remainingBills
+                    val isNetPositive = projectedNet >= 0
+                    Text(
+                        text = "${if (isNetPositive) "+" else ""}${currencyFormat.format(projectedNet)}",
+                        style = MaterialTheme.typography.titleSmall.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = if (isNetPositive) ColorIncome else ColorExpense,
+                        maxLines = 1
+                    )
+                    Text(
+                        text = "Full mo ${currencyFormat.format(outlook.totalObligations)} out",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
             }
 
-            VerticalDivider(
-                modifier = Modifier
-                    .height(30.dp)
-                    .padding(vertical = 2.dp),
-                color = MaterialTheme.colorScheme.outlineVariant
-            )
-
-            Column(
-                modifier = Modifier.weight(1f),
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = "Projected Net",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Spacer(modifier = Modifier.height(2.dp))
-                val projectedNet = expectedInflows - remainingBills
-                val isNetPositive = projectedNet >= 0
-                Text(
-                    text = "${if (isNetPositive) "+" else ""}${currencyFormat.format(projectedNet)}",
-                    style = MaterialTheme.typography.titleSmall.copy(
-                        fontWeight = FontWeight.Bold,
-                        fontFeatureSettings = "tnum"
-                    ),
-                    color = if (isNetPositive) ColorIncome else ColorExpense
-                )
+            if (totalObligations > 0.0) {
+                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Obligations Settlement",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        val pctSettled = (settlementProgress * 100f).toInt()
+                        Text(
+                            text = "${currencyFormat.format(settledObligations)} of ${currencyFormat.format(totalObligations)} ($pctSettled%)",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.SemiBold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = if (settlementProgress >= 1f) ColorIncome else MaterialTheme.colorScheme.onSurface
+                        )
+                    }
+                    LinearProgressIndicator(
+                        progress = { settlementProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = if (settlementProgress >= 1f) ColorIncome else MaterialTheme.colorScheme.primary,
+                        trackColor = MaterialTheme.colorScheme.surfaceVariant
+                    )
+                }
             }
         }
     }

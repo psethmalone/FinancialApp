@@ -364,11 +364,25 @@ private fun TransactionTypeBadge(
             MaterialTheme.colorScheme.secondary.copy(alpha = 0.15f),
             MaterialTheme.colorScheme.secondary
         )
-        isDebit && transaction.isReimbursable -> Triple(
-            "🧾 Refundable Work",
-            MaterialTheme.colorScheme.tertiary.copy(alpha = 0.18f),
-            MaterialTheme.colorScheme.tertiary
-        )
+        isDebit && (transaction.isReimbursable || transaction.reimbursementStatus != "NONE") -> {
+            when (transaction.reimbursementStatus) {
+                "REIMBURSED" -> Triple(
+                    "✅ Reimbursed",
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                    MaterialTheme.colorScheme.primary
+                )
+                "SUBMITTED" -> Triple(
+                    "📤 Reimb. Submitted",
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                    MaterialTheme.colorScheme.primary
+                )
+                else -> Triple(
+                    "⏳ Pending Reimb.",
+                    MaterialTheme.colorScheme.tertiary.copy(alpha = 0.18f),
+                    MaterialTheme.colorScheme.tertiary
+                )
+            }
+        }
         isDebit && transaction.isRefundOrCredit() -> Triple(
             "↩️ Refund",
             MaterialTheme.colorScheme.tertiary.copy(alpha = 0.15f),

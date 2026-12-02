@@ -274,6 +274,22 @@ fun DashboardScreen(
                 viewModel.onEvent(DashboardUiEvent.ToggleDiscretionary(activeTx, isDisc))
                 fallbackTransactionForDetail = activeTx.copy(isDiscretionary = isDisc)
             },
+            onToggleReimbursable = { isReimb ->
+                viewModel.onEvent(DashboardUiEvent.ToggleReimbursable(activeTx, isReimb))
+                fallbackTransactionForDetail = activeTx.copy(
+                    isReimbursable = isReimb,
+                    reimbursementStatus = if (isReimb) "PENDING" else "NONE",
+                    isDiscretionary = if (isReimb) false else activeTx.isDiscretionary
+                )
+            },
+            onSetReimbursementStatus = { status ->
+                viewModel.onEvent(DashboardUiEvent.SetReimbursementStatus(activeTx, status))
+                fallbackTransactionForDetail = activeTx.copy(
+                    isReimbursable = status != "NONE",
+                    reimbursementStatus = status,
+                    isDiscretionary = if (status != "NONE") false else activeTx.isDiscretionary
+                )
+            },
             onDelete = {
                 viewModel.onEvent(DashboardUiEvent.DeleteTransaction(activeTx))
                 selectedTransactionId = null

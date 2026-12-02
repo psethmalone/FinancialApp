@@ -36,8 +36,14 @@ interface TravelDao {
     @Query("SELECT * FROM refundable_expenses ORDER BY expenseDateMillis DESC")
     suspend fun getAllRefundableExpensesList(): List<RefundableExpenseEntity>
 
+    @Query("SELECT * FROM refundable_expenses WHERE id = :id LIMIT 1")
+    suspend fun getRefundableById(id: String): RefundableExpenseEntity?
+
     @Query("SELECT * FROM refundable_expenses WHERE linkedTransactionId = :txId LIMIT 1")
     suspend fun getRefundableByTransactionId(txId: String): RefundableExpenseEntity?
+
+    @Query("UPDATE refundable_expenses SET receiptImageUri = :receiptImageUri WHERE id = :id")
+    suspend fun updateReceiptImageUri(id: String, receiptImageUri: String?)
 
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRefundableExpense(expense: RefundableExpenseEntity)

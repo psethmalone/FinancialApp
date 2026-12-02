@@ -92,6 +92,7 @@ object WidgetDataLoader {
         val currentTakeHome = if (wageConfig.autoSyncPaycheckPlanner) wageEst.effectiveTakeHomePay else paycheckConfig.typicalTakeHomePay
         val baselineTakeHome = if (wageConfig.autoSyncPaycheckPlanner) baseWageEst.effectiveTakeHomePay else paycheckConfig.typicalTakeHomePay
 
+        val bufferCushion = (cashBuffer.liveBalance - alertConfig.lowCushionThreshold).coerceAtLeast(0.0)
         val breakdown = PaycheckCalculator.calculateBreakdown(
             bills = bills,
             debts = debts,
@@ -100,7 +101,9 @@ object WidgetDataLoader {
             currentTakeHomePay = currentTakeHome,
             baselineTakeHomePay = baselineTakeHome,
             isCurrentPeriodOvertime = wageEst.overtimeHours > 0.0,
-            currentPeriodOvertimeHours = wageEst.overtimeHours
+            currentPeriodOvertimeHours = wageEst.overtimeHours,
+            availableCashBuffer = bufferCushion,
+            occurrences = occurrences
         )
 
         val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
@@ -130,7 +133,9 @@ object WidgetDataLoader {
             alertConfig = alertConfig,
             currentDate = currentDate,
             cycleStartDate = payPeriodRange.startDate,
-            nextPayDate = payPeriodRange.endDate
+            nextPayDate = payPeriodRange.endDate,
+            currentCashBalance = cashBuffer.liveBalance,
+            availableBufferCushion = bufferCushion
         )
 
         val paidEpochDays = occurrences.filter { it.isPaid }.map { it.dueDateEpochDay }.toSet()
@@ -143,7 +148,8 @@ object WidgetDataLoader {
             targetMonthOffset = 0,
             currentDate = currentDate,
             occurrences = occurrences,
-            paidOccurrenceEpochDays = paidEpochDays
+            paidOccurrenceEpochDays = paidEpochDays,
+            lowBufferThreshold = alertConfig.lowCushionThreshold
         )
 
         val syncedObligations = breakdown.obligationsDueInPeriod.map { item ->

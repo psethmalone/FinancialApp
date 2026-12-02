@@ -8,6 +8,7 @@ import com.example.financehome.data.local.MerchantBillRuleDao
 import com.example.financehome.data.local.TransactionDao
 import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.BillOccurrenceEntity
+import com.example.financehome.data.model.BillRecurrence
 import com.example.financehome.data.model.MerchantBillRuleEntity
 import com.example.financehome.domain.CashBufferCalculator
 import com.example.financehome.domain.CashBufferSnapshot
@@ -134,8 +135,34 @@ class BillRepository @Inject constructor(
     suspend fun deleteBill(bill: Bill) = billDao.deleteBill(bill)
 
     /**
+     * Explicitly marks a single bill occurrence for [targetDate] as paid (idempotently updating
+     * [matchedTxId] if already paid, never accidentally unmarking it).
+     */
+    suspend fun markOccurrencePaid(
+        bill: Bill,
+        targetDate: LocalDate,
+        matchedTxId: String? = null,
+        currentDate: LocalDate = LocalDate.now(),
+        paymentAmount: Double = bill.amount
+    ): BillOccurrenceEntity {
+        val existing = billOccurrenceDao.getOccurrence(bill.id, targetDate.toEpochDay())
+        val occurrence = BillOccurrenceEntity(
+            billId = bill.id,
+            dueDateEpochDay = targetDate.toEpochDay(),
+            isPaid = true,
+            paidDateEpochDay = existing?.paidDateEpochDay ?: currentDate.toEpochDay(),
+            matchedTransactionId = matchedTxId ?: existing?.matchedTransactionId,
+            amount = paymentAmount
+        )
+        billOccurrenceDao.upsertOccurrence(occurrence)
+        syncBillSummaryAfterOccurrenceChange(bill, targetDate, isPaid = true, currentDate = currentDate)
+        WidgetUpdateHelper.refreshAllWidgets(context)
+        return occurrence
+    }
+
+    /**
      * Toggles the paid status of a single bill occurrence for [targetDate].
-     * Marks ONLY that single occurrence as paid/unpaid, keeping subsequent cycles projected as unpaid.
+     * Marks ONLY that single occurrence as paid/unpaid without cascading onto unrelated months.
      */
     suspend fun toggleOccurrencePaid(
         bill: Bill,
@@ -150,39 +177,66 @@ class BillRepository @Inject constructor(
             dueDateEpochDay = targetDate.toEpochDay(),
             isPaid = willBePaid,
             paidDateEpochDay = if (willBePaid) currentDate.toEpochDay() else null,
-            matchedTransactionId = if (willBePaid) matchedTxId else null,
+            matchedTransactionId = if (willBePaid) (matchedTxId ?: existing?.matchedTransactionId) else null,
             amount = bill.amount
         )
         billOccurrenceDao.upsertOccurrence(occurrence)
+        syncBillSummaryAfterOccurrenceChange(bill, targetDate, isPaid = willBePaid, currentDate = currentDate)
+        WidgetUpdateHelper.refreshAllWidgets(context)
+    }
 
-        val currentMonthDue = try {
-            currentDate.withDayOfMonth(minOf(bill.dueDayOfMonth, currentDate.lengthOfMonth()))
-        } catch (_: Exception) {
-            currentDate
-        }
+    private suspend fun syncBillSummaryAfterOccurrenceChange(
+        bill: Bill,
+        targetDate: LocalDate,
+        isPaid: Boolean,
+        currentDate: LocalDate
+    ) {
+        val allOccs = billOccurrenceDao.getOccurrencesForBill(bill.id).first()
+        val paidEpochs = allOccs.filter { it.isPaid }.map { it.dueDateEpochDay }.toSet()
+        val currentMonthDates = bill.getDueDatesInMonth(currentDate.year, currentDate.monthValue)
+        val currentCycleDue = currentMonthDates.minByOrNull { abs(ChronoUnit.DAYS.between(currentDate, it)) }
+            ?: bill.getEffectiveNextDueDate(currentDate)
+        val effectiveCurrentNext = bill.getEffectiveNextDueDate(currentDate)
 
-        if (willBePaid) {
-            val nextDue = bill.advanceDueDate(targetDate)
-            val isPaidThisMonth = (targetDate.year == currentDate.year && targetDate.monthValue == currentDate.monthValue)
-                    || !nextDue.isBefore(currentMonthDue)
+        if (isPaid) {
+            // Only advance nextDueDateEpochDay past paid dates starting from the current next due date,
+            // so paying an arbitrary far-future month does not falsely skip intermediate unpaid cycles.
+            var nextUnpaid = if (!targetDate.isAfter(effectiveCurrentNext)) {
+                bill.advanceDueDate(targetDate)
+            } else {
+                effectiveCurrentNext
+            }
+            var guard = 0
+            while (paidEpochs.contains(nextUnpaid.toEpochDay()) && guard < 12) {
+                nextUnpaid = bill.advanceDueDate(nextUnpaid)
+                guard++
+            }
+            val latestSettled = paidEpochs.maxOrNull() ?: targetDate.toEpochDay()
+            val isPaidThisCycle = paidEpochs.contains(currentCycleDue.toEpochDay()) ||
+                (targetDate.year == currentDate.year && targetDate.monthValue == currentDate.monthValue && targetDate == currentCycleDue)
             billDao.updateSettlement(
                 id = bill.id,
-                nextDueDateEpochDay = nextDue.toEpochDay(),
-                lastSettledDateEpochDay = targetDate.toEpochDay(),
-                isPaid = isPaidThisMonth,
+                nextDueDateEpochDay = nextUnpaid.toEpochDay(),
+                lastSettledDateEpochDay = latestSettled,
+                isPaid = isPaidThisCycle,
                 timestamp = System.currentTimeMillis()
             )
         } else {
-            val isPaidThisMonth = if (targetDate.year == currentDate.year && targetDate.monthValue == currentDate.monthValue) false else bill.isPaidThisMonth
+            val remainingSettled = paidEpochs.maxOrNull()
+            val restoredNextDue = if (bill.nextDueDateEpochDay <= 0L || targetDate.isBefore(effectiveCurrentNext)) {
+                targetDate
+            } else {
+                effectiveCurrentNext
+            }
+            val isPaidThisCycle = currentMonthDates.any { paidEpochs.contains(it.toEpochDay()) }
             billDao.updateSettlement(
                 id = bill.id,
-                nextDueDateEpochDay = targetDate.toEpochDay(),
-                lastSettledDateEpochDay = null,
-                isPaid = isPaidThisMonth,
-                timestamp = null
+                nextDueDateEpochDay = restoredNextDue.toEpochDay(),
+                lastSettledDateEpochDay = remainingSettled,
+                isPaid = isPaidThisCycle,
+                timestamp = remainingSettled?.let { System.currentTimeMillis() }
             )
         }
-        WidgetUpdateHelper.refreshAllWidgets(context)
     }
 
     suspend fun toggleBillPaid(bill: Bill, targetDate: LocalDate? = null, currentDate: LocalDate = LocalDate.now()) {
@@ -202,9 +256,17 @@ class BillRepository @Inject constructor(
 
     fun getAllMerchantRules(): Flow<List<MerchantBillRuleEntity>> = merchantBillRuleDao.getAllRules()
 
+    suspend fun findMatchingRule(merchant: String): MerchantBillRuleEntity? {
+        val normalized = MerchantNormalizer.normalize(merchant)
+        if (normalized.isEmpty()) return null
+        val rules = merchantBillRuleDao.getAllRulesList()
+        return rules.firstOrNull { it.normalizedMerchant == normalized }
+            ?: rules.firstOrNull { normalized.contains(it.normalizedMerchant) || it.normalizedMerchant.contains(normalized) }
+    }
+
     /**
-     * Matches an incoming transaction against saved merchant rules and marks the nearest
-     * unpaid bill occurrence (within +-10 days) as paid.
+     * Matches an incoming transaction against saved merchant rules and marks ONLY the nearest
+     * matching bill occurrence as paid (supporting MONTHLY, BI_WEEKLY, WEEKLY, and YEARLY recurrences).
      */
     suspend fun matchAndSettleOccurrence(
         merchant: String,
@@ -212,49 +274,39 @@ class BillRepository @Inject constructor(
         txDate: LocalDate,
         txId: String
     ): Pair<Bill, BillOccurrenceEntity>? {
-        val normalized = MerchantNormalizer.normalize(merchant)
-        val rules = merchantBillRuleDao.getAllRulesList()
-        val rule = rules.firstOrNull { it.normalizedMerchant == normalized }
-            ?: rules.firstOrNull { normalized.contains(it.normalizedMerchant) || it.normalizedMerchant.contains(normalized) }
-            ?: return null
-
+        val rule = findMatchingRule(merchant) ?: return null
         if (rule.isDebt) return null
         val bill = billDao.getBillById(rule.billId) ?: return null
 
-        // Look for candidate due dates in previous, current, and next month
-        val candidateMonths = listOf(
-            YearMonth.from(txDate).minusMonths(1),
-            YearMonth.from(txDate),
-            YearMonth.from(txDate).plusMonths(1)
+        val windowDays = when (bill.recurrence) {
+            BillRecurrence.WEEKLY -> 4L
+            BillRecurrence.BI_WEEKLY -> 7L
+            BillRecurrence.MONTHLY, BillRecurrence.YEARLY -> 10L
+        }
+        val baseYm = YearMonth.from(txDate)
+        val candidates = listOf(baseYm.minusMonths(1), baseYm, baseYm.plusMonths(1))
+            .flatMap { ym -> bill.getDueDatesInMonth(ym.year, ym.monthValue) }
+            .distinct()
+            .filter { abs(ChronoUnit.DAYS.between(txDate, it)) <= windowDays }
+
+        if (candidates.isEmpty()) return null
+        val existingForBill = billOccurrenceDao.getOccurrencesForBill(bill.id).first()
+            .associateBy { it.dueDateEpochDay }
+
+        // Prefer nearest UNPAID occurrence within window
+        val targetDue = candidates
+            .filter { d -> existingForBill[d.toEpochDay()]?.isPaid != true }
+            .minByOrNull { abs(ChronoUnit.DAYS.between(txDate, it)) }
+            ?: return null
+
+        val occurrence = markOccurrencePaid(
+            bill = bill,
+            targetDate = targetDue,
+            matchedTxId = txId,
+            currentDate = txDate,
+            paymentAmount = txAmount
         )
-        val candidateDueDates = candidateMonths.map { ym ->
-            ym.atDay(minOf(bill.dueDayOfMonth, ym.lengthOfMonth()))
-        }
-
-        val nearestDueDate = candidateDueDates
-            .map { date -> Pair(date, abs(ChronoUnit.DAYS.between(txDate, date))) }
-            .filter { it.second <= 10L }
-            .minByOrNull { it.second }
-            ?.first ?: return null
-
-        val existingOcc = billOccurrenceDao.getOccurrence(bill.id, nearestDueDate.toEpochDay())
-        if (existingOcc == null || !existingOcc.isPaid) {
-            val occurrence = BillOccurrenceEntity(
-                billId = bill.id,
-                dueDateEpochDay = nearestDueDate.toEpochDay(),
-                isPaid = true,
-                paidDateEpochDay = txDate.toEpochDay(),
-                matchedTransactionId = txId,
-                amount = txAmount
-            )
-            billOccurrenceDao.upsertOccurrence(occurrence)
-            if (nearestDueDate.year == txDate.year && nearestDueDate.monthValue == txDate.monthValue) {
-                billDao.markPaid(bill.id, true, System.currentTimeMillis())
-            }
-            return Pair(bill, occurrence)
-        }
-
-        return null
+        return Pair(bill, occurrence)
     }
 
     suspend fun markBillPaidForCycle(
@@ -263,33 +315,13 @@ class BillRepository @Inject constructor(
         currentDate: LocalDate = LocalDate.now(),
         matchedTxId: String? = null
     ) {
-        val nextDue = bill.advanceDueDate(dueToSettle)
-        val timestamp = System.currentTimeMillis()
-        val currentMonthDue = try {
-            currentDate.withDayOfMonth(minOf(bill.dueDayOfMonth, currentDate.lengthOfMonth()))
-        } catch (_: Exception) {
-            currentDate
-        }
-        val isPaidThisMonth = (dueToSettle.year == currentDate.year && dueToSettle.monthValue == currentDate.monthValue)
-                || !nextDue.isBefore(currentMonthDue)
-        billDao.updateSettlement(
-            id = bill.id,
-            nextDueDateEpochDay = nextDue.toEpochDay(),
-            lastSettledDateEpochDay = dueToSettle.toEpochDay(),
-            isPaid = isPaidThisMonth,
-            timestamp = timestamp
+        markOccurrencePaid(
+            bill = bill,
+            targetDate = dueToSettle,
+            matchedTxId = matchedTxId,
+            currentDate = currentDate,
+            paymentAmount = bill.amount
         )
-
-        // Keep occurrence table in atomic sync
-        val occurrence = BillOccurrenceEntity(
-            billId = bill.id,
-            dueDateEpochDay = dueToSettle.toEpochDay(),
-            isPaid = true,
-            paidDateEpochDay = currentDate.toEpochDay(),
-            matchedTransactionId = matchedTxId,
-            amount = bill.amount
-        )
-        billOccurrenceDao.upsertOccurrence(occurrence)
     }
 
     suspend fun unmarkBillPaid(
@@ -301,17 +333,7 @@ class BillRepository @Inject constructor(
         val restoredDue = dueToUnsettle
             ?: bill.lastSettledDateEpochDay?.let { LocalDate.ofEpochDay(it) }
             ?: bill.rollbackDueDate(currentNext)
-        val isThisCurrentMonth = restoredDue.year == currentDate.year && restoredDue.monthValue == currentDate.monthValue
-        val isStillPaidThisMonth = if (isThisCurrentMonth) false else bill.isPaidThisMonth
-        billDao.updateSettlement(
-            id = bill.id,
-            nextDueDateEpochDay = restoredDue.toEpochDay(),
-            lastSettledDateEpochDay = null,
-            isPaid = isStillPaidThisMonth,
-            timestamp = null
-        )
 
-        // Keep occurrence table in atomic sync
         val occurrence = BillOccurrenceEntity(
             billId = bill.id,
             dueDateEpochDay = restoredDue.toEpochDay(),
@@ -321,6 +343,7 @@ class BillRepository @Inject constructor(
             amount = bill.amount
         )
         billOccurrenceDao.upsertOccurrence(occurrence)
+        syncBillSummaryAfterOccurrenceChange(bill, restoredDue, isPaid = false, currentDate = currentDate)
     }
 
     suspend fun markBillPaid(billId: String, isPaid: Boolean = true, targetDate: LocalDate? = null, currentDate: LocalDate = LocalDate.now()) {

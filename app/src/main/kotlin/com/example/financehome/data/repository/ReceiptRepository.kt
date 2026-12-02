@@ -166,25 +166,41 @@ class ReceiptRepository @Inject constructor(
 
     suspend fun removeReceipt(transactionId: String) = withContext(Dispatchers.IO) {
         val tx = transactionDao.getTransactionById(transactionId)
+        tx?.receiptImageUri?.let { uriStr ->
+            try {
+                val uri = Uri.parse(uriStr)
+                if (uri.scheme == "file") {
+                    val file = File(uri.path ?: "")
+                    if (file.exists()) file.delete()
+                }
+            } catch (_: Exception) {}
+        }
+        receiptDao.deleteReceiptItemsForTransaction(transactionId)
         if (tx != null) {
-            // Delete internal file if it exists
-            tx.receiptImageUri?.let { uriStr ->
-                try {
-                    val uri = Uri.parse(uriStr)
-                    if (uri.scheme == "file") {
-                        val file = File(uri.path ?: "")
-                        if (file.exists()) file.delete()
-                    }
-                } catch (_: Exception) {}
-            }
-            // Clear items and update transaction
-            receiptDao.deleteReceiptItemsForTransaction(transactionId)
             transactionDao.updateTransaction(
                 tx.copy(
                     receiptImageUri = null,
                     hasItemizedReceipt = false
                 )
             )
+        }
+    }
+
+    /**
+     * Moves any stored itemized receipt lines from [fromTransactionKey] (e.g. a temporary travel key)
+     * to a permanent bank [toTransactionKey] when linked.
+     */
+    suspend fun rekeyReceiptItems(fromTransactionKey: String, toTransactionKey: String) = withContext(Dispatchers.IO) {
+        if (fromTransactionKey == toTransactionKey) return@withContext
+        val existingItems = receiptDao.getReceiptItemsForTransactionSync(fromTransactionKey)
+        if (existingItems.isNotEmpty()) {
+            val moved = existingItems.map { it.copy(transactionId = toTransactionKey) }
+            receiptDao.insertReceiptItems(moved)
+            receiptDao.deleteReceiptItemsForTransaction(fromTransactionKey)
+            val tx = transactionDao.getTransactionById(toTransactionKey)
+            if (tx != null && !tx.hasItemizedReceipt) {
+                transactionDao.updateTransaction(tx.copy(hasItemizedReceipt = true))
+            }
         }
     }
 }

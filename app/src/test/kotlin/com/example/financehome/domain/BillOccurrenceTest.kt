@@ -128,4 +128,67 @@ class BillOccurrenceTest {
 
         assertEquals("Internet is NOT paid for Dec, so remaining bills should be 80.0", 80.0, month1.remainingBills, 0.01)
     }
+
+    @Test
+    fun testSameDueDayBillsAndBiWeeklyOccurrencesStayStrictlyScopedPerBill() {
+        val nov15 = LocalDate.of(2026, 11, 15)
+        val billA = Bill("bill_a", "Internet", 80.0, 15, "Utilities")
+        val billB = Bill("bill_b", "Phone", 65.0, 15, "Utilities")
+
+        val onlyBillAPaid = listOf(
+            BillOccurrenceEntity(
+                billId = billA.id,
+                dueDateEpochDay = nov15.toEpochDay(),
+                isPaid = true,
+                paidDateEpochDay = nov15.toEpochDay(),
+                matchedTransactionId = "tx_matched_a",
+                amount = 80.0
+            )
+        )
+
+        val config = PaycheckConfig(
+            frequency = PayFrequency.MONTHLY,
+            typicalTakeHomePay = 3000.0,
+            anchorPayDateEpochDay = LocalDate.of(2026, 11, 1).toEpochDay()
+        )
+        val outlook = PaycheckCalculator.calculateMultiMonthOutlook(
+            currentBalance = 1000.0,
+            bills = listOf(billA, billB),
+            debts = emptyList(),
+            config = config,
+            takeHomePay = 3000.0,
+            targetMonthOffset = 0,
+            currentDate = LocalDate.of(2026, 11, 10),
+            occurrences = onlyBillAPaid,
+            paidOccurrenceEpochDays = setOf(nov15.toEpochDay())
+        )
+
+        val eventA = outlook.chronologicalEvents.first { it.originalBill?.id == billA.id }
+        val eventB = outlook.chronologicalEvents.first { it.originalBill?.id == billB.id }
+        assertTrue("Bill A on the 15th should be marked paid", eventA.isPaid)
+        assertFalse("Bill B sharing the 15th MUST remain unpaid", eventB.isPaid)
+        assertEquals(65.0, outlook.remainingBills, 0.01)
+
+        // Marking Jan 15 paid must NOT retroactively mark earlier Nov 15 unpaid bill as paid
+        val futurePaidBill = billA.copy(
+            nextDueDateEpochDay = LocalDate.of(2027, 2, 15).toEpochDay(),
+            lastSettledDateEpochDay = LocalDate.of(2027, 1, 15).toEpochDay()
+        )
+        assertFalse(futurePaidBill.isPaidForDate(nov15))
+        assertTrue(futurePaidBill.isPaidForDate(LocalDate.of(2027, 1, 15)))
+        assertFalse(futurePaidBill.isPaidForDate(LocalDate.of(2027, 2, 15)))
+
+        // Bi-weekly due dates produce distinct occurrences in a month
+        val biWeekly = Bill(
+            id = "bw",
+            name = "Lawn Care",
+            amount = 50.0,
+            dueDayOfMonth = 6,
+            category = "Home",
+            recurrence = com.example.financehome.data.model.BillRecurrence.BI_WEEKLY,
+            nextDueDateEpochDay = LocalDate.of(2026, 11, 6).toEpochDay()
+        )
+        val novDates = biWeekly.getDueDatesInMonth(2026, 11)
+        assertEquals(listOf(LocalDate.of(2026, 11, 6), LocalDate.of(2026, 11, 20)), novDates)
+    }
 }

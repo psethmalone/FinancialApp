@@ -111,4 +111,30 @@ class RoomMigrationTest {
             statements.any { it.contains("CREATE TABLE IF NOT EXISTS `travel_info_records`") && it.contains("`ticketNumber` TEXT NOT NULL") }
         )
     }
+
+    @Test
+    fun testMigration14To15AddsReimbursementAndReceiptColumns() {
+        val recorder = RecordingDatabase()
+        val db = recorder.createProxy()
+
+        AppDatabase.MIGRATION_14_15.migrate(db)
+
+        val statements = recorder.executedSql
+        assertTrue(
+            "Must add reimbursementStatus column to transactions",
+            statements.any { it.contains("ALTER TABLE transactions ADD COLUMN reimbursementStatus TEXT NOT NULL DEFAULT 'NONE'") }
+        )
+        assertTrue(
+            "Must add linkedTravelExpenseId column to transactions",
+            statements.any { it.contains("ALTER TABLE transactions ADD COLUMN linkedTravelExpenseId TEXT") }
+        )
+        assertTrue(
+            "Must add receiptImageUri column to refundable_expenses",
+            statements.any { it.contains("ALTER TABLE refundable_expenses ADD COLUMN receiptImageUri TEXT") }
+        )
+        assertTrue(
+            "Must backfill existing reimbursable transactions to PENDING",
+            statements.any { it.contains("UPDATE transactions SET reimbursementStatus = 'PENDING'") }
+        )
+    }
 }

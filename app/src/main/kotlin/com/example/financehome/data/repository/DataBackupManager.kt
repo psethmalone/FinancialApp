@@ -138,7 +138,15 @@ class DataBackupManager @Inject constructor(
 
             // Restore database entities
             if (backup.transactions.isNotEmpty()) {
-                db.transactionDao().insertTransactions(backup.transactions)
+                val sanitizedTxs = backup.transactions.map { tx ->
+                    val status: String? = tx.reimbursementStatus
+                    if (status == null) {
+                        tx.copy(reimbursementStatus = if (tx.isReimbursable) "PENDING" else "NONE")
+                    } else {
+                        tx
+                    }
+                }
+                db.transactionDao().insertTransactions(sanitizedTxs)
             }
             if (backup.bills.isNotEmpty()) {
                 db.billDao().insertBills(backup.bills)

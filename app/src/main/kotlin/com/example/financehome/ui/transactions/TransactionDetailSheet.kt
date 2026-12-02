@@ -84,7 +84,18 @@ fun TransactionDetailSheetHost(
             onTransactionUpdated(
                 liveTransaction.copy(
                     isReimbursable = isReimbursable,
+                    reimbursementStatus = if (isReimbursable) "PENDING" else "NONE",
                     isDiscretionary = if (isReimbursable) false else liveTransaction.isDiscretionary
+                )
+            )
+        },
+        onSetReimbursementStatus = { newStatus ->
+            viewModel.onEvent(TransactionsUiEvent.SetReimbursementStatus(liveTransaction, newStatus))
+            onTransactionUpdated(
+                liveTransaction.copy(
+                    isReimbursable = newStatus != "NONE",
+                    reimbursementStatus = newStatus,
+                    isDiscretionary = if (newStatus != "NONE") false else liveTransaction.isDiscretionary
                 )
             )
         },
@@ -164,7 +175,8 @@ fun TransactionDetailSheet(
     onLinkToBill: ((String) -> Unit)? = null,
     onLinkToDebt: ((String, Double) -> Unit)? = null,
     onUnlinkObligation: (() -> Unit)? = null,
-    onToggleReimbursable: ((Boolean) -> Unit)? = null
+    onToggleReimbursable: ((Boolean) -> Unit)? = null,
+    onSetReimbursementStatus: ((String) -> Unit)? = null
 ) {
     var showZoomImage by remember { mutableStateOf(false) }
     var showAddItemDialog by remember { mutableStateOf(false) }
@@ -302,9 +314,28 @@ fun TransactionDetailSheet(
                         )
                     }
                     Switch(
-                        checked = transaction.isReimbursable,
+                        checked = transaction.isReimbursable || transaction.reimbursementStatus != "NONE",
                         onCheckedChange = { onToggleReimbursable(it) }
                     )
+                }
+
+                if ((transaction.isReimbursable || transaction.reimbursementStatus != "NONE") && onSetReimbursementStatus != null) {
+                    val activeStatus = transaction.reimbursementStatus.takeIf { it != "NONE" } ?: "PENDING"
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(
+                            listOf(
+                                "PENDING" to "Pending Reimb.",
+                                "SUBMITTED" to "Submitted",
+                                "REIMBURSED" to "Reimbursed"
+                            )
+                        ) { (code, label) ->
+                            FilterChip(
+                                selected = activeStatus == code,
+                                onClick = { onSetReimbursementStatus(code) },
+                                label = { Text(label) }
+                            )
+                        }
+                    }
                 }
             }
 

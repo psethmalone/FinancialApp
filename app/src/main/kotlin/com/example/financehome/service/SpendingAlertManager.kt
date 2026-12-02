@@ -141,6 +141,8 @@ class SpendingAlertManager @Inject constructor(
             paycheckConfig.typicalTakeHomePay
         }
 
+        val currentBalance = billRepo.currentCashBalance.value
+        val bufferCushion = (currentBalance - alertConfig.lowCushionThreshold).coerceAtLeast(0.0)
         val breakdown = PaycheckCalculator.calculateBreakdown(
             bills = bills,
             debts = debts,
@@ -149,7 +151,9 @@ class SpendingAlertManager @Inject constructor(
             currentTakeHomePay = currentTakeHome,
             baselineTakeHomePay = baselineTakeHome,
             isCurrentPeriodOvertime = wageEstimate.overtimeHours > 0.0,
-            currentPeriodOvertimeHours = wageEstimate.overtimeHours
+            currentPeriodOvertimeHours = wageEstimate.overtimeHours,
+            availableCashBuffer = bufferCushion,
+            occurrences = occurrences
         )
 
         val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
@@ -190,7 +194,9 @@ class SpendingAlertManager @Inject constructor(
             alertConfig = alertConfig,
             currentDate = currentDate,
             cycleStartDate = activeCycle.startDate,
-            nextPayDate = activeCycle.endDate
+            nextPayDate = activeCycle.endDate,
+            currentCashBalance = currentBalance,
+            availableBufferCushion = bufferCushion
         )
     }
 

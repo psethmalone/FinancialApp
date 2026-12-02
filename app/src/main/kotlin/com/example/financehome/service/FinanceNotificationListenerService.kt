@@ -51,6 +51,8 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         fun filterRepository(): com.example.financehome.data.repository.NotificationFilterRepository
         fun spendingAlertManager(): SpendingAlertManager
         fun unrecognizedNotificationRepository(): com.example.financehome.data.repository.UnrecognizedNotificationRepository
+        fun billRepository(): com.example.financehome.data.repository.BillRepository
+        fun debtRepository(): com.example.financehome.data.repository.DebtRepository
     }
 
     private val serviceJob = SupervisorJob()
@@ -309,45 +311,42 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         val match = AutoCategorizer.categorize(parsed.merchant, userRules)
 
         val txId = UUID.randomUUID().toString()
-        val txDate = java.time.LocalDate.now()
-
-        // Check merchant rules for auto-matching bills or debts
-        val billOccurrenceDao = db.billOccurrenceDao()
-        val merchantBillRuleDao = db.merchantBillRuleDao()
-        val billDao = db.billDao()
-        val debtDao = db.debtDao()
-
-        val normalizedMerchant = com.example.financehome.domain.MerchantNormalizer.normalize(parsed.merchant)
-        val rules = merchantBillRuleDao.getAllRulesList()
-        val matchedRule = rules.firstOrNull { it.normalizedMerchant == normalizedMerchant }
-            ?: rules.firstOrNull { normalizedMerchant.contains(it.normalizedMerchant) || it.normalizedMerchant.contains(normalizedMerchant) }
+        val txDate = LocalDate.now()
+        val entryPoint = getEntryPoint()
+        val billRepo = entryPoint?.billRepository()
+        val debtRepo = entryPoint?.debtRepository()
 
         var matchedBillId: String? = null
         var matchedDebtId: String? = null
         var isDiscretionary = match.isDiscretionary
 
+        val matchedRule = if (billRepo != null) {
+            billRepo.findMatchingRule(parsed.merchant)
+        } else {
+            val normalizedMerchant = com.example.financehome.domain.MerchantNormalizer.normalize(parsed.merchant)
+            val rules = db.merchantBillRuleDao().getAllRulesList()
+            rules.firstOrNull { it.normalizedMerchant == normalizedMerchant }
+                ?: rules.firstOrNull { normalizedMerchant.contains(it.normalizedMerchant) || it.normalizedMerchant.contains(normalizedMerchant) }
+        }
+
         if (matchedRule != null) {
             if (!matchedRule.isDebt) {
-                val bill = billDao.getBillById(matchedRule.billId)
-                if (bill != null) {
-                    val candidateMonths = listOf(
-                        java.time.YearMonth.from(txDate).minusMonths(1),
-                        java.time.YearMonth.from(txDate),
-                        java.time.YearMonth.from(txDate).plusMonths(1)
-                    )
-                    val candidateDueDates = candidateMonths.map { ym ->
-                        ym.atDay(minOf(bill.dueDayOfMonth, ym.lengthOfMonth()))
-                    }
-                    val nearestDueDate = candidateDueDates
-                        .map { date -> Pair(date, kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(txDate, date))) }
-                        .filter { it.second <= 10L }
-                        .minByOrNull { it.second }
-                        ?.first
-
-                    if (nearestDueDate != null) {
-                        val existingOcc = billOccurrenceDao.getOccurrence(bill.id, nearestDueDate.toEpochDay())
+                val settledPair = billRepo?.matchAndSettleOccurrence(
+                    merchant = parsed.merchant,
+                    txAmount = parsed.amount,
+                    txDate = txDate,
+                    txId = txId
+                )
+                if (settledPair != null) {
+                    matchedBillId = settledPair.first.id
+                    isDiscretionary = false
+                } else if (billRepo == null) {
+                    val bill = db.billDao().getBillById(matchedRule.billId)
+                    val nearestDueDate = bill?.findNearestDueDate(txDate, maxWindowDays = 10L)
+                    if (bill != null && nearestDueDate != null) {
+                        val existingOcc = db.billOccurrenceDao().getOccurrence(bill.id, nearestDueDate.toEpochDay())
                         if (existingOcc == null || !existingOcc.isPaid) {
-                            billOccurrenceDao.upsertOccurrence(
+                            db.billOccurrenceDao().upsertOccurrence(
                                 com.example.financehome.data.model.BillOccurrenceEntity(
                                     billId = bill.id,
                                     dueDateEpochDay = nearestDueDate.toEpochDay(),
@@ -357,18 +356,23 @@ class FinanceNotificationListenerService : NotificationListenerService() {
                                     amount = parsed.amount
                                 )
                             )
-                            if (nearestDueDate.year == txDate.year && nearestDueDate.monthValue == txDate.monthValue) {
-                                billDao.markPaid(bill.id, true, nowMs)
-                            }
+                            val nextDue = bill.advanceDueDate(nearestDueDate)
+                            val isCurrentMo = nearestDueDate.year == txDate.year && nearestDueDate.monthValue == txDate.monthValue
+                            db.billDao().updateSettlement(
+                                id = bill.id,
+                                nextDueDateEpochDay = nextDue.toEpochDay(),
+                                lastSettledDateEpochDay = nearestDueDate.toEpochDay(),
+                                isPaid = isCurrentMo,
+                                timestamp = nowMs
+                            )
                             matchedBillId = bill.id
                             isDiscretionary = false
                         }
                     }
                 }
             } else {
-                val debt = debtDao.getDebtById(matchedRule.billId)
+                val debt = debtRepo?.getDebtById(matchedRule.billId) ?: db.debtDao().getDebtById(matchedRule.billId)
                 if (debt != null) {
-                    val txDate = LocalDate.now()
                     val candidateMonths = listOf(
                         YearMonth.from(txDate).minusMonths(1),
                         YearMonth.from(txDate),
@@ -378,18 +382,24 @@ class FinanceNotificationListenerService : NotificationListenerService() {
                         ym.atDay(minOf(debt.dueDayOfMonth, ym.lengthOfMonth()))
                     }.minByOrNull { abs(ChronoUnit.DAYS.between(txDate, it)) } ?: txDate
                     val isWithin10Days = abs(ChronoUnit.DAYS.between(txDate, nearestDue)) <= 10
-                    val newBalance = maxOf(0.0, debt.currentBalance - parsed.amount)
-                    val advancedDue = if (isWithin10Days) debt.advanceDueDate(nearestDue) else LocalDate.ofEpochDay(debt.nextDueDateEpochDay)
-                    val isPaidThisMonth = (nearestDue.year == txDate.year && nearestDue.monthValue == txDate.monthValue)
-                    debtDao.updateDebt(
-                        debt.copy(
-                            currentBalance = newBalance,
-                            nextDueDateEpochDay = if (isWithin10Days) advancedDue.toEpochDay() else debt.nextDueDateEpochDay,
-                            lastSettledDateEpochDay = if (isWithin10Days) nearestDue.toEpochDay() else debt.lastSettledDateEpochDay,
-                            isPaidThisMonth = isPaidThisMonth,
-                            lastPaidTimestampMillis = System.currentTimeMillis()
+                    if (debtRepo != null && isWithin10Days) {
+                        debtRepo.payDebt(debt.id, parsed.amount, targetDate = nearestDue, currentDate = txDate)
+                    } else if (debtRepo != null) {
+                        debtRepo.payDebt(debt.id, parsed.amount, currentDate = txDate)
+                    } else {
+                        val newBalance = maxOf(0.0, debt.currentBalance - parsed.amount)
+                        val advancedDue = if (isWithin10Days) debt.advanceDueDate(nearestDue) else LocalDate.ofEpochDay(debt.nextDueDateEpochDay)
+                        val isPaidThisMonth = (nearestDue.year == txDate.year && nearestDue.monthValue == txDate.monthValue) || debt.isPaidThisMonth
+                        db.debtDao().updateDebt(
+                            debt.copy(
+                                currentBalance = newBalance,
+                                nextDueDateEpochDay = if (isWithin10Days) advancedDue.toEpochDay() else debt.nextDueDateEpochDay,
+                                lastSettledDateEpochDay = if (isWithin10Days) nearestDue.toEpochDay() else debt.lastSettledDateEpochDay,
+                                isPaidThisMonth = isPaidThisMonth,
+                                lastPaidTimestampMillis = System.currentTimeMillis()
+                            )
                         )
-                    )
+                    }
                     matchedDebtId = debt.id
                     isDiscretionary = false
                 }

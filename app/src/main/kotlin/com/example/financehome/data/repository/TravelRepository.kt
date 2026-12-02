@@ -55,6 +55,9 @@ class TravelRepository @Inject constructor(
     val travelWeeks: Flow<List<TravelWeekEntity>> = travelDao.getAllTravelWeeks()
     val refundableExpenses: Flow<List<RefundableExpenseEntity>> = travelDao.getAllRefundableExpenses()
     val travelInfoRecords: Flow<List<TravelInfoRecordEntity>> = travelDao.getAllTravelInfoRecords()
+    val reimbursableTransactions: Flow<List<Transaction>> = transactionDao.getReimbursableTransactions()
+    val unlinkedReimbursableTransactions: Flow<List<Transaction>> = transactionDao.getUnlinkedReimbursableTransactions()
+    val allTransactions: Flow<List<Transaction>> = transactionDao.getAllTransactions()
 
     val summary: Flow<TravelDashboardSummary> =
         combine(travelWeeks, refundableExpenses) { weeks, expenses ->
@@ -159,8 +162,10 @@ class TravelRepository @Inject constructor(
         tripName: String = "Work Trip",
         expenseDateMillis: Long = System.currentTimeMillis(),
         notes: String? = null,
-        alsoLogBankTransaction: Boolean = true
-    ) {
+        alsoLogBankTransaction: Boolean = true,
+        receiptImageUri: String? = null
+    ): RefundableExpenseEntity {
+        val expenseId = UUID.randomUUID().toString()
         val txId = if (alsoLogBankTransaction) UUID.randomUUID().toString() else null
         if (txId != null) {
             transactionDao.insertTransaction(
@@ -176,55 +181,202 @@ class TravelRepository @Inject constructor(
                     notes = listOfNotNull("Work Expense ($tripName)", notes?.takeIf { it.isNotBlank() }).joinToString(" • "),
                     isDiscretionary = false,
                     isSynced = false,
+                    receiptImageUri = receiptImageUri,
                     noReceiptNeeded = false,
-                    isReimbursable = true
+                    isReimbursable = true,
+                    reimbursementStatus = RefundableStatus.PENDING,
+                    linkedTravelExpenseId = expenseId
                 )
             )
         }
-        travelDao.upsertRefundableExpense(
-            RefundableExpenseEntity(
-                id = UUID.randomUUID().toString(),
-                merchant = merchant.trim(),
-                amount = maxOf(0.0, amount),
-                category = category,
-                tripName = tripName.ifBlank { "Work Trip" },
-                expenseDateMillis = expenseDateMillis,
-                status = RefundableStatus.PENDING,
-                linkedTransactionId = txId,
-                notes = notes?.takeIf { it.isNotBlank() }
-            )
+        val entity = RefundableExpenseEntity(
+            id = expenseId,
+            merchant = merchant.trim(),
+            amount = maxOf(0.0, amount),
+            category = category,
+            tripName = tripName.ifBlank { "Work Trip" },
+            expenseDateMillis = expenseDateMillis,
+            status = RefundableStatus.PENDING,
+            linkedTransactionId = txId,
+            notes = notes?.takeIf { it.isNotBlank() },
+            receiptImageUri = receiptImageUri
         )
+        travelDao.upsertRefundableExpense(entity)
+        return entity
     }
+
+    suspend fun getRefundableById(id: String): RefundableExpenseEntity? = travelDao.getRefundableById(id)
 
     suspend fun syncTransactionReimbursableFlag(
         transaction: Transaction,
         isReimbursable: Boolean,
-        tripName: String = "Work Trip"
+        tripName: String = "Work Trip",
+        targetStatus: String = if (isReimbursable) {
+            transaction.reimbursementStatus.takeIf { it != RefundableStatus.NONE } ?: RefundableStatus.PENDING
+        } else {
+            RefundableStatus.NONE
+        }
     ) {
-        val updatedTx = transaction.copy(
-            isReimbursable = isReimbursable,
-            isDiscretionary = if (isReimbursable) false else transaction.isDiscretionary
-        )
-        transactionDao.updateTransaction(updatedTx)
+        val existing = transaction.linkedTravelExpenseId?.let { travelDao.getRefundableById(it) }
+            ?: travelDao.getRefundableByTransactionId(transaction.id)
 
-        val existing = travelDao.getRefundableByTransactionId(transaction.id)
-        if (isReimbursable && existing == null) {
+        if (isReimbursable) {
+            val expenseId = existing?.id ?: UUID.randomUUID().toString()
+            val resolvedStatus = existing?.status ?: targetStatus.takeIf { it != RefundableStatus.NONE } ?: RefundableStatus.PENDING
+            val mergedReceiptUri = existing?.receiptImageUri ?: transaction.receiptImageUri
+            val updatedTx = transaction.copy(
+                isReimbursable = true,
+                reimbursementStatus = resolvedStatus,
+                linkedTravelExpenseId = expenseId,
+                isDiscretionary = false,
+                receiptImageUri = mergedReceiptUri
+            )
+            transactionDao.updateTransaction(updatedTx)
+
             travelDao.upsertRefundableExpense(
-                RefundableExpenseEntity(
-                    id = UUID.randomUUID().toString(),
+                existing?.copy(
+                    status = resolvedStatus,
+                    linkedTransactionId = transaction.id,
+                    receiptImageUri = mergedReceiptUri
+                ) ?: RefundableExpenseEntity(
+                    id = expenseId,
                     merchant = transaction.merchant,
                     amount = transaction.amount,
                     category = transaction.category,
                     tripName = tripName,
                     expenseDateMillis = transaction.timestampMillis,
-                    status = RefundableStatus.PENDING,
+                    status = resolvedStatus,
                     linkedTransactionId = transaction.id,
-                    notes = transaction.notes
+                    notes = transaction.notes,
+                    receiptImageUri = mergedReceiptUri
                 )
             )
-        } else if (!isReimbursable && existing != null) {
-            travelDao.deleteRefundableExpense(existing)
+        } else {
+            transactionDao.updateTransaction(
+                transaction.copy(
+                    isReimbursable = false,
+                    reimbursementStatus = RefundableStatus.NONE,
+                    linkedTravelExpenseId = null
+                )
+            )
+            if (existing != null) {
+                travelDao.deleteRefundableExpense(existing)
+            }
         }
+    }
+
+    suspend fun setTransactionReimbursementStatus(
+        transaction: Transaction,
+        newStatus: String,
+        tripName: String = "Work Trip",
+        alsoLogReimbursementCredit: Boolean = false
+    ) {
+        if (newStatus == RefundableStatus.NONE) {
+            syncTransactionReimbursableFlag(transaction, isReimbursable = false)
+            return
+        }
+        val existing = transaction.linkedTravelExpenseId?.let { travelDao.getRefundableById(it) }
+            ?: travelDao.getRefundableByTransactionId(transaction.id)
+        if (existing == null) {
+            val createdId = UUID.randomUUID().toString()
+            val now = System.currentTimeMillis()
+            val newExpense = RefundableExpenseEntity(
+                id = createdId,
+                merchant = transaction.merchant,
+                amount = transaction.amount,
+                category = transaction.category,
+                tripName = tripName,
+                expenseDateMillis = transaction.timestampMillis,
+                status = newStatus,
+                reimbursedAmount = if (newStatus == RefundableStatus.REIMBURSED) transaction.amount else 0.0,
+                reimbursedDateMillis = if (newStatus == RefundableStatus.REIMBURSED) now else null,
+                linkedTransactionId = transaction.id,
+                notes = transaction.notes,
+                receiptImageUri = transaction.receiptImageUri
+            )
+            travelDao.upsertRefundableExpense(newExpense)
+            transactionDao.updateTransaction(
+                transaction.copy(
+                    isReimbursable = true,
+                    reimbursementStatus = newStatus,
+                    linkedTravelExpenseId = createdId,
+                    isDiscretionary = false
+                )
+            )
+            if (newStatus == RefundableStatus.REIMBURSED && alsoLogReimbursementCredit && transaction.amount > 0.0) {
+                insertReimbursementCredit(newExpense, transaction.amount, now)
+            }
+        } else {
+            updateRefundableStatus(
+                expense = existing,
+                newStatus = newStatus,
+                reimbursedAmount = existing.amount,
+                alsoLogReimbursementCredit = alsoLogReimbursementCredit
+            )
+        }
+    }
+
+    suspend fun linkTransactionToExpense(expenseId: String, transaction: Transaction) {
+        val expense = travelDao.getRefundableById(expenseId) ?: return
+        val mergedReceipt = transaction.receiptImageUri ?: expense.receiptImageUri
+        val syncedStatus = expense.status
+        travelDao.upsertRefundableExpense(
+            expense.copy(
+                linkedTransactionId = transaction.id,
+                receiptImageUri = mergedReceipt
+            )
+        )
+        transactionDao.updateTransaction(
+            transaction.copy(
+                isReimbursable = true,
+                reimbursementStatus = syncedStatus,
+                linkedTravelExpenseId = expense.id,
+                isDiscretionary = false,
+                receiptImageUri = mergedReceipt
+            )
+        )
+    }
+
+    suspend fun createLinkedBankTransactionForExpense(expense: RefundableExpenseEntity): Transaction {
+        val txId = UUID.randomUUID().toString()
+        val tx = Transaction(
+            id = txId,
+            amount = expense.amount,
+            merchant = expense.merchant,
+            category = expense.category,
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = expense.expenseDateMillis,
+            rawNotificationText = null,
+            notes = listOfNotNull("Work Expense (${expense.tripName})", expense.notes?.takeIf { it.isNotBlank() }).joinToString(" • "),
+            isDiscretionary = false,
+            isSynced = false,
+            receiptImageUri = expense.receiptImageUri,
+            noReceiptNeeded = false,
+            isReimbursable = true,
+            reimbursementStatus = expense.status,
+            linkedTravelExpenseId = expense.id
+        )
+        transactionDao.insertTransaction(tx)
+        travelDao.upsertRefundableExpense(expense.copy(linkedTransactionId = txId))
+        return tx
+    }
+
+    suspend fun updateExpenseReceiptUri(
+        expenseId: String,
+        uriString: String?,
+        hasItemizedReceipt: Boolean? = null
+    ) {
+        travelDao.updateReceiptImageUri(expenseId, uriString)
+        val expense = travelDao.getRefundableById(expenseId) ?: return
+        val linkedTxId = expense.linkedTransactionId ?: return
+        val tx = transactionDao.getTransactionById(linkedTxId) ?: return
+        transactionDao.updateTransaction(
+            tx.copy(
+                receiptImageUri = uriString,
+                hasItemizedReceipt = hasItemizedReceipt ?: tx.hasItemizedReceipt
+            )
+        )
     }
 
     suspend fun updateRefundableStatus(
@@ -241,28 +393,62 @@ class TravelRepository @Inject constructor(
                 reimbursedDateMillis = if (newStatus == RefundableStatus.REIMBURSED) now else null
             )
         )
-        if (newStatus == RefundableStatus.REIMBURSED && alsoLogReimbursementCredit && reimbursedAmount > 0.0) {
-            transactionDao.insertTransaction(
-                Transaction(
-                    id = UUID.randomUUID().toString(),
-                    amount = reimbursedAmount,
-                    merchant = "Work Reimbursement: ${expense.merchant}",
-                    category = "Reimbursement",
-                    type = TransactionType.CREDIT,
-                    source = TransactionSource.MANUAL,
-                    timestampMillis = now,
-                    rawNotificationText = null,
-                    notes = "Reimbursed for ${expense.tripName}",
-                    isDiscretionary = false,
-                    isSynced = false,
-                    noReceiptNeeded = true,
-                    isReimbursable = false
+        expense.linkedTransactionId?.let { linkedTxId ->
+            val linkedTx = transactionDao.getTransactionById(linkedTxId)
+            if (linkedTx != null) {
+                transactionDao.updateReimbursementTracking(
+                    id = linkedTx.id,
+                    isReimbursable = true,
+                    reimbursementStatus = newStatus,
+                    linkedTravelExpenseId = expense.id,
+                    isDiscretionary = false
                 )
-            )
+            }
+        }
+        if (newStatus == RefundableStatus.REIMBURSED && alsoLogReimbursementCredit && reimbursedAmount > 0.0) {
+            insertReimbursementCredit(expense, reimbursedAmount, now)
         }
     }
 
+    private suspend fun insertReimbursementCredit(
+        expense: RefundableExpenseEntity,
+        reimbursedAmount: Double,
+        nowMillis: Long
+    ) {
+        transactionDao.insertTransaction(
+            Transaction(
+                id = UUID.randomUUID().toString(),
+                amount = reimbursedAmount,
+                merchant = "Work Reimbursement: ${expense.merchant}",
+                category = "Reimbursement",
+                type = TransactionType.CREDIT,
+                source = TransactionSource.MANUAL,
+                timestampMillis = nowMillis,
+                rawNotificationText = null,
+                notes = "Reimbursed for ${expense.tripName}",
+                isDiscretionary = false,
+                isSynced = false,
+                noReceiptNeeded = true,
+                isReimbursable = false,
+                reimbursementStatus = RefundableStatus.REIMBURSED,
+                linkedTravelExpenseId = expense.id
+            )
+        )
+    }
+
     suspend fun deleteRefundableExpense(expense: RefundableExpenseEntity) {
+        expense.linkedTransactionId?.let { txId ->
+            val tx = transactionDao.getTransactionById(txId)
+            if (tx != null && tx.linkedTravelExpenseId == expense.id) {
+                transactionDao.updateReimbursementTracking(
+                    id = tx.id,
+                    isReimbursable = false,
+                    reimbursementStatus = RefundableStatus.NONE,
+                    linkedTravelExpenseId = null,
+                    isDiscretionary = tx.isDiscretionary
+                )
+            }
+        }
         travelDao.deleteRefundableExpense(expense)
     }
 

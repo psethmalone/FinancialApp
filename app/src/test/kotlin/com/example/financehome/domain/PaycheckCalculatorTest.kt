@@ -1056,6 +1056,64 @@ class PaycheckCalculatorTest {
         assertEquals(100.0, summary.totalSpent, 0.001) // 40 + 60
         assertEquals(2, summary.discretionaryTransactions.size)
     }
+
+    @Test
+    fun testHolidayAndMonthEndShiftsEliminatePhantomDeficitsAndStalePaydates() {
+        // Monthly payday on the 1st: Nov 1, 2026 is Sunday -> shifts to Friday Oct 30.
+        // On Saturday Oct 31, the Oct 30 paycheck already arrived; next payday must advance to Dec 1 (not Oct 30!).
+        val anchor = LocalDate.of(2026, 10, 1)
+        val oct31 = LocalDate.of(2026, 10, 31)
+        val (nominalNext, effectiveNext) = PaycheckCalculator.calculateNextEffectivePayDate(
+            anchorPayDate = anchor,
+            frequency = PayFrequency.MONTHLY,
+            currentDate = oct31
+        )
+        assertEquals(LocalDate.of(2026, 12, 1), nominalNext)
+        assertEquals(LocalDate.of(2026, 12, 1), effectiveNext)
+
+        // Monthly Jan 1, 2027 holiday shifts check to Dec 31, 2026; a bill due on day 31 must NOT be double-counted.
+        val bills = listOf(
+            Bill("b1", "Rent", 1200.0, 1, "Housing"),
+            Bill("b2", "Car Lease", 900.0, 31, "Auto")
+        )
+        val janConfig = PaycheckConfig(
+            frequency = PayFrequency.MONTHLY,
+            typicalTakeHomePay = 2500.0,
+            anchorPayDateEpochDay = LocalDate.of(2026, 12, 1).toEpochDay()
+        )
+        val breakdown = PaycheckCalculator.calculateBreakdown(
+            bills = bills,
+            debts = emptyList(),
+            config = janConfig,
+            currentDate = LocalDate.of(2026, 12, 20),
+            availableCashBuffer = 1000.0
+        )
+        val p1 = breakdown.upcomingPayPeriods.first()
+        assertEquals(2100.0, p1.totalObligations, 0.01)
+        assertEquals(0.0, p1.unfundedDeficit, 0.01)
+        assertTrue(p1.safeToSpend > 0.0)
+
+        // Semi-monthly 16th & 31st across February must NOT skip Feb 28th!
+        val feb16 = LocalDate.of(2027, 2, 16)
+        val febEndCheck = PaycheckCalculator.calculateFollowingPayDate(feb16, PayFrequency.SEMI_MONTHLY, preferredAnchorDay = 31)
+        assertEquals(LocalDate.of(2027, 2, 28), febEndCheck)
+
+        // Safe-to-spend status must absorb timing shortfalls when bank buffer above threshold covers cycle obligations
+        val timingShiftBreakdown = breakdown.copy(
+            currentSafeToSpend = -120.0,
+            unpaidWindowObligationsTotal = 600.0
+        )
+        val safeStatus = PaycheckCalculator.calculateSafeToSpendStatus(
+            breakdown = timingShiftBreakdown,
+            config = janConfig,
+            spentThisCycle = 0.0,
+            alertConfig = SpendingAlertConfig(lowCushionThreshold = 250.0),
+            currentDate = LocalDate.of(2026, 12, 20),
+            currentCashBalance = 2000.0,
+            availableBufferCushion = 1750.0
+        )
+        assertFalse("Existing cash buffer should prevent phantom DEFICIT_STOP", safeStatus.isDeficit)
+    }
 }
 
 

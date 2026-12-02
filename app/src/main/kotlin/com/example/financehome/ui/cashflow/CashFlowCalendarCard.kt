@@ -2,6 +2,7 @@ package com.example.financehome.ui.cashflow
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -61,10 +62,15 @@ fun CashFlowCalendarCard(
     var selectedDay by remember { mutableStateOf<Int?>(LocalDate.now().dayOfMonth) }
     var selectedSchedulePeriodIdx by remember { mutableStateOf<Int?>(null) }
 
-    val paidEpochDays = remember(occurrences) {
-        occurrences.filter { it.isPaid }.map { it.dueDateEpochDay }.toSet()
+    val occurrenceMap = remember(occurrences) {
+        occurrences.associateBy { it.billId to it.dueDateEpochDay }
     }
-    val anchorDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
+    val anchorDate = remember(paycheckConfig.anchorPayDateEpochDay) {
+        LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
+    }
+    val today = remember { LocalDate.now() }
+    val monthHeaderFormatter = remember { DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US) }
+    val dayDetailFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
     val payDays = remember(displayedMonth, anchorDate, paycheckConfig.frequency) {
         PaycheckCalculator.getPayDatesForMonth(
             year = displayedMonth.year,
@@ -73,8 +79,21 @@ fun CashFlowCalendarCard(
             frequency = paycheckConfig.frequency
         )
     }
-    val billDays = remember(bills) { bills.groupBy { it.dueDayOfMonth } }
-    val debtDays = remember(debts) { debts.filter { it.currentBalance > 0.0 && it.minimumPayment > 0.0 }.groupBy { it.dueDayOfMonth } }
+    val billDays = remember(bills, displayedMonth) {
+        val map = mutableMapOf<Int, MutableList<Bill>>()
+        for (bill in bills) {
+            val dueDates = bill.getDueDatesInMonth(displayedMonth.year, displayedMonth.monthValue)
+            for (d in dueDates) {
+                map.getOrPut(d.dayOfMonth) { mutableListOf() }.add(bill)
+            }
+        }
+        map
+    }
+    val debtDays = remember(debts, displayedMonth) {
+        val daysInMonth = displayedMonth.lengthOfMonth()
+        debts.filter { it.currentBalance > 0.0 && it.minimumPayment > 0.0 }
+            .groupBy { minOf(it.dueDayOfMonth.coerceIn(1, 31), daysInMonth) }
+    }
     val threeCheckCountdown = remember(anchorDate, paycheckConfig.frequency) {
         PaycheckCalculator.calculateThreePaycheckCountdown(anchorDate, paycheckConfig.frequency)
     }
@@ -99,7 +118,7 @@ fun CashFlowCalendarCard(
                     Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Month")
                 }
                 Text(
-                    text = displayedMonth.format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)),
+                    text = displayedMonth.format(monthHeaderFormatter),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                 )
                 IconButton(onClick = { displayedMonth = displayedMonth.plusMonths(1) }) {
@@ -155,6 +174,7 @@ fun CashFlowCalendarCard(
                 CalendarLegendDot("Payday", ColorIncome)
                 CalendarLegendDot("Bills", ColorWarning)
                 CalendarLegendDot("Debts", ColorExpense)
+                CalendarLegendDot("Auto-Paid", ColorIncome.copy(alpha = 0.7f), isRing = true)
             }
 
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
@@ -179,18 +199,23 @@ fun CashFlowCalendarCard(
                         val dayNumber = (week * 7 + dayOfWeek) - firstDayOfWeek + 1
                         if (dayNumber in 1..daysInMonth) {
                             val dayDate = displayedMonth.atDay(dayNumber)
+                            val dayEpoch = dayDate.toEpochDay()
                             val isPayday = payDays.contains(dayNumber)
                             val thisDayBills = billDays[dayNumber] ?: emptyList()
                             val thisDayDebts = debtDays[dayNumber] ?: emptyList()
                             val hasBills = thisDayBills.isNotEmpty()
                             val hasDebts = thisDayDebts.isNotEmpty()
-                            val isAllBillsPaid = hasBills && thisDayBills.all {
-                                occurrences.isBillPaidForDate(it.id, dayDate) ?: (paidEpochDays.contains(dayDate.toEpochDay()) || it.isPaidForDate(dayDate))
+                            val isAllBillsPaid = hasBills && thisDayBills.all { bill ->
+                                occurrenceMap[bill.id to dayEpoch]?.isPaid ?: bill.isPaidForDate(dayDate, today)
                             }
-                            val isAllDebtsPaid = hasDebts && thisDayDebts.all { it.isPaidForDate(dayDate) }
+                            val hasAutoMatchedPaid = thisDayBills.any { bill ->
+                                val occ = occurrenceMap[bill.id to dayEpoch]
+                                occ?.isPaid == true && occ.matchedTransactionId != null
+                            }
+                            val isAllDebtsPaid = hasDebts && thisDayDebts.all { it.isPaidForDate(dayDate, today) }
                             val isAllObligationsPaid = (hasBills || hasDebts) && (!hasBills || isAllBillsPaid) && (!hasDebts || isAllDebtsPaid)
                             val isSelected = selectedDay == dayNumber
-                            val isToday = displayedMonth == YearMonth.now() && dayNumber == LocalDate.now().dayOfMonth
+                            val isToday = displayedMonth == YearMonth.now() && dayNumber == today.dayOfMonth
 
                             Box(
                                 modifier = Modifier
@@ -200,8 +225,16 @@ fun CashFlowCalendarCard(
                                         when {
                                             isSelected -> MaterialTheme.colorScheme.primary
                                             isToday -> MaterialTheme.colorScheme.primaryContainer
-                                            isAllObligationsPaid -> ColorIncome.copy(alpha = 0.18f)
+                                            isAllObligationsPaid -> ColorIncome.copy(alpha = 0.20f)
+                                            hasAutoMatchedPaid -> ColorIncome.copy(alpha = 0.10f)
                                             else -> androidx.compose.ui.graphics.Color.Transparent
+                                        }
+                                    )
+                                    .then(
+                                        if (hasAutoMatchedPaid && !isSelected) {
+                                            Modifier.border(1.5.dp, ColorIncome, CircleShape)
+                                        } else {
+                                            Modifier
                                         }
                                     )
                                     .clickable { selectedDay = dayNumber },
@@ -264,7 +297,7 @@ fun CashFlowCalendarCard(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = dayDate.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)),
+                            text = dayDate.format(dayDetailFormatter),
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                         )
                         if (totalDue > 0.0) {
@@ -309,13 +342,15 @@ fun CashFlowCalendarCard(
                     }
 
                     dayBills.forEach { bill ->
-                        val isPaid = occurrences.isBillPaidForDate(bill.id, dayDate)
-                            ?: (paidEpochDays.contains(dayDate.toEpochDay()) || bill.isPaidForDate(dayDate))
+                        val occ = occurrenceMap[bill.id to dayDate.toEpochDay()]
+                        val isPaid = occ?.isPaid ?: bill.isPaidForDate(dayDate, LocalDate.now())
+                        val isAutoMatched = isPaid && occ?.matchedTransactionId != null
                         CalendarDayObligationRow(
                             title = bill.name,
                             subtitle = "Bill • ${bill.category}",
                             amount = bill.amount,
                             isPaid = isPaid,
+                            isAutoMatched = isAutoMatched,
                             currencyFormat = currencyFormat,
                             onClick = { onToggleBillPaid(bill, dayDate) }
                         )
@@ -361,9 +396,24 @@ fun CashFlowCalendarCard(
 }
 
 @Composable
-private fun CalendarLegendDot(label: String, color: androidx.compose.ui.graphics.Color) {
+private fun CalendarLegendDot(
+    label: String,
+    color: androidx.compose.ui.graphics.Color,
+    isRing: Boolean = false
+) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-        Box(modifier = Modifier.size(8.dp).clip(CircleShape).background(color))
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .clip(CircleShape)
+                .then(
+                    if (isRing) {
+                        Modifier.border(1.5.dp, ColorIncome, CircleShape)
+                    } else {
+                        Modifier.background(color)
+                    }
+                )
+        )
         Text(label, style = MaterialTheme.typography.labelSmall)
     }
 }
@@ -374,6 +424,7 @@ private fun CalendarDayObligationRow(
     subtitle: String,
     amount: Double,
     isPaid: Boolean,
+    isAutoMatched: Boolean = false,
     currencyFormat: NumberFormat,
     onClick: () -> Unit
 ) {
@@ -420,6 +471,16 @@ private fun CalendarDayObligationRow(
                             )
                         }
                     }
+                    if (isAutoMatched) {
+                        Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f), shape = RoundedCornerShape(4.dp)) {
+                            Text(
+                                text = "AUTO-MATCHED",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp, fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                            )
+                        }
+                    }
                 }
                 Text(subtitle, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
             }
@@ -442,7 +503,7 @@ private fun ForwardPaycheckStrip(
     currencyFormat: NumberFormat,
     onSelectPeriod: (Int) -> Unit
 ) {
-    val dtf = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+    val dtf = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             text = "Upcoming Paychecks (Tap for Bills Sheet)",
@@ -504,7 +565,7 @@ fun ForwardPaycheckScheduleSheet(
     onToggleObligationPaid: (UpcomingObligationItem) -> Unit,
     onDismiss: () -> Unit
 ) {
-    val dtf = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)
+    val dtf = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)

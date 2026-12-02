@@ -97,8 +97,9 @@ class UiStateEventsTest {
     @Test
     fun travelViewModel_singleUiState_updatesAcrossEvents() = runBlocking {
         val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val receiptRepo = ReceiptRepository(context, db.receiptDao(), db.transactionDao())
         val store = ViewModelStore()
-        val vm = store.obtain(TravelViewModel::class.java) { TravelViewModel(travelRepo) }
+        val vm = store.obtain(TravelViewModel::class.java) { TravelViewModel(travelRepo, receiptRepo) }
         val collector = launch(mainDispatcher) { vm.uiState.collect {} }
 
         try {
@@ -159,6 +160,34 @@ class UiStateEventsTest {
                 vm.uiState.first { it.weekBreakdowns.isEmpty() }
             }
             assertEquals(0.0, afterDelete.summary.activeExtraIncomeTotal, 0.01)
+
+            // Verify reimbursement workflow, receipt linking, and bidirectional transaction sync
+            vm.onEvent(
+                TravelUiEvent.AddRefundableExpense(
+                    merchant = "United Airlines",
+                    amount = 420.0,
+                    category = "Flight",
+                    tripName = "Chicago Client",
+                    notes = "Confirmation UA123",
+                    alsoLogBankTransaction = true
+                )
+            )
+            val withExpense = withTimeout(15000) {
+                vm.uiState.first { it.refundableExpenses.size == 1 && it.linkedTransactionsByExpenseId.size == 1 }
+            }
+            val createdExpense = withExpense.refundableExpenses.first()
+            val linkedTx = withExpense.linkedTransactionsByExpenseId[createdExpense.id]!!
+            assertEquals("PENDING", linkedTx.reimbursementStatus)
+            assertEquals(createdExpense.id, linkedTx.linkedTravelExpenseId)
+
+            vm.onEvent(TravelUiEvent.UpdateRefundableStatus(createdExpense, "SUBMITTED"))
+            val afterSubmit = withTimeout(15000) {
+                vm.uiState.first {
+                    it.refundableExpenses.firstOrNull()?.status == "SUBMITTED" &&
+                        it.linkedTransactionsByExpenseId[createdExpense.id]?.reimbursementStatus == "SUBMITTED"
+                }
+            }
+            assertEquals("SUBMITTED", afterSubmit.linkedTransactionsByExpenseId[createdExpense.id]?.reimbursementStatus)
         } finally {
             collector.cancel()
             store.clear()

@@ -25,10 +25,12 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.min
 import com.example.financehome.domain.CategorySlice
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.atan2
+import kotlin.math.sqrt
 
 @Composable
 fun DonutPieChart(
@@ -97,128 +99,183 @@ fun DonutPieChart(
                 )
             }
         } else {
-            // Interactive Donut Chart Canvas constrained in a 180dp aspect-ratio box
-            Box(
+            // Responsive Donut Chart with non-overlapping butt-cap segments and bounded center text
+            BoxWithConstraints(
                 modifier = Modifier
-                    .size(180.dp)
-                    .padding(8.dp),
+                    .fillMaxWidth()
+                    .padding(vertical = 4.dp),
                 contentAlignment = Alignment.Center
             ) {
-                Canvas(
+                val outerDiameter = min(maxWidth * 0.72f, 216.dp).coerceIn(156.dp, min(maxWidth, 216.dp))
+                val canvasPadding = 12.dp
+                val ringBoxSize = outerDiameter - (canvasPadding * 2)
+                val strokeRatio = 0.145f
+                val maxStrokeRatio = strokeRatio * 1.12f
+                // Clear inner hole width inscribed inside the expanded stroke
+                val safeCenterWidth = (ringBoxSize * (1f - 2f * maxStrokeRatio) * 0.84f).coerceAtLeast(88.dp)
+
+                Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .pointerInput(displaySlices) {
-                            detectTapGestures { offset ->
-                                val center = Offset(size.width / 2f, size.height / 2f)
-                                val dx = offset.x - center.x
-                                val dy = offset.y - center.y
-                                val dist = kotlin.math.sqrt(dx * dx + dy * dy)
-                                val radius = size.width / 2f
-                                val strokeW = size.width * 0.18f
-                                val innerRadius = radius - strokeW
+                        .size(outerDiameter)
+                        .padding(canvasPadding),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Canvas(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .pointerInput(displaySlices) {
+                                detectTapGestures { offset ->
+                                    val center = Offset(size.width / 2f, size.height / 2f)
+                                    val dx = offset.x - center.x
+                                    val dy = offset.y - center.y
+                                    val dist = sqrt(dx * dx + dy * dy)
+                                    val baseStroke = size.width * strokeRatio
+                                    val maxStroke = size.width * maxStrokeRatio
+                                    val ringRadius = (size.width - maxStroke) / 2f
+                                    val minHit = ringRadius - baseStroke * 0.75f
+                                    val maxHit = ringRadius + maxStroke * 0.6f
 
-                                if (dist in innerRadius..radius) {
-                                    // Angle in degrees from 0 to 360 starting from -90 (top)
-                                    var touchAngle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
-                                    touchAngle = (touchAngle + 90f + 360f) % 360f
+                                    if (dist in minHit..maxHit) {
+                                        var touchAngle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
+                                        touchAngle = (touchAngle + 90f + 360f) % 360f
 
-                                    var currentAngle = 0f
-                                    var found: CategorySlice? = null
-                                    for (slice in displaySlices) {
-                                        val sweep = (slice.percentage.toFloat() / 100f) * 360f
-                                        if (touchAngle >= currentAngle && touchAngle <= currentAngle + sweep) {
-                                            found = slice
-                                            break
+                                        var currentAngle = 0f
+                                        var found: CategorySlice? = null
+                                        for (slice in displaySlices) {
+                                            val sweep = (slice.percentage.toFloat() / 100f) * 360f
+                                            if (touchAngle >= currentAngle && touchAngle <= currentAngle + sweep) {
+                                                found = slice
+                                                break
+                                            }
+                                            currentAngle += sweep
                                         }
-                                        currentAngle += sweep
+                                        selectedSlice = if (selectedSlice == found) null else found
+                                    } else {
+                                        selectedSlice = null
                                     }
-                                    selectedSlice = if (selectedSlice == found) null else found
-                                } else {
-                                    selectedSlice = null
                                 }
                             }
+                    ) {
+                        val strokeWidth = size.width * strokeRatio
+                        val maxStroke = size.width * maxStrokeRatio
+                        val chartRadius = (size.width - maxStroke) / 2f
+                        val topLeft = Offset(
+                            x = size.width / 2f - chartRadius,
+                            y = size.height / 2f - chartRadius
+                        )
+                        val arcSize = Size(chartRadius * 2f, chartRadius * 2f)
+
+                        var startAngle = -90f
+                        val hasMultipleSlices = displaySlices.size > 1
+                        val gapAngle = if (hasMultipleSlices) 2.2f else 0f
+                        val capStyle = if (hasMultipleSlices) StrokeCap.Butt else StrokeCap.Round
+
+                        for (slice in displaySlices) {
+                            val totalSweep = (slice.percentage.toFloat() / 100f) * 360f
+                            val actualSweep = maxOf(0.8f, totalSweep - gapAngle)
+                            val segmentStart = startAngle + (gapAngle / 2f)
+
+                            val isHighlighted = selectedSlice == null || selectedSlice == slice
+                            val sliceColor = if (isHighlighted) slice.color else slice.color.copy(alpha = 0.35f)
+                            val actualStroke = if (selectedSlice == slice) strokeWidth * 1.12f else strokeWidth
+
+                            drawArc(
+                                color = sliceColor,
+                                startAngle = segmentStart,
+                                sweepAngle = actualSweep,
+                                useCenter = false,
+                                topLeft = topLeft,
+                                size = arcSize,
+                                style = Stroke(width = actualStroke, cap = capStyle)
+                            )
+
+                            startAngle += totalSweep
                         }
-                ) {
-                    val strokeWidth = size.width * 0.18f
-                    val chartRadius = (size.width - strokeWidth) / 2f
-                    val topLeft = Offset(strokeWidth / 2f, strokeWidth / 2f)
-                    val arcSize = Size(chartRadius * 2f, chartRadius * 2f)
-
-                    var startAngle = -90f
-                    val gapAngle = if (displaySlices.size > 1) 2f else 0f
-
-                    for (slice in displaySlices) {
-                        val totalSweep = (slice.percentage.toFloat() / 100f) * 360f
-                        val actualSweep = maxOf(0.5f, totalSweep - gapAngle)
-
-                        val isHighlighted = selectedSlice == null || selectedSlice == slice
-                        val sliceColor = if (isHighlighted) slice.color else slice.color.copy(alpha = 0.35f)
-                        val actualStroke = if (selectedSlice == slice) strokeWidth * 1.15f else strokeWidth
-
-                        drawArc(
-                            color = sliceColor,
-                            startAngle = startAngle,
-                            sweepAngle = actualSweep,
-                            useCenter = false,
-                            topLeft = topLeft,
-                            size = arcSize,
-                            style = Stroke(width = actualStroke, cap = StrokeCap.Round)
-                        )
-
-                        startAngle += totalSweep
                     }
-                }
 
-                // Center Content (Total or selected category details)
-                Column(
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.Center,
-                    modifier = Modifier.padding(horizontal = 16.dp)
-                ) {
+                    // Center Content strictly bounded inside inner donut hole
                     val currentDisplaySlice = selectedSlice
-                    if (currentDisplaySlice != null) {
-                        Text(
-                            text = currentDisplaySlice.category,
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = currentDisplaySlice.color,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                        Text(
-                            text = currencyFormat.format(currentDisplaySlice.amount),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Text(
-                            text = String.format(Locale.US, "%.1f%%", currentDisplaySlice.percentage),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    } else {
-                        Text(
-                            text = "Total Spent",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        Text(
-                            text = currencyFormat.format(totalAmount),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            maxLines = 1,
-                            softWrap = false
-                        )
-                        Text(
-                            text = "${displaySlices.size} categories",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.outline
-                        )
+                    val displayAmountText = remember(currentDisplaySlice, totalAmount, currencyFormat) {
+                        currencyFormat.format(currentDisplaySlice?.amount ?: totalAmount)
+                    }
+                    val amountFontSize = when {
+                        displayAmountText.length <= 7 -> 16.sp
+                        displayAmountText.length <= 10 -> 14.sp
+                        else -> 12.sp
+                    }
+
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.Center,
+                        modifier = Modifier
+                            .widthIn(max = safeCenterWidth)
+                            .padding(horizontal = 4.dp)
+                    ) {
+                        if (currentDisplaySlice != null) {
+                            Text(
+                                text = currentDisplaySlice.category,
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontWeight = FontWeight.SemiBold,
+                                    fontSize = 11.sp
+                                ),
+                                color = currentDisplaySlice.color,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = displayAmountText,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = amountFontSize,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = String.format(Locale.US, "%.1f%%", currentDisplaySlice.percentage),
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
+                            )
+                        } else {
+                            Text(
+                                text = "Total Spent",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1
+                            )
+                            Text(
+                                text = displayAmountText,
+                                style = MaterialTheme.typography.titleMedium.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = amountFontSize,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "${displaySlices.size} categories",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                                color = MaterialTheme.colorScheme.outline,
+                                textAlign = TextAlign.Center,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
+            Spacer(modifier = Modifier.height(14.dp))
 
-            // Category Legend List
+            // Category Legend List with non-colliding weights and tabular numerals
             Column(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -235,23 +292,22 @@ fun DonutPieChart(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .padding(horizontal = 10.dp, vertical = 8.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Row(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically,
-                                    modifier = Modifier.weight(1f, fill = false)
+                                    modifier = Modifier.weight(1f)
                                 ) {
                                     Box(
                                         modifier = Modifier
-                                            .size(12.dp)
+                                            .size(10.dp)
                                             .clip(CircleShape)
-                                            .padding(top = 1.dp)
                                     ) {
                                         Surface(
                                             color = slice.color,
@@ -264,28 +320,41 @@ fun DonutPieChart(
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                         ),
                                         maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f, fill = false)
                                     )
                                     Text(
                                         text = "(${slice.transactionCount})",
                                         style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.outline
+                                        color = MaterialTheme.colorScheme.outline,
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
 
                                 Row(
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
                                         text = currencyFormat.format(slice.amount),
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        maxLines = 1
+                                        style = MaterialTheme.typography.bodyMedium.copy(
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                     Text(
                                         text = String.format(Locale.US, "%.1f%%", slice.percentage),
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        style = MaterialTheme.typography.labelSmall.copy(
+                                            fontFeatureSettings = "tnum"
+                                        ),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        textAlign = TextAlign.End,
+                                        modifier = Modifier.widthIn(min = 42.dp),
+                                        maxLines = 1,
+                                        softWrap = false
                                     )
                                 }
                             }
