@@ -77,42 +77,6 @@ fun OpportunityScreen(
     var newFundReturnText by remember { mutableStateOf("10.0") }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Investments & Portfolio", fontWeight = FontWeight.Bold) },
-                actions = {
-                    if (selectedTabIndex == 0) {
-                        IconButton(
-                            onClick = { viewModel.onEvent(OpportunityUiEvent.RefreshPortfolioPrices()) },
-                            enabled = !isRefreshingPortfolio
-                        ) {
-                            if (isRefreshingPortfolio) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Portfolio Prices")
-                            }
-                        }
-                    } else if (selectedTabIndex == 1) {
-                        IconButton(
-                            onClick = { viewModel.onEvent(OpportunityUiEvent.RefreshPrices) },
-                            enabled = !isRefreshingPrices
-                        ) {
-                            if (isRefreshingPrices) {
-                                CircularProgressIndicator(
-                                    modifier = Modifier.size(20.dp),
-                                    strokeWidth = 2.dp
-                                )
-                            } else {
-                                Icon(Icons.Default.Refresh, contentDescription = "Refresh Market Prices")
-                            }
-                        }
-                    }
-                }
-            )
-        },
         floatingActionButton = {
             if (selectedTabIndex == 0) {
                 FloatingActionButton(
@@ -163,16 +127,39 @@ fun OpportunityScreen(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
-                    Surface(
-                        shape = RoundedCornerShape(8.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
-                        Text(
-                            text = "S&P 500 • SPY",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
-                        )
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer
+                        ) {
+                            Text(
+                                text = "S&P 500 • SPY",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { viewModel.onEvent(OpportunityUiEvent.RefreshPrices) },
+                            enabled = !isRefreshingPrices,
+                            modifier = Modifier.size(32.dp)
+                        ) {
+                            if (isRefreshingPrices) {
+                                CircularProgressIndicator(
+                                    modifier = Modifier.size(18.dp),
+                                    strokeWidth = 2.dp
+                                )
+                            } else {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = "Refresh Market Prices",
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -395,11 +382,34 @@ fun RealPortfolioTab(
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Text(
-                            text = "${summary.holdingsCount} ${if (summary.holdingsCount == 1) "Holding" else "Holdings"}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = "${summary.holdingsCount} ${if (summary.holdingsCount == 1) "Holding" else "Holdings"}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            IconButton(
+                                onClick = onRefresh,
+                                enabled = !isRefreshing,
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                if (isRefreshing) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(18.dp),
+                                        strokeWidth = 2.dp
+                                    )
+                                } else {
+                                    Icon(
+                                        Icons.Default.Refresh,
+                                        contentDescription = "Refresh Portfolio Prices",
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     Text(

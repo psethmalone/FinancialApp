@@ -71,16 +71,129 @@ fun CashFlowScreen(
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
 
     Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Text(
-                        text = if (selectedScreenTab == CashFlowScreenTab.CASH_FLOW) "Cash Flow & Payday" else "Transactions",
-                        fontWeight = FontWeight.Bold
+        floatingActionButton = {
+            if (selectedScreenTab == CashFlowScreenTab.TRANSACTIONS) {
+                FloatingActionButton(
+                    onClick = onNavigateToAddTransaction,
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = "Add Transaction")
+                }
+            }
+        },
+        modifier = modifier
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+        ) {
+            TabRow(
+                selectedTabIndex = selectedScreenTab.ordinal,
+                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                contentColor = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp)
+                    .clip(RoundedCornerShape(12.dp))
+            ) {
+                CashFlowScreenTab.values().forEach { tab ->
+                    Tab(
+                        selected = selectedScreenTab == tab,
+                        onClick = { selectedScreenTab = tab },
+                        text = {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(tab.icon, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = tab.label,
+                                    fontWeight = if (selectedScreenTab == tab) FontWeight.Bold else FontWeight.Normal
+                                )
+                            }
+                        }
                     )
-                },
-                actions = {
-                    if (selectedScreenTab == CashFlowScreenTab.CASH_FLOW) {
+                }
+            }
+
+            if (selectedScreenTab == CashFlowScreenTab.CASH_FLOW) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box {
+                        val cycleLabel = when (uiState.cycleFilterState.mode) {
+                            CycleFilterMode.PAY_PERIOD -> "Pay Period"
+                            CycleFilterMode.CALENDAR_MONTH -> "Calendar Month"
+                            CycleFilterMode.CUSTOM_RANGE -> "Custom Range"
+                        }
+                        FilterChip(
+                            selected = uiState.cycleFilterState.mode != CycleFilterMode.PAY_PERIOD,
+                            onClick = { showCycleFilterMenu = true },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Default.FilterList,
+                                    contentDescription = "Cycle Filter",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            },
+                            label = { Text(cycleLabel, style = MaterialTheme.typography.labelMedium) }
+                        )
+                        DropdownMenu(
+                            expanded = showCycleFilterMenu,
+                            onDismissRequest = { showCycleFilterMenu = false }
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text("Pay Period") },
+                                leadingIcon = {
+                                    if (uiState.cycleFilterState.mode == CycleFilterMode.PAY_PERIOD) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                },
+                                onClick = {
+                                    viewModel.onEvent(DebtsCashFlowUiEvent.SetCycleFilterMode(CycleFilterMode.PAY_PERIOD))
+                                    showCycleFilterMenu = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Calendar Month") },
+                                leadingIcon = {
+                                    if (uiState.cycleFilterState.mode == CycleFilterMode.CALENDAR_MONTH) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    }
+                                },
+                                onClick = {
+                                    viewModel.onEvent(DebtsCashFlowUiEvent.SetCycleFilterMode(CycleFilterMode.CALENDAR_MONTH))
+                                    showCycleFilterMenu = false
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Custom Range...") },
+                                leadingIcon = {
+                                    if (uiState.cycleFilterState.mode == CycleFilterMode.CUSTOM_RANGE) {
+                                        Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                    } else {
+                                        Icon(Icons.Default.DateRange, contentDescription = null)
+                                    }
+                                },
+                                onClick = {
+                                    viewModel.onEvent(DebtsCashFlowUiEvent.SetCycleFilterMode(CycleFilterMode.CUSTOM_RANGE))
+                                    showCycleFilterMenu = false
+                                    showCustomDateRangePicker = true
+                                }
+                            )
+                        }
+                    }
+
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         IconButton(onClick = { showUnrecognizedSheet = true }) {
                             if (uiState.unresolvedNotificationCount > 0) {
                                 BadgedBox(
@@ -97,64 +210,6 @@ fun CashFlowScreen(
                                 Icon(
                                     Icons.Default.NotificationsNone,
                                     contentDescription = "Unrecognized Notifications"
-                                )
-                            }
-                        }
-
-                        Box {
-                            IconButton(onClick = { showCycleFilterMenu = true }) {
-                                Icon(
-                                    Icons.Default.FilterList,
-                                    contentDescription = "Cycle Filter",
-                                    tint = if (uiState.cycleFilterState.mode != CycleFilterMode.PAY_PERIOD) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        LocalContentColor.current
-                                    }
-                                )
-                            }
-                            DropdownMenu(
-                                expanded = showCycleFilterMenu,
-                                onDismissRequest = { showCycleFilterMenu = false }
-                            ) {
-                                DropdownMenuItem(
-                                    text = { Text("Pay Period") },
-                                    leadingIcon = {
-                                        if (uiState.cycleFilterState.mode == CycleFilterMode.PAY_PERIOD) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        }
-                                    },
-                                    onClick = {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.SetCycleFilterMode(CycleFilterMode.PAY_PERIOD))
-                                        showCycleFilterMenu = false
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Calendar Month") },
-                                    leadingIcon = {
-                                        if (uiState.cycleFilterState.mode == CycleFilterMode.CALENDAR_MONTH) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        }
-                                    },
-                                    onClick = {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.SetCycleFilterMode(CycleFilterMode.CALENDAR_MONTH))
-                                        showCycleFilterMenu = false
-                                    }
-                                )
-                                DropdownMenuItem(
-                                    text = { Text("Custom Range...") },
-                                    leadingIcon = {
-                                        if (uiState.cycleFilterState.mode == CycleFilterMode.CUSTOM_RANGE) {
-                                            Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
-                                        } else {
-                                            Icon(Icons.Default.DateRange, contentDescription = null)
-                                        }
-                                    },
-                                    onClick = {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.SetCycleFilterMode(CycleFilterMode.CUSTOM_RANGE))
-                                        showCycleFilterMenu = false
-                                        showCustomDateRangePicker = true
-                                    }
                                 )
                             }
                         }
@@ -197,47 +252,11 @@ fun CashFlowScreen(
                                 )
                             }
                         }
-                    }
 
-                    IconButton(onClick = onNavigateToAddTransaction) {
-                        Icon(Icons.Default.Add, contentDescription = "Add Transaction")
-                    }
-                }
-            )
-        },
-        modifier = modifier
-    ) { innerPadding ->
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(innerPadding)
-        ) {
-            TabRow(
-                selectedTabIndex = selectedScreenTab.ordinal,
-                containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
-                contentColor = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 4.dp)
-                    .clip(RoundedCornerShape(12.dp))
-            ) {
-                CashFlowScreenTab.values().forEach { tab ->
-                    Tab(
-                        selected = selectedScreenTab == tab,
-                        onClick = { selectedScreenTab = tab },
-                        text = {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                Icon(tab.icon, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Text(
-                                    text = tab.label,
-                                    fontWeight = if (selectedScreenTab == tab) FontWeight.Bold else FontWeight.Normal
-                                )
-                            }
+                        IconButton(onClick = onNavigateToAddTransaction) {
+                            Icon(Icons.Default.Add, contentDescription = "Add Transaction")
                         }
-                    )
+                    }
                 }
             }
 

@@ -160,20 +160,13 @@ fun DashboardScreen(
                             }
                         }
                     } else {
-                        Column {
-                            Text(
-                                text = "FinanceHome",
-                                style = MaterialTheme.typography.headlineMedium.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.primary
-                                )
-                            )
-                            Text(
-                                text = todayFormatted,
-                                style = MaterialTheme.typography.bodyMedium,
+                        Text(
+                            text = todayFormatted,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
-                        }
+                        )
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,

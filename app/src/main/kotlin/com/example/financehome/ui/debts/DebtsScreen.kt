@@ -84,63 +84,26 @@ fun DebtsScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(
-                navigationIcon = {
-                    if (showProjectionsView) {
+            if (showProjectionsView) {
+                TopAppBar(
+                    navigationIcon = {
                         IconButton(onClick = { showProjectionsView = false }) {
                             Icon(Icons.Default.ArrowBack, contentDescription = "Back to Bills & Debt")
                         }
-                    }
-                },
-                title = {
-                    Text(
-                        text = if (showProjectionsView) "What-If Projections" else "Bills & Debt",
-                        fontWeight = FontWeight.Bold
-                    )
-                },
-                actions = {
-                    if (!showProjectionsView) {
-                        FilledTonalButton(
-                            onClick = { showProjectionsView = true },
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier
-                                .padding(end = 4.dp)
-                                .height(32.dp)
-                        ) {
-                            Icon(Icons.Default.AutoGraph, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("What-If", style = MaterialTheme.typography.labelSmall)
-                        }
-                    }
-                    IconButton(
-                        onClick = {
-                            if (showProjectionsView) {
-                                showAddHypotheticalDialog = true
-                            } else {
-                                when (activeFilter) {
-                                    ObligationFilter.ALL -> showAddObligationChoiceDialog = true
-                                    ObligationFilter.BILLS -> showAddBillDialog = true
-                                    ObligationFilter.DEBTS -> showAddDebtDialog = true
-                                }
-                            }
-                        }
-                    ) {
-                        Icon(
-                            Icons.Default.Add,
-                            contentDescription = if (showProjectionsView) {
-                                "Add Simulated Expense"
-                            } else {
-                                when (activeFilter) {
-                                    ObligationFilter.ALL -> "Add Obligation"
-                                    ObligationFilter.BILLS -> "Add Bill"
-                                    ObligationFilter.DEBTS -> "Add Debt"
-                                }
-                            }
+                    },
+                    title = {
+                        Text(
+                            text = "What-If Projections",
+                            fontWeight = FontWeight.Bold
                         )
+                    },
+                    actions = {
+                        IconButton(onClick = { showAddHypotheticalDialog = true }) {
+                            Icon(Icons.Default.Add, contentDescription = "Add Simulated Expense")
+                        }
                     }
-                }
-            )
+                )
+            }
         },
         floatingActionButton = {
             FloatingActionButton(
@@ -234,30 +197,46 @@ fun DebtsScreen(
                 }
 
                 item {
-                    LazyRow(
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        item {
-                            FilterChip(
-                                selected = activeFilter == ObligationFilter.ALL,
-                                onClick = { activeFilter = ObligationFilter.ALL },
-                                label = { Text("All (${allObligations.size})") }
-                            )
+                        LazyRow(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            item {
+                                FilterChip(
+                                    selected = activeFilter == ObligationFilter.ALL,
+                                    onClick = { activeFilter = ObligationFilter.ALL },
+                                    label = { Text("All (${allObligations.size})") }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = activeFilter == ObligationFilter.BILLS,
+                                    onClick = { activeFilter = ObligationFilter.BILLS },
+                                    label = { Text("Bills (${uiState.bills.size})") }
+                                )
+                            }
+                            item {
+                                FilterChip(
+                                    selected = activeFilter == ObligationFilter.DEBTS,
+                                    onClick = { activeFilter = ObligationFilter.DEBTS },
+                                    label = { Text("Debts (${uiState.debts.size})") }
+                                )
+                            }
                         }
-                        item {
-                            FilterChip(
-                                selected = activeFilter == ObligationFilter.BILLS,
-                                onClick = { activeFilter = ObligationFilter.BILLS },
-                                label = { Text("Bills (${uiState.bills.size})") }
-                            )
-                        }
-                        item {
-                            FilterChip(
-                                selected = activeFilter == ObligationFilter.DEBTS,
-                                onClick = { activeFilter = ObligationFilter.DEBTS },
-                                label = { Text("Debts (${uiState.debts.size})") }
-                            )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        FilledTonalButton(
+                            onClick = { showProjectionsView = true },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.height(32.dp)
+                        ) {
+                            Icon(Icons.Default.AutoGraph, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("What-If", style = MaterialTheme.typography.labelSmall)
                         }
                     }
                 }
