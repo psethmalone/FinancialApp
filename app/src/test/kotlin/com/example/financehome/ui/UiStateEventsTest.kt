@@ -7,6 +7,7 @@ import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import com.example.financehome.data.local.AppDatabase
+import com.example.financehome.data.model.BillRecurrence
 import com.example.financehome.data.model.DebtType
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.data.repository.BillRepository
@@ -17,6 +18,7 @@ import com.example.financehome.data.repository.TransactionRepository
 import com.example.financehome.data.repository.TravelRepository
 import com.example.financehome.data.repository.UnrecognizedNotificationRepository
 import com.example.financehome.data.repository.WageRepository
+import com.example.financehome.domain.PayoffStrategy
 import com.example.financehome.domain.RefundableStatus
 import com.example.financehome.domain.TravelBonusMode
 import com.example.financehome.domain.TravelInfoType
@@ -344,6 +346,59 @@ class UiStateEventsTest {
                 vm.uiState.first { it.debts.isEmpty() && it.activeShift == null }
             }
             assertEquals(0.0, deleted.totalDebt, 0.01)
+
+            // Verify EditBill, variable PayBill amount + payment history, bi-weekly recurrence, and PayoffStrategy persistence
+            val internetBill = updated.bills.first()
+            vm.onEvent(
+                DebtsCashFlowUiEvent.EditBill(
+                    id = internetBill.id,
+                    name = "Fiber Internet",
+                    amount = 90.0,
+                    dueDayOfMonth = 18,
+                    category = "Phone/Internet",
+                    isAutoPay = true,
+                    notes = "Acct 4021",
+                    recurrence = BillRecurrence.BI_WEEKLY,
+                    nextDueDateEpochDay = LocalDate.of(2026, 12, 18).toEpochDay()
+                )
+            )
+            val editedBillState = withTimeout(15000) {
+                vm.uiState.first { state ->
+                    state.bills.firstOrNull()?.let { b ->
+                        b.name == "Fiber Internet" && b.recurrence == BillRecurrence.BI_WEEKLY && b.isAutoPay
+                    } == true
+                }
+            }
+            assertEquals("Acct 4021", editedBillState.bills.first().notes)
+            // Bi-weekly $90 -> $90 * 26 / 12 = $195.00/mo
+            assertEquals(195.0, editedBillState.totalMonthlyBills, 0.01)
+
+            vm.onEvent(
+                DebtsCashFlowUiEvent.PayBill(
+                    bill = editedBillState.bills.first(),
+                    targetDate = LocalDate.of(2026, 12, 18),
+                    paymentAmount = 104.25,
+                    updateRecurringAmount = false
+                )
+            )
+            val afterPayBill = withTimeout(15000) {
+                vm.uiState.first { state ->
+                    state.billPaymentHistory[internetBill.id]?.isNotEmpty() == true
+                }
+            }
+            assertEquals(104.25, afterPayBill.billPaymentHistory[internetBill.id]!!.first().amount, 0.01)
+            assertEquals(90.0, afterPayBill.bills.first().amount, 0.01)
+
+            vm.onEvent(DebtsCashFlowUiEvent.AddDebt("Small Card", 600.0, 8.0, 35.0, DebtType.CREDIT_CARD, 10))
+            vm.onEvent(DebtsCashFlowUiEvent.AddDebt("High APR Card", 3000.0, 24.0, 90.0, DebtType.CREDIT_CARD, 20))
+            vm.onEvent(DebtsCashFlowUiEvent.SetPayoffStrategy(PayoffStrategy.SNOWBALL))
+            val snowballState = withTimeout(15000) {
+                vm.uiState.first { state ->
+                    state.selectedPayoffStrategy == PayoffStrategy.SNOWBALL && state.debtStatuses.size == 2
+                }
+            }
+            val topTarget = snowballState.debtStatuses.first { it.isPriorityTarget }
+            assertEquals("Small Card", topTarget.debt.name)
         } finally {
             collector.cancel()
             store.clear()

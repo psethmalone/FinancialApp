@@ -16,6 +16,7 @@ import com.example.financehome.domain.LiveCashBufferState
 import com.example.financehome.domain.MerchantNormalizer
 import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PaycheckConfig
+import com.example.financehome.domain.PayoffStrategy
 import com.example.financehome.widget.WidgetUpdateHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineExceptionHandler
@@ -62,10 +63,18 @@ class BillRepository @Inject constructor(
         private const val KEY_WORK_PERIOD_ANCHOR = "pay_work_period_anchor_epoch"
         private const val KEY_CURRENT_CASH_BALANCE = "current_cash_balance"
         private const val KEY_CASH_BALANCE_ANCHOR_TIMESTAMP = "cash_balance_anchor_timestamp"
+        private const val KEY_PAYOFF_STRATEGY = "debt_payoff_strategy"
+        private const val KEY_EXTRA_PAYOFF_BUDGET = "debt_extra_payoff_budget"
     }
 
     private val _paycheckConfig = MutableStateFlow(loadPaycheckConfig())
     val paycheckConfig = _paycheckConfig.asStateFlow()
+
+    private val _preferredPayoffStrategy = MutableStateFlow(loadPayoffStrategy())
+    val preferredPayoffStrategy = _preferredPayoffStrategy.asStateFlow()
+
+    private val _extraPayoffBudget = MutableStateFlow(loadExtraPayoffBudget())
+    val extraPayoffBudget = _extraPayoffBudget.asStateFlow()
 
     private val _cashBufferSnapshot = MutableStateFlow(loadCashBufferSnapshot())
 
@@ -115,18 +124,27 @@ class BillRepository @Inject constructor(
         dueDayOfMonth: Int,
         category: String,
         isAutoPay: Boolean = false,
-        notes: String? = null
+        notes: String? = null,
+        recurrence: BillRecurrence = BillRecurrence.MONTHLY,
+        nextDueDateEpochDay: Long = 0L
     ) {
+        val resolvedDueDay = if (nextDueDateEpochDay > 0L) {
+            LocalDate.ofEpochDay(nextDueDateEpochDay).dayOfMonth
+        } else {
+            dueDayOfMonth.coerceIn(1, 31)
+        }
         val bill = Bill(
             id = UUID.randomUUID().toString(),
             name = name,
             amount = amount,
-            dueDayOfMonth = dueDayOfMonth.coerceIn(1, 31),
+            dueDayOfMonth = resolvedDueDay,
             category = category,
             isAutoPay = isAutoPay,
             isPaidThisMonth = false,
-            notes = notes,
-            createdAtMillis = System.currentTimeMillis()
+            notes = notes?.takeIf { it.isNotBlank() },
+            createdAtMillis = System.currentTimeMillis(),
+            recurrence = recurrence,
+            nextDueDateEpochDay = nextDueDateEpochDay
         )
         billDao.insertBill(bill)
     }
@@ -314,14 +332,15 @@ class BillRepository @Inject constructor(
         bill: Bill,
         dueToSettle: LocalDate = bill.getEffectiveNextDueDate(),
         currentDate: LocalDate = LocalDate.now(),
-        matchedTxId: String? = null
+        matchedTxId: String? = null,
+        paymentAmount: Double = bill.amount
     ) {
         markOccurrencePaid(
             bill = bill,
             targetDate = dueToSettle,
             matchedTxId = matchedTxId,
             currentDate = currentDate,
-            paymentAmount = bill.amount
+            paymentAmount = paymentAmount
         )
     }
 
@@ -365,6 +384,26 @@ class BillRepository @Inject constructor(
             .apply()
         _paycheckConfig.value = config
         WidgetUpdateHelper.refreshAllWidgets(context)
+    }
+
+    fun updatePayoffStrategy(strategy: PayoffStrategy) {
+        prefs.edit().putString(KEY_PAYOFF_STRATEGY, strategy.name).apply()
+        _preferredPayoffStrategy.value = strategy
+    }
+
+    fun updateExtraPayoffBudget(amount: Double) {
+        val safe = maxOf(0.0, amount)
+        prefs.edit().putFloat(KEY_EXTRA_PAYOFF_BUDGET, safe.toFloat()).apply()
+        _extraPayoffBudget.value = safe
+    }
+
+    fun resetPayoffPrefsToDefaults() {
+        prefs.edit()
+            .remove(KEY_PAYOFF_STRATEGY)
+            .remove(KEY_EXTRA_PAYOFF_BUDGET)
+            .apply()
+        _preferredPayoffStrategy.value = PayoffStrategy.AVALANCHE
+        _extraPayoffBudget.value = 100.0
     }
 
     fun updateCurrentCashBalance(balance: Double, anchorTimestampMillis: Long = System.currentTimeMillis()) {
@@ -412,5 +451,18 @@ class BillRepository @Inject constructor(
             anchorPayDateEpochDay = anchorPayEpoch,
             anchorWorkPeriodStartEpochDay = workAnchor
         )
+    }
+
+    private fun loadPayoffStrategy(): PayoffStrategy {
+        val raw = prefs.getString(KEY_PAYOFF_STRATEGY, PayoffStrategy.AVALANCHE.name)
+        return try {
+            PayoffStrategy.valueOf(raw ?: PayoffStrategy.AVALANCHE.name)
+        } catch (_: Exception) {
+            PayoffStrategy.AVALANCHE
+        }
+    }
+
+    private fun loadExtraPayoffBudget(): Double {
+        return prefs.getFloat(KEY_EXTRA_PAYOFF_BUDGET, 100f).toDouble().coerceAtLeast(0.0)
     }
 }

@@ -2,54 +2,69 @@ package com.example.financehome.ui.debts
 
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CompareArrows
+import androidx.compose.material.icons.automirrored.filled.CompareArrows
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Speed
+import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.financehome.domain.DebtCycleStatus
 import com.example.financehome.domain.MultiDebtComparison
 import com.example.financehome.domain.PayoffStrategy
 import com.example.financehome.domain.StrategyPayoffResult
 import com.example.financehome.ui.theme.ColorIncome
 import java.text.NumberFormat
+import java.util.Locale
+import kotlin.math.abs
 
-/**
- * High-level Debt Payoff Optimizer summary card following Progressive Disclosure:
- * shows recommended Avalanche vs. Snowball outcome and extra budget quick-chips,
- * with a button to open the full Snowball vs. Avalanche Strategy Modal Sheet.
- */
+private val presetExtraAmounts = listOf(0.0, 50.0, 100.0, 250.0, 500.0)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DebtPayoffOptimizerCard(
     comparison: MultiDebtComparison,
+    selectedStrategy: PayoffStrategy,
+    priorityDebtStatus: DebtCycleStatus?,
     currentExtra: Double,
+    availableFreeCashHint: Double = 0.0,
     currencyFormat: NumberFormat,
     onExtraChanged: (Double) -> Unit,
+    onStrategySelected: (PayoffStrategy) -> Unit,
     modifier: Modifier = Modifier
 ) {
     var showComparisonSheet by remember { mutableStateOf(false) }
+    var showCustomExtraDialog by remember { mutableStateOf(false) }
 
     val avalanche = comparison.avalancheResult
     val snowball = comparison.snowballResult
     val avalancheSavesMore = avalanche.totalInterestPaid <= snowball.totalInterestPaid
-    val recommended = if (avalancheSavesMore) avalanche else snowball
-    val recLabel = if (avalancheSavesMore) "Avalanche (Highest APR)" else "Snowball (Lowest Bal)"
+    val activeResult = if (selectedStrategy == PayoffStrategy.AVALANCHE) avalanche else snowball
+    val activeLabel = if (selectedStrategy == PayoffStrategy.AVALANCHE) "Avalanche (Highest APR)" else "Snowball (Lowest Bal)"
+    val isCustomAmount = presetExtraAmounts.none { abs(it - currentExtra) < 0.01 }
 
     Card(
         modifier = modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
+        shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
     ) {
         Column(
@@ -68,7 +83,7 @@ fun DebtPayoffOptimizerCard(
                     Column {
                         Text("Debt Payoff Optimizer", style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold))
                         Text(
-                            text = "Best pace: $recLabel",
+                            text = "Active plan: $activeLabel",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.primary
                         )
@@ -76,16 +91,29 @@ fun DebtPayoffOptimizerCard(
                 }
             }
 
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = "Extra Monthly Budget: ${currencyFormat.format(currentExtra)}/mo",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary
-                )
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(0.0, 50.0, 100.0, 250.0, 500.0).forEach { amount ->
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Extra Monthly Budget: ${currencyFormat.format(currentExtra)}/mo",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    Text(
+                        text = "Tap Custom for any amount",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    items(presetExtraAmounts) { amount ->
+                        val selected = abs(currentExtra - amount) < 0.01
                         FilterChip(
-                            selected = currentExtra == amount,
+                            selected = selected,
                             onClick = { onExtraChanged(amount) },
                             label = {
                                 Text(
@@ -99,34 +127,83 @@ fun DebtPayoffOptimizerCard(
                             )
                         )
                     }
+                    item {
+                        FilterChip(
+                            selected = isCustomAmount,
+                            onClick = { showCustomExtraDialog = true },
+                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp)) },
+                            label = {
+                                Text(
+                                    text = if (isCustomAmount) "+${currencyFormat.format(currentExtra)}" else "Custom",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                            },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = MaterialTheme.colorScheme.primary,
+                                selectedLabelColor = MaterialTheme.colorScheme.onPrimary
+                            )
+                        )
+                    }
                 }
             }
 
-            // Concise side-by-side KPI strip
+            // Interactive strategy cards — tap to switch active strategy
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StrategyPreviewBox(
                     title = "Avalanche",
                     result = avalanche,
                     isBest = avalancheSavesMore,
+                    isSelected = selectedStrategy == PayoffStrategy.AVALANCHE,
                     currencyFormat = currencyFormat,
+                    onClick = { onStrategySelected(PayoffStrategy.AVALANCHE) },
                     modifier = Modifier.weight(1f)
                 )
                 StrategyPreviewBox(
                     title = "Snowball",
                     result = snowball,
                     isBest = !avalancheSavesMore,
+                    isSelected = selectedStrategy == PayoffStrategy.SNOWBALL,
                     currencyFormat = currencyFormat,
+                    onClick = { onStrategySelected(PayoffStrategy.SNOWBALL) },
                     modifier = Modifier.weight(1f)
                 )
             }
 
+            // #1 Target Callout
+            if (priorityDebtStatus != null) {
+                val targetMilestone = activeResult.milestones.firstOrNull { it.debtId == priorityDebtStatus.debt.id }
+                val targetDateStr = targetMilestone?.let { " • Target payoff ${formatPayoffDate(it.payoffDateMillis)}" }.orEmpty()
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Icon(Icons.Default.TrackChanges, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = "#1 Focus: ${priorityDebtStatus.debt.name}$targetDateStr",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
             FilledTonalButton(
                 onClick = { showComparisonSheet = true },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(10.dp)
             ) {
-                Icon(Icons.Default.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
+                Icon(Icons.AutoMirrored.Filled.CompareArrows, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text("Compare Snowball vs. Avalanche (${recommended.milestones.size} debts)")
+                Text("Compare Snowball vs. Avalanche (${activeResult.milestones.size} debts)")
             }
         }
     }
@@ -134,10 +211,75 @@ fun DebtPayoffOptimizerCard(
     if (showComparisonSheet) {
         DebtStrategyComparisonSheet(
             comparison = comparison,
+            initialStrategy = selectedStrategy,
             currencyFormat = currencyFormat,
+            onStrategySelected = onStrategySelected,
             onDismiss = { showComparisonSheet = false }
         )
     }
+
+    if (showCustomExtraDialog) {
+        CustomExtraPaymentDialog(
+            title = "Custom Extra Monthly Budget",
+            subtitle = "Enter the total extra monthly amount to roll into your ${selectedStrategy.name.lowercase().replaceFirstChar { it.uppercase() }} plan.",
+            initialAmount = currentExtra,
+            freeCashHint = availableFreeCashHint,
+            currencyFormat = currencyFormat,
+            onApply = { amount ->
+                onExtraChanged(amount)
+                showCustomExtraDialog = false
+            },
+            onDismiss = { showCustomExtraDialog = false }
+        )
+    }
+}
+
+@Composable
+fun CustomExtraPaymentDialog(
+    title: String,
+    subtitle: String,
+    initialAmount: Double,
+    freeCashHint: Double = 0.0,
+    currencyFormat: NumberFormat,
+    onApply: (Double) -> Unit,
+    onDismiss: () -> Unit
+) {
+    var text by remember { mutableStateOf(String.format(Locale.US, "%.2f", initialAmount)) }
+    val parsed = text.toDoubleOrNull()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text(title) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                OutlinedTextField(
+                    value = text,
+                    onValueChange = { text = it },
+                    label = { Text("Extra Monthly Payment ($)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (freeCashHint >= 10.0) {
+                    OutlinedButton(
+                        onClick = { text = String.format(Locale.US, "%.2f", freeCashHint) },
+                        shape = RoundedCornerShape(8.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text("Use Available Cycle Cash (${currencyFormat.format(freeCashHint)})", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (parsed != null && parsed >= 0.0) onApply(parsed) },
+                enabled = parsed != null && parsed >= 0.0
+            ) { Text("Apply") }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
 }
 
 @Composable
@@ -145,18 +287,32 @@ private fun StrategyPreviewBox(
     title: String,
     result: StrategyPayoffResult,
     isBest: Boolean,
+    isSelected: Boolean,
     currencyFormat: NumberFormat,
+    onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val border = when {
+        isSelected -> BorderStroke(1.8.dp, MaterialTheme.colorScheme.primary)
+        isBest -> BorderStroke(1.2.dp, ColorIncome.copy(alpha = 0.7f))
+        else -> null
+    }
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = MaterialTheme.colorScheme.surface,
-        border = if (isBest) BorderStroke(1.5.dp, ColorIncome) else null,
+        color = if (isSelected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+        border = border,
         modifier = modifier
+            .clip(RoundedCornerShape(12.dp))
+            .clickable(onClick = onClick)
     ) {
         Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                Text(title, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                    if (isSelected) {
+                        Icon(Icons.Default.CheckCircle, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(13.dp))
+                    }
+                    Text(title, style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold))
+                }
                 if (isBest) {
                     Surface(shape = RoundedCornerShape(4.dp), color = ColorIncome.copy(alpha = 0.16f)) {
                         Text(
@@ -169,7 +325,7 @@ private fun StrategyPreviewBox(
                 }
             }
             Text(
-                text = if (result.totalMonths > 0) formatPayoffDate(result.debtFreeDateMillis) else "N/A",
+                text = if (result.totalMonths > 0) formatPayoffDate(result.debtFreeDateMillis) else if (result.totalMonths == 0 && result.milestones.isEmpty()) "No active debt" else "N/A",
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.ExtraBold),
                 color = ColorIncome
             )
@@ -191,10 +347,12 @@ private fun StrategyPreviewBox(
 @Composable
 fun DebtStrategyComparisonSheet(
     comparison: MultiDebtComparison,
+    initialStrategy: PayoffStrategy = PayoffStrategy.AVALANCHE,
     currencyFormat: NumberFormat,
+    onStrategySelected: (PayoffStrategy) -> Unit = {},
     onDismiss: () -> Unit
 ) {
-    var selectedStrategy by remember { mutableStateOf(PayoffStrategy.AVALANCHE) }
+    var selectedStrategy by remember(initialStrategy) { mutableStateOf(initialStrategy) }
     val activeResult = if (selectedStrategy == PayoffStrategy.AVALANCHE) comparison.avalancheResult else comparison.snowballResult
 
     ModalBottomSheet(
@@ -214,14 +372,17 @@ fun DebtStrategyComparisonSheet(
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
             )
 
-            TabRow(
+            PrimaryTabRow(
                 selectedTabIndex = selectedStrategy.ordinal,
                 containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
                 modifier = Modifier.clip(RoundedCornerShape(10.dp))
             ) {
                 Tab(
                     selected = selectedStrategy == PayoffStrategy.AVALANCHE,
-                    onClick = { selectedStrategy = PayoffStrategy.AVALANCHE },
+                    onClick = {
+                        selectedStrategy = PayoffStrategy.AVALANCHE
+                        onStrategySelected(PayoffStrategy.AVALANCHE)
+                    },
                     text = {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(vertical = 4.dp)) {
                             Text("Debt Avalanche", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
@@ -231,7 +392,10 @@ fun DebtStrategyComparisonSheet(
                 )
                 Tab(
                     selected = selectedStrategy == PayoffStrategy.SNOWBALL,
-                    onClick = { selectedStrategy = PayoffStrategy.SNOWBALL },
+                    onClick = {
+                        selectedStrategy = PayoffStrategy.SNOWBALL
+                        onStrategySelected(PayoffStrategy.SNOWBALL)
+                    },
                     text = {
                         Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(vertical = 4.dp)) {
                             Text("Debt Snowball", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.bodySmall)
@@ -251,7 +415,7 @@ fun DebtStrategyComparisonSheet(
                         Column {
                             Text("DEBT-FREE DATE", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.outline)
                             Text(
-                                text = if (activeResult.totalMonths > 0) formatPayoffDate(activeResult.debtFreeDateMillis) else "Never",
+                                text = if (activeResult.totalMonths > 0) formatPayoffDate(activeResult.debtFreeDateMillis) else if (activeResult.totalMonths == 0) "Debt-Free!" else "Never",
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.ExtraBold, color = ColorIncome)
                             )
                         }
@@ -260,7 +424,7 @@ fun DebtStrategyComparisonSheet(
                             val yrs = activeResult.totalMonths / 12
                             val mos = activeResult.totalMonths % 12
                             Text(
-                                text = if (activeResult.totalMonths > 0) (if (yrs > 0) "${yrs}y ${mos}m" else "${mos} months") else "N/A",
+                                text = if (activeResult.totalMonths > 0) (if (yrs > 0) "${yrs}y ${mos}m" else "${mos} months") else if (activeResult.totalMonths == 0) "0 mo" else "N/A",
                                 style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                             )
                         }

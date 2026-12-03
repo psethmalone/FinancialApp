@@ -4,67 +4,325 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CalendarToday
 import androidx.compose.material.icons.filled.CreditCard
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Payment
 import androidx.compose.material.icons.filled.Receipt
+import androidx.compose.material.icons.filled.Savings
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.example.financehome.data.model.Bill
+import com.example.financehome.data.model.BillRecurrence
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.DebtType
+import com.example.financehome.domain.DebtCalculator
+import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import java.text.NumberFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 
-@OptIn(ExperimentalMaterial3Api::class)
+private val billCategories = listOf(
+    "Housing",
+    "Utilities",
+    "Insurance",
+    "Phone/Internet",
+    "Subscriptions",
+    "Other"
+)
+
 @Composable
 fun AddBillDialog(
     onDismiss: () -> Unit,
-    onAddBill: (name: String, amount: Double, dueDay: Int, category: String, isAutoPay: Boolean, notes: String?) -> Unit
+    onAddBill: (
+        name: String,
+        amount: Double,
+        dueDay: Int,
+        category: String,
+        isAutoPay: Boolean,
+        notes: String?,
+        recurrence: BillRecurrence,
+        nextDueDateEpochDay: Long
+    ) -> Unit
 ) {
-    var name by remember { mutableStateOf("") }
-    var amountText by remember { mutableStateOf("") }
-    var dueDayText by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf("Housing") }
-    var isAutoPay by remember { mutableStateOf(false) }
+    BillEditorDialog(
+        title = "Add Recurring Bill",
+        confirmLabel = "Add Bill",
+        initialName = "",
+        initialAmount = null,
+        initialDueDay = null,
+        initialCategory = "Housing",
+        initialAutoPay = false,
+        initialNotes = "",
+        initialRecurrence = BillRecurrence.MONTHLY,
+        initialNextDueDate = LocalDate.now(),
+        onDismiss = onDismiss,
+        onSave = onAddBill
+    )
+}
 
-    val categories = listOf("Housing", "Utilities", "Insurance", "Phone/Internet", "Subscriptions", "Other")
-    val dueDayInt = dueDayText.toIntOrNull() ?: 1
-    val isValid = name.isNotBlank() && (amountText.toDoubleOrNull() ?: 0.0) > 0.0 && dueDayInt in 1..31
+@Composable
+fun EditBillDialog(
+    bill: Bill,
+    onDismiss: () -> Unit,
+    onSave: (
+        name: String,
+        amount: Double,
+        dueDay: Int,
+        category: String,
+        isAutoPay: Boolean,
+        notes: String?,
+        recurrence: BillRecurrence,
+        nextDueDateEpochDay: Long
+    ) -> Unit,
+    onDelete: (() -> Unit)? = null
+) {
+    BillEditorDialog(
+        title = "Edit Recurring Bill",
+        confirmLabel = "Save Changes",
+        initialName = bill.name,
+        initialAmount = bill.amount,
+        initialDueDay = bill.dueDayOfMonth,
+        initialCategory = bill.category.ifBlank { "Other" },
+        initialAutoPay = bill.isAutoPay,
+        initialNotes = bill.notes.orEmpty(),
+        initialRecurrence = bill.recurrence,
+        initialNextDueDate = bill.getEffectiveNextDueDate(),
+        onDismiss = onDismiss,
+        onSave = onSave,
+        onDelete = onDelete
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun BillEditorDialog(
+    title: String,
+    confirmLabel: String,
+    initialName: String,
+    initialAmount: Double?,
+    initialDueDay: Int?,
+    initialCategory: String,
+    initialAutoPay: Boolean,
+    initialNotes: String,
+    initialRecurrence: BillRecurrence,
+    initialNextDueDate: LocalDate,
+    onDismiss: () -> Unit,
+    onSave: (
+        name: String,
+        amount: Double,
+        dueDay: Int,
+        category: String,
+        isAutoPay: Boolean,
+        notes: String?,
+        recurrence: BillRecurrence,
+        nextDueDateEpochDay: Long
+    ) -> Unit,
+    onDelete: (() -> Unit)? = null
+) {
+    var name by remember { mutableStateOf(initialName) }
+    var amountText by remember {
+        mutableStateOf(initialAmount?.let { String.format(Locale.US, "%.2f", it) }.orEmpty())
+    }
+    var dueDayText by remember { mutableStateOf(initialDueDay?.toString().orEmpty()) }
+    var selectedCategory by remember {
+        mutableStateOf(if (billCategories.contains(initialCategory)) initialCategory else "Other")
+    }
+    var isAutoPay by remember { mutableStateOf(initialAutoPay) }
+    var notes by remember { mutableStateOf(initialNotes) }
+    var selectedRecurrence by remember { mutableStateOf(initialRecurrence) }
+    var selectedNextDueDate by remember { mutableStateOf(initialNextDueDate) }
+    var showDueDatePicker by remember { mutableStateOf(false) }
+
+    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
+    val dateFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US) }
+
+    val amountVal = amountText.toDoubleOrNull()
+    val dueDayInt = if (selectedRecurrence == BillRecurrence.MONTHLY) {
+        dueDayText.toIntOrNull() ?: 1
+    } else {
+        selectedNextDueDate.dayOfMonth
+    }
+    val isDueDayValid = selectedRecurrence != BillRecurrence.MONTHLY || (dueDayText.toIntOrNull() ?: 1) in 1..31
+    val isValid = name.isNotBlank() && (amountVal ?: 0.0) > 0.0 && isDueDayValid
+
+    val monthlyNormalizedPreview = remember(amountVal, selectedRecurrence) {
+        val raw = amountVal ?: 0.0
+        when (selectedRecurrence) {
+            BillRecurrence.MONTHLY -> raw
+            BillRecurrence.BI_WEEKLY -> raw * 26.0 / 12.0
+            BillRecurrence.WEEKLY -> raw * 52.0 / 12.0
+            BillRecurrence.YEARLY -> raw / 12.0
+        }
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Recurring Bill") },
+        title = { Text(title) },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Bill Name") }, placeholder = { Text("e.g. Rent, Duke Energy, Geico") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it },
+                    label = { Text("Bill Name") },
+                    placeholder = { Text("e.g. Rent, Electric, Geico") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = amountText, onValueChange = { amountText = it }, label = { Text("Amount ($)") }, placeholder = { Text("1200.00") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = dueDayText, onValueChange = { dueDayText = it }, label = { Text("Due Day (1-31)") }, placeholder = { Text("1") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(
+                        value = amountText,
+                        onValueChange = { amountText = it },
+                        label = { Text("Amount ($)") },
+                        placeholder = { Text("120.00") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (selectedRecurrence == BillRecurrence.MONTHLY) {
+                        OutlinedTextField(
+                            value = dueDayText,
+                            onValueChange = { dueDayText = it.filter { ch -> ch.isDigit() }.take(2) },
+                            label = { Text("Due Day (1-31)") },
+                            placeholder = { Text("1") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                            singleLine = true,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
                 }
-                Text("Category", style = MaterialTheme.typography.labelMedium)
-                categories.chunked(2).forEach { rowCats ->
-                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        rowCats.forEach { cat ->
-                            FilterChip(
-                                selected = selectedCategory == cat,
-                                onClick = { selectedCategory = cat },
-                                label = { Text(cat, style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
-                                modifier = Modifier.weight(1f)
-                            )
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Frequency", style = MaterialTheme.typography.labelMedium)
+                    BillRecurrence.entries.chunked(2).forEach { rowRecs ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rowRecs.forEach { rec ->
+                                FilterChip(
+                                    selected = selectedRecurrence == rec,
+                                    onClick = { selectedRecurrence = rec },
+                                    label = {
+                                        Text(
+                                            text = rec.displayName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                    if (selectedRecurrence != BillRecurrence.MONTHLY && (amountVal ?: 0.0) > 0.0) {
+                        Text(
+                            text = "Monthly reserve average: ~${currencyFormat.format(monthlyNormalizedPreview)}/mo",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+
+                if (selectedRecurrence != BillRecurrence.MONTHLY) {
+                    OutlinedCard(
+                        onClick = { showDueDatePicker = true },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column {
+                                Text("Next Due Date", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Text(
+                                    text = selectedNextDueDate.format(dateFormatter),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                            }
+                            Icon(Icons.Default.CalendarToday, contentDescription = "Pick Date", tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(18.dp))
                         }
                     }
                 }
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                    Text("Auto-Pay Enabled", style = MaterialTheme.typography.bodyMedium)
+
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Category", style = MaterialTheme.typography.labelMedium)
+                    billCategories.chunked(2).forEach { rowCats ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            rowCats.forEach { cat ->
+                                FilterChip(
+                                    selected = selectedCategory == cat,
+                                    onClick = { selectedCategory = cat },
+                                    label = {
+                                        Text(
+                                            text = cat,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-Pay Enabled", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            "Drafts automatically on due date",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                     Switch(checked = isAutoPay, onCheckedChange = { isAutoPay = it })
+                }
+
+                OutlinedTextField(
+                    value = notes,
+                    onValueChange = { notes = it },
+                    label = { Text("Notes (Optional)") },
+                    placeholder = { Text("Account info, login hint, or budget note") },
+                    maxLines = 2,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (onDelete != null) {
+                    HorizontalDivider(modifier = Modifier.padding(top = 4.dp))
+                    TextButton(
+                        onClick = onDelete,
+                        colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Delete Bill")
+                    }
                 }
             }
         },
@@ -72,10 +330,69 @@ fun AddBillDialog(
             Button(
                 onClick = {
                     val amount = amountText.toDoubleOrNull() ?: return@Button
-                    onAddBill(name, amount, dueDayInt, selectedCategory, isAutoPay, null)
+                    val nextEpoch = if (selectedRecurrence != BillRecurrence.MONTHLY) {
+                        selectedNextDueDate.toEpochDay()
+                    } else {
+                        0L
+                    }
+                    onSave(
+                        name.trim(),
+                        amount,
+                        dueDayInt.coerceIn(1, 31),
+                        selectedCategory,
+                        isAutoPay,
+                        notes.trim().takeIf { it.isNotEmpty() },
+                        selectedRecurrence,
+                        nextEpoch
+                    )
                 },
                 enabled = isValid
-            ) { Text("Add Bill") }
+            ) { Text(confirmLabel) }
+        },
+        dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
+    )
+
+    if (showDueDatePicker) {
+        val initialUtcMillis = remember(selectedNextDueDate) {
+            selectedNextDueDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+        }
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDueDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            selectedNextDueDate = Instant.ofEpochMilli(millis).atZone(ZoneOffset.UTC).toLocalDate()
+                        }
+                        showDueDatePicker = false
+                    }
+                ) { Text("OK") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDueDatePicker = false }) { Text("Cancel") }
+            }
+        ) {
+            DatePicker(state = datePickerState)
+        }
+    }
+}
+
+@Composable
+fun DeleteBillConfirmDialog(
+    billName: String,
+    onConfirm: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Delete Bill?") },
+        text = { Text("Remove \"$billName\" from your recurring bills? Past payment transactions will remain in Cash Flow.") },
+        confirmButton = {
+            Button(
+                onClick = onConfirm,
+                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+            ) { Text("Delete") }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
@@ -105,14 +422,17 @@ fun AddDebtDialog(
         onDismissRequest = onDismiss,
         title = { Text("Add Debt Account") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Debt Name") }, placeholder = { Text("e.g. Chase Freedom, Auto Loan") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                OutlinedTextField(value = balanceText, onValueChange = { balanceText = it }, label = { Text("Current Balance ($)") }, placeholder = { Text("5000.00") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = balanceText, onValueChange = { balanceText = it }, label = { Text("Current Balance ($)") }, placeholder = { Text("5000.00") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = aprText, onValueChange = { aprText = it }, label = { Text("APR %") }, placeholder = { Text("21.99") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = minPaymentText, onValueChange = { minPaymentText = it }, label = { Text("Min Pay ($)") }, placeholder = { Text("150.00") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = aprText, onValueChange = { aprText = it }, label = { Text("APR %") }, placeholder = { Text("21.99") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = minPaymentText, onValueChange = { minPaymentText = it }, label = { Text("Min Pay ($)") }, placeholder = { Text("150.00") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
                 }
-                OutlinedTextField(value = dueDayText, onValueChange = { dueDayText = it }, label = { Text("Payment Due Day of Month (1-31)") }, placeholder = { Text("15") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = dueDayText, onValueChange = { dueDayText = it.filter { ch -> ch.isDigit() }.take(2) }, label = { Text("Payment Due Day of Month (1-31)") }, placeholder = { Text("15") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
                 Text("Debt Type", style = MaterialTheme.typography.labelMedium)
                 listOf(
                     listOf(DebtType.CREDIT_CARD to "Credit Card", DebtType.LOAN to "Loan"),
@@ -137,7 +457,7 @@ fun AddDebtDialog(
                     val balance = balanceText.toDoubleOrNull() ?: return@Button
                     val apr = aprText.toDoubleOrNull() ?: return@Button
                     val minPayment = minPaymentText.toDoubleOrNull() ?: return@Button
-                    onAddDebt(name, balance, apr, minPayment, selectedType, dueDayInt)
+                    onAddDebt(name.trim(), balance, apr, minPayment, selectedType, dueDayInt)
                 },
                 enabled = isValid
             ) { Text("Add Debt") }
@@ -149,20 +469,119 @@ fun AddDebtDialog(
 @Composable
 fun ConfirmPayBillDialog(
     bill: Bill,
+    dueDate: LocalDate = bill.getEffectiveNextDueDate(),
     currencyFormat: NumberFormat,
     onDismiss: () -> Unit,
-    onConfirm: () -> Unit
+    onConfirm: (paymentAmount: Double, updateRecurringDefault: Boolean) -> Unit
 ) {
+    var amountText by remember { mutableStateOf(String.format(Locale.US, "%.2f", bill.amount)) }
+    var updateRecurringDefault by remember { mutableStateOf(false) }
+    val parsedAmount = amountText.toDoubleOrNull() ?: 0.0
+    val isValid = parsedAmount > 0.0
+    val delta = parsedAmount - bill.amount
+    val hasDiff = isValid && abs(delta) > 0.005
+    val dateFormatter = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Pay ${bill.name}?") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("Marking this bill as paid will record a ${currencyFormat.format(bill.amount)} expense transaction and deduct it from your current cycle's available funds.")
-                Text("Category: ${bill.category} • Due Day ${bill.dueDayOfMonth}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        title = {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(Icons.Default.Receipt, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                Text("Pay ${bill.name}")
             }
         },
-        confirmButton = { Button(onClick = onConfirm) { Text("Pay ${currencyFormat.format(bill.amount)}") } },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text(
+                            text = "${bill.category} • Due ${dueDate.format(dateFormatter)}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                        )
+                        Text(
+                            text = "Budgeted ${bill.recurrence.displayName.lowercase()} amount: ${currencyFormat.format(bill.amount)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                OutlinedTextField(
+                    value = amountText,
+                    onValueChange = { amountText = it },
+                    label = { Text("Actual Payment Amount ($)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                if (hasDiff) {
+                    Surface(
+                        shape = RoundedCornerShape(8.dp),
+                        color = (if (delta > 0) ColorExpense else ColorIncome).copy(alpha = 0.12f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = (if (delta > 0) "+" else "-") + currencyFormat.format(abs(delta)) + " vs budgeted",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (delta > 0) ColorExpense else ColorIncome
+                            )
+                            TextButton(
+                                onClick = { amountText = String.format(Locale.US, "%.2f", bill.amount) },
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+                                modifier = Modifier.height(26.dp)
+                            ) {
+                                Text("Reset", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { updateRecurringDefault = !updateRecurringDefault },
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Checkbox(
+                            checked = updateRecurringDefault,
+                            onCheckedChange = { updateRecurringDefault = it }
+                        )
+                        Text(
+                            text = "Update default amount to ${currencyFormat.format(parsedAmount)}",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+
+                Text(
+                    text = "Records an expense transaction in Cash Flow and settles this cycle.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { if (isValid) onConfirm(parsedAmount, updateRecurringDefault && hasDiff) },
+                enabled = isValid
+            ) {
+                Text(if (isValid) "Pay ${currencyFormat.format(parsedAmount)}" else "Pay Bill")
+            }
+        },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }
@@ -198,14 +617,14 @@ fun EditDebtDialog(
             Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(value = name, onValueChange = { name = it }, label = { Text("Debt Name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = currentBalanceText, onValueChange = { currentBalanceText = it }, label = { Text("Current Bal ($)") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = originalBalanceText, onValueChange = { originalBalanceText = it }, label = { Text("Orig Bal ($)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = currentBalanceText, onValueChange = { currentBalanceText = it }, label = { Text("Current Bal ($)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = originalBalanceText, onValueChange = { originalBalanceText = it }, label = { Text("Orig Bal ($)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
                 }
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = aprText, onValueChange = { aprText = it }, label = { Text("APR %") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = minPaymentText, onValueChange = { minPaymentText = it }, label = { Text("Min Pay ($)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = aprText, onValueChange = { aprText = it }, label = { Text("APR %") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = minPaymentText, onValueChange = { minPaymentText = it }, label = { Text("Min Pay ($)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true, modifier = Modifier.weight(1f))
                 }
-                OutlinedTextField(value = dueDayText, onValueChange = { dueDayText = it }, label = { Text("Due Day of Month (1-31)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                OutlinedTextField(value = dueDayText, onValueChange = { dueDayText = it.filter { ch -> ch.isDigit() }.take(2) }, label = { Text("Due Day of Month (1-31)") }, keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), singleLine = true, modifier = Modifier.fillMaxWidth())
                 Text("Debt Type", style = MaterialTheme.typography.labelMedium)
                 listOf(
                     listOf(DebtType.CREDIT_CARD to "Credit Card", DebtType.LOAN to "Loan"),
@@ -243,7 +662,7 @@ fun EditDebtDialog(
                     val origBal = originalBalanceText.toDoubleOrNull() ?: curBal
                     val apr = aprText.toDoubleOrNull() ?: return@Button
                     val minPayment = minPaymentText.toDoubleOrNull() ?: return@Button
-                    onSave(name, curBal, origBal, apr, minPayment, dueDayInt, selectedType)
+                    onSave(name.trim(), curBal, origBal, apr, minPayment, dueDayInt, selectedType)
                 },
                 enabled = isValid
             ) { Text("Save Changes") }
@@ -280,7 +699,15 @@ fun PayDebtDialog(
 ) {
     var paymentAmountText by remember { mutableStateOf(String.format(Locale.US, "%.2f", debt.minimumPayment)) }
     val paymentAmount = paymentAmountText.toDoubleOrNull() ?: 0.0
-    val newBalance = maxOf(0.0, debt.currentBalance - paymentAmount)
+    val impact = remember(debt, paymentAmount) {
+        DebtCalculator.estimateLumpSumPaymentImpact(
+            balance = debt.currentBalance,
+            annualApr = debt.apr,
+            minimumPayment = debt.minimumPayment,
+            paymentAmount = paymentAmount
+        )
+    }
+    val newBalance = impact.newBalance
     val isValid = paymentAmount > 0.0
 
     AlertDialog(
@@ -292,7 +719,7 @@ fun PayDebtDialog(
             }
         },
         text = {
-            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Column(modifier = Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 Card(colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)), shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth()) {
                     Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -309,13 +736,13 @@ fun PayDebtDialog(
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
-                            selected = paymentAmount == debt.minimumPayment,
+                            selected = abs(paymentAmount - debt.minimumPayment) < 0.01,
                             onClick = { paymentAmountText = String.format(Locale.US, "%.2f", debt.minimumPayment) },
-                            label = { Text("Minimum (${currencyFormat.format(debt.minimumPayment)})", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
+                            label = { Text("Min (${currencyFormat.format(debt.minimumPayment)})", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                             modifier = Modifier.weight(1f)
                         )
                         FilterChip(
-                            selected = paymentAmount == debt.minimumPayment + 25.0,
+                            selected = abs(paymentAmount - (debt.minimumPayment + 25.0)) < 0.01,
                             onClick = { paymentAmountText = String.format(Locale.US, "%.2f", debt.minimumPayment + 25.0) },
                             label = { Text("+$25 Extra", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                             modifier = Modifier.weight(1f)
@@ -323,30 +750,61 @@ fun PayDebtDialog(
                     }
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
-                            selected = paymentAmount == debt.minimumPayment + 50.0,
+                            selected = abs(paymentAmount - (debt.minimumPayment + 50.0)) < 0.01,
                             onClick = { paymentAmountText = String.format(Locale.US, "%.2f", debt.minimumPayment + 50.0) },
                             label = { Text("+$50 Extra", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                             modifier = Modifier.weight(1f)
                         )
                         FilterChip(
-                            selected = paymentAmount == debt.minimumPayment + 100.0,
+                            selected = abs(paymentAmount - (debt.minimumPayment + 100.0)) < 0.01,
                             onClick = { paymentAmountText = String.format(Locale.US, "%.2f", debt.minimumPayment + 100.0) },
                             label = { Text("+$100 Extra", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                             modifier = Modifier.weight(1f)
                         )
                     }
                     FilterChip(
-                        selected = paymentAmount == debt.currentBalance,
+                        selected = abs(paymentAmount - debt.currentBalance) < 0.01,
                         onClick = { paymentAmountText = String.format(Locale.US, "%.2f", debt.currentBalance) },
                         label = { Text("Full Balance (${currencyFormat.format(debt.currentBalance)})", style = MaterialTheme.typography.labelSmall, maxLines = 1, softWrap = false) },
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
-                OutlinedTextField(value = paymentAmountText, onValueChange = { paymentAmountText = it }, label = { Text("Payment Amount ($)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                Surface(shape = RoundedCornerShape(8.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f), modifier = Modifier.fillMaxWidth()) {
-                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("New Remaining Balance:", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium))
-                        Text(currencyFormat.format(newBalance), style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = if (newBalance == 0.0) ColorIncome else MaterialTheme.colorScheme.primary))
+                OutlinedTextField(
+                    value = paymentAmountText,
+                    onValueChange = { paymentAmountText = it },
+                    label = { Text("Payment Amount ($)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                Surface(shape = RoundedCornerShape(10.dp), color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f), modifier = Modifier.fillMaxWidth()) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text("New Remaining Balance:", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium))
+                            Text(currencyFormat.format(newBalance), style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = if (newBalance == 0.0) ColorIncome else MaterialTheme.colorScheme.primary))
+                        }
+                        if (isValid && (impact.paysOffInFull || impact.extraOverMinimum > 0.01 || impact.monthlyInterestReduction > 0.05)) {
+                            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Icon(Icons.Default.Savings, contentDescription = null, tint = ColorIncome, modifier = Modifier.size(14.dp))
+                                val impactText = when {
+                                    impact.paysOffInFull && impact.interestSavedVsMinimum > 0.5 ->
+                                        "Paid off! Saves ~${currencyFormat.format(impact.interestSavedVsMinimum)} in future interest"
+                                    impact.paysOffInFull ->
+                                        "Pays off this account in full!"
+                                    impact.extraOverMinimum > 0.01 && impact.interestSavedVsMinimum > 0.5 -> {
+                                        val moPart = if (impact.monthsShavedVsMinimum > 0) " • ~${impact.monthsShavedVsMinimum} mo sooner" else ""
+                                        "Extra saves ~${currencyFormat.format(impact.interestSavedVsMinimum)} interest$moPart"
+                                    }
+                                    else ->
+                                        "Cuts monthly interest by ~${currencyFormat.format(impact.monthlyInterestReduction)}/mo"
+                                }
+                                Text(
+                                    text = impactText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = ColorIncome
+                                )
+                            }
+                        }
                     }
                 }
                 Text("Deducts this payment from your cash flow & records a transaction.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)

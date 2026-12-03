@@ -42,6 +42,19 @@ data class Bill(
     val lastSettledDateEpochDay: Long? = null
 ) {
     /**
+     * Normalizes this bill's scheduled payment amount to an average monthly cost
+     * based on [recurrence].
+     */
+    fun monthlyEquivalentAmount(): Double {
+        return when (recurrence) {
+            BillRecurrence.MONTHLY -> amount
+            BillRecurrence.BI_WEEKLY -> amount * 26.0 / 12.0
+            BillRecurrence.WEEKLY -> amount * 52.0 / 12.0
+            BillRecurrence.YEARLY -> amount / 12.0
+        }
+    }
+
+    /**
      * Resolves the upcoming concrete due date for this bill.
      * If [nextDueDateEpochDay] is stored (> 0), converts it to [LocalDate].
      * Otherwise, calculates the upcoming chronological occurrence based on [dueDayOfMonth] and [currentDate].

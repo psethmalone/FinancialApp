@@ -250,6 +250,7 @@ class DataBackupManager @Inject constructor(
         // Reset in-memory stateflows to fresh defaults
         billRepo.updatePaycheckConfig(PaycheckConfig())
         billRepo.updateCurrentCashBalance(0.0)
+        billRepo.resetPayoffPrefsToDefaults()
         wageRepo.updateWageConfig(WageConfig())
         spendingAlertRepo.updateConfig(SpendingAlertConfig())
         homeModulesRepo.resetToDefaults()

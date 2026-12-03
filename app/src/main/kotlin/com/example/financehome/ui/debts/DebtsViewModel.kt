@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.BillOccurrenceEntity
+import com.example.financehome.data.model.BillRecurrence
 import com.example.financehome.data.model.CategoryRule
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.ShiftStatus
@@ -26,12 +27,14 @@ import com.example.financehome.domain.CycleFinancialSummary
 import com.example.financehome.domain.DateRangeHelper
 import com.example.financehome.domain.DebtCalculator
 import com.example.financehome.domain.MultiDebtComparison
+import com.example.financehome.domain.ObligationInsightsCalculator
 import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PayPeriodTravelCompensation
 import com.example.financehome.domain.PaycheckBreakdown
 import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
+import com.example.financehome.domain.PayoffStrategy
 import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.domain.SpendingAlertConfig
 import com.example.financehome.domain.TravelCalculator
@@ -113,7 +116,6 @@ class DebtsViewModel @Inject constructor(
     private val travelRepo: TravelRepository
 ) : ViewModel() {
 
-    private val extraMonthlyPayoffBudget = MutableStateFlow(100.0)
     private val cycleFilterState = MutableStateFlow(CycleFilterState())
     private val customScenarioItems = MutableStateFlow<List<ProjectedScenarioItem>?>(null)
     private val customProjectedIncome = MutableStateFlow<Double?>(null)
@@ -123,11 +125,12 @@ class DebtsViewModel @Inject constructor(
         billRepo.getAllBills(),
         debtRepo.getAllDebts(),
         billRepo.allOccurrences,
-        extraMonthlyPayoffBudget
-    ) { bills, debts, occurrences, extraBudget ->
+        billRepo.extraPayoffBudget,
+        billRepo.preferredPayoffStrategy
+    ) { bills, debts, occurrences, extraBudget, payoffStrategy ->
         val totalDebt = debts.sumOf { it.currentBalance }
-        val totalMonthlyBills = bills.sumOf { it.amount }
-        val totalMonthlyDebtMins = debts.sumOf { it.minimumPayment }
+        val totalMonthlyBills = bills.sumOf { it.monthlyEquivalentAmount() }
+        val totalMonthlyDebtMins = debts.filter { it.currentBalance > 0.01 }.sumOf { it.minimumPayment }
         ObligationsGroupSnapshot(
             bills = bills,
             debts = debts,
@@ -137,6 +140,7 @@ class DebtsViewModel @Inject constructor(
             totalMonthlyDebtMinimums = totalMonthlyDebtMins,
             totalMonthlyFixedNut = totalMonthlyBills + totalMonthlyDebtMins,
             extraMonthlyPayoffBudget = extraBudget,
+            selectedPayoffStrategy = payoffStrategy,
             multiDebtComparison = DebtCalculator.compareMultiDebtPayoff(debts, extraBudget)
         )
     }
@@ -332,13 +336,33 @@ class DebtsViewModel @Inject constructor(
                 isCustomized = scenCtrl.first != null || scenCtrl.second != null || scenCtrl.third != null
             )
 
+            val (billStatuses, debtStatuses, obligationsSummary) = ObligationInsightsCalculator.computeAllInsights(
+                bills = ob.bills,
+                debts = ob.debts,
+                occurrences = ob.occurrences,
+                paycheckConfig = pConfig,
+                paycheckBreakdown = breakdown,
+                strategy = ob.selectedPayoffStrategy,
+                currentDate = currentDate
+            )
+            val billPaymentHistory = ObligationInsightsCalculator.buildBillPaymentHistory(
+                bills = ob.bills,
+                occurrences = ob.occurrences,
+                transactions = allTxs
+            )
+
             DebtsCashFlowUiState(
                 debts = ob.debts,
                 totalDebt = ob.totalDebt,
                 extraMonthlyPayoffBudget = ob.extraMonthlyPayoffBudget,
+                selectedPayoffStrategy = ob.selectedPayoffStrategy,
                 multiDebtComparison = ob.multiDebtComparison,
                 bills = ob.bills,
                 occurrences = ob.occurrences,
+                billStatuses = billStatuses,
+                debtStatuses = debtStatuses,
+                obligationsSummary = obligationsSummary,
+                billPaymentHistory = billPaymentHistory,
                 totalMonthlyBills = ob.totalMonthlyBills,
                 totalMonthlyDebtMinimums = ob.totalMonthlyDebtMinimums,
                 totalMonthlyFixedNut = ob.totalMonthlyFixedNut,
@@ -374,7 +398,10 @@ class DebtsViewModel @Inject constructor(
     fun onEvent(event: DebtsCashFlowUiEvent) {
         when (event) {
             is DebtsCashFlowUiEvent.SetExtraMonthlyPayoffBudget -> {
-                extraMonthlyPayoffBudget.value = maxOf(0.0, event.amount)
+                billRepo.updateExtraPayoffBudget(maxOf(0.0, event.amount))
+            }
+            is DebtsCashFlowUiEvent.SetPayoffStrategy -> {
+                billRepo.updatePayoffStrategy(event.strategy)
             }
             is DebtsCashFlowUiEvent.AddDebt -> viewModelScope.launch {
                 debtRepo.addDebt(
@@ -392,12 +419,27 @@ class DebtsViewModel @Inject constructor(
             is DebtsCashFlowUiEvent.EditDebt -> editDebtInternal(event)
             is DebtsCashFlowUiEvent.PayDebt -> payDebtInternal(event.debt, event.paymentAmount)
             is DebtsCashFlowUiEvent.AddBill -> viewModelScope.launch {
-                billRepo.addBill(event.name, event.amount, event.dueDayOfMonth, event.category, event.isAutoPay, event.notes)
+                billRepo.addBill(
+                    name = event.name,
+                    amount = event.amount,
+                    dueDayOfMonth = event.dueDayOfMonth,
+                    category = event.category,
+                    isAutoPay = event.isAutoPay,
+                    notes = event.notes,
+                    recurrence = event.recurrence,
+                    nextDueDateEpochDay = event.nextDueDateEpochDay
+                )
             }
+            is DebtsCashFlowUiEvent.EditBill -> editBillInternal(event)
             is DebtsCashFlowUiEvent.UpdateBill -> viewModelScope.launch { billRepo.updateBill(event.bill) }
             is DebtsCashFlowUiEvent.DeleteBill -> viewModelScope.launch { billRepo.deleteBill(event.bill) }
             is DebtsCashFlowUiEvent.ToggleBillPaid -> viewModelScope.launch { billRepo.toggleBillPaid(event.bill, event.targetDate) }
-            is DebtsCashFlowUiEvent.PayBill -> payBillInternal(event.bill, event.targetDate)
+            is DebtsCashFlowUiEvent.PayBill -> payBillInternal(
+                bill = event.bill,
+                targetDate = event.targetDate,
+                paymentAmount = event.paymentAmount,
+                updateRecurringAmount = event.updateRecurringAmount
+            )
             is DebtsCashFlowUiEvent.UpdatePaycheckConfig -> {
                 val previous = billRepo.paycheckConfig.value
                 billRepo.updatePaycheckConfig(event.config)
@@ -614,22 +656,83 @@ class DebtsViewModel @Inject constructor(
         }
     }
 
-    private fun payBillInternal(bill: Bill, targetDate: LocalDate?) {
+    private fun editBillInternal(event: DebtsCashFlowUiEvent.EditBill) {
+        viewModelScope.launch {
+            val existing = billRepo.getAllBills().firstOrNull()?.find { it.id == event.id }
+                ?: uiState.value.bills.find { it.id == event.id }
+            val resolvedDueDay = if (event.nextDueDateEpochDay > 0L) {
+                LocalDate.ofEpochDay(event.nextDueDateEpochDay).dayOfMonth
+            } else {
+                event.dueDayOfMonth.coerceIn(1, 31)
+            }
+            val scheduleChanged = existing == null ||
+                existing.recurrence != event.recurrence ||
+                existing.dueDayOfMonth != resolvedDueDay ||
+                (event.nextDueDateEpochDay > 0L && existing.nextDueDateEpochDay != event.nextDueDateEpochDay)
+
+            val resolvedNextDueEpoch = when {
+                event.nextDueDateEpochDay > 0L -> event.nextDueDateEpochDay
+                scheduleChanged -> 0L
+                else -> existing.nextDueDateEpochDay
+            }
+
+            val updated = Bill(
+                id = event.id,
+                name = event.name.trim(),
+                amount = maxOf(0.0, event.amount),
+                dueDayOfMonth = resolvedDueDay,
+                category = event.category,
+                isAutoPay = event.isAutoPay,
+                isPaidThisMonth = existing?.isPaidThisMonth ?: false,
+                lastPaidTimestampMillis = existing?.lastPaidTimestampMillis,
+                notes = event.notes?.trim()?.takeIf { it.isNotEmpty() },
+                createdAtMillis = existing?.createdAtMillis ?: System.currentTimeMillis(),
+                isSynced = false,
+                recurrence = event.recurrence,
+                nextDueDateEpochDay = resolvedNextDueEpoch,
+                lastSettledDateEpochDay = if (scheduleChanged && event.nextDueDateEpochDay > 0L) null else existing?.lastSettledDateEpochDay
+            )
+            billRepo.updateBill(updated)
+        }
+    }
+
+    private fun payBillInternal(
+        bill: Bill,
+        targetDate: LocalDate?,
+        paymentAmount: Double?,
+        updateRecurringAmount: Boolean
+    ) {
         viewModelScope.launch {
             val txId = UUID.randomUUID().toString()
+            val actualAmount = (paymentAmount ?: bill.amount).coerceAtLeast(0.01)
             val dueToSettle = targetDate ?: bill.getEffectiveNextDueDate()
-            billRepo.markBillPaidForCycle(bill, dueToSettle = dueToSettle, matchedTxId = txId)
+            val billToSettle = if (updateRecurringAmount && kotlin.math.abs(actualAmount - bill.amount) > 0.005) {
+                bill.copy(amount = actualAmount, isSynced = false).also { billRepo.updateBill(it) }
+            } else {
+                bill
+            }
+            billRepo.markBillPaidForCycle(
+                bill = billToSettle,
+                dueToSettle = dueToSettle,
+                matchedTxId = txId,
+                paymentAmount = actualAmount
+            )
+            val varianceNote = if (!updateRecurringAmount && kotlin.math.abs(actualAmount - bill.amount) > 0.01) {
+                "Bill Payment: ${bill.name} (budgeted $${String.format(Locale.US, "%.2f", bill.amount)})"
+            } else {
+                "Bill Payment: ${bill.name}"
+            }
             transactionRepo.insertTransaction(
                 Transaction(
                     id = txId,
-                    amount = bill.amount,
+                    amount = actualAmount,
                     merchant = bill.name,
                     category = bill.category.ifEmpty { "Bills" },
                     type = TransactionType.DEBIT,
                     source = TransactionSource.MANUAL,
                     timestampMillis = System.currentTimeMillis(),
                     rawNotificationText = null,
-                    notes = "Bill Payment: ${bill.name}",
+                    notes = varianceNote,
                     isDiscretionary = false,
                     isSynced = false,
                     noReceiptNeeded = true,
@@ -644,11 +747,12 @@ class DebtsViewModel @Inject constructor(
         debtList: List<Debt>
     ): List<ProjectedScenarioItem> {
         val billItems = billList.map { bill ->
+            val monthlyEq = bill.monthlyEquivalentAmount()
             ProjectedScenarioItem(
                 id = "bill_${bill.id}",
                 name = bill.name,
-                originalAmount = bill.amount,
-                simulatedAmount = bill.amount,
+                originalAmount = monthlyEq,
+                simulatedAmount = monthlyEq,
                 type = ObligationType.BILL,
                 dueDayOfMonth = bill.dueDayOfMonth,
                 isEnabled = true,
@@ -689,6 +793,7 @@ class DebtsViewModel @Inject constructor(
         val totalMonthlyDebtMinimums: Double,
         val totalMonthlyFixedNut: Double,
         val extraMonthlyPayoffBudget: Double,
+        val selectedPayoffStrategy: PayoffStrategy,
         val multiDebtComparison: MultiDebtComparison
     )
 

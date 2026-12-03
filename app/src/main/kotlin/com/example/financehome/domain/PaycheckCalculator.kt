@@ -39,7 +39,7 @@ object PaycheckCalculator {
         wageEstimate: WageEstimate? = null,
         travelCompensation: PayPeriodTravelCompensation = PayPeriodTravelCompensation()
     ): PaycheckBreakdown {
-        val totalMonthlyBills = bills.sumOf { it.amount }
+        val totalMonthlyBills = bills.sumOf { it.monthlyEquivalentAmount() }
         val totalMonthlyDebtMinimums = debts.sumOf { it.minimumPayment }
         val totalMonthlyFixedNut = totalMonthlyBills + totalMonthlyDebtMinimums
         val annualFixedNut = totalMonthlyFixedNut * 12.0

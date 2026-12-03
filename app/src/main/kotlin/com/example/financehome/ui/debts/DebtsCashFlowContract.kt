@@ -3,21 +3,27 @@ package com.example.financehome.ui.debts
 import androidx.compose.runtime.Immutable
 import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.BillOccurrenceEntity
+import com.example.financehome.data.model.BillRecurrence
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.DebtType
 import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.UnrecognizedNotification
+import com.example.financehome.domain.BillCycleStatus
+import com.example.financehome.domain.BillPaymentRecord
 import com.example.financehome.domain.CycleFilterMode
 import com.example.financehome.domain.CycleFilterState
 import com.example.financehome.domain.CycleFinancialSummary
 import com.example.financehome.domain.DebtCalculator
+import com.example.financehome.domain.DebtCycleStatus
 import com.example.financehome.domain.MultiDebtComparison
 import com.example.financehome.domain.ObligationType
+import com.example.financehome.domain.ObligationsSummaryInsights
 import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PayPeriodTravelCompensation
 import com.example.financehome.domain.PaycheckBreakdown
 import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
+import com.example.financehome.domain.PayoffStrategy
 import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.domain.SpendingAlertConfig
 import com.example.financehome.domain.TravelDashboardSummary
@@ -31,9 +37,14 @@ data class DebtsCashFlowUiState(
     val debts: List<Debt> = emptyList(),
     val totalDebt: Double = 0.0,
     val extraMonthlyPayoffBudget: Double = 100.0,
+    val selectedPayoffStrategy: PayoffStrategy = PayoffStrategy.AVALANCHE,
     val multiDebtComparison: MultiDebtComparison = DebtCalculator.compareMultiDebtPayoff(emptyList(), 100.0),
     val bills: List<Bill> = emptyList(),
     val occurrences: List<BillOccurrenceEntity> = emptyList(),
+    val billStatuses: List<BillCycleStatus> = emptyList(),
+    val debtStatuses: List<DebtCycleStatus> = emptyList(),
+    val obligationsSummary: ObligationsSummaryInsights = ObligationsSummaryInsights(),
+    val billPaymentHistory: Map<String, List<BillPaymentRecord>> = emptyMap(),
     val totalMonthlyBills: Double = 0.0,
     val totalMonthlyDebtMinimums: Double = 0.0,
     val totalMonthlyFixedNut: Double = 0.0,
@@ -77,6 +88,7 @@ data class DebtsCashFlowUiState(
 
 sealed interface DebtsCashFlowUiEvent {
     data class SetExtraMonthlyPayoffBudget(val amount: Double) : DebtsCashFlowUiEvent
+    data class SetPayoffStrategy(val strategy: PayoffStrategy) : DebtsCashFlowUiEvent
     data class AddDebt(
         val name: String,
         val balance: Double,
@@ -105,12 +117,30 @@ sealed interface DebtsCashFlowUiEvent {
         val dueDayOfMonth: Int,
         val category: String,
         val isAutoPay: Boolean = false,
-        val notes: String? = null
+        val notes: String? = null,
+        val recurrence: BillRecurrence = BillRecurrence.MONTHLY,
+        val nextDueDateEpochDay: Long = 0L
+    ) : DebtsCashFlowUiEvent
+    data class EditBill(
+        val id: String,
+        val name: String,
+        val amount: Double,
+        val dueDayOfMonth: Int,
+        val category: String,
+        val isAutoPay: Boolean,
+        val notes: String?,
+        val recurrence: BillRecurrence,
+        val nextDueDateEpochDay: Long = 0L
     ) : DebtsCashFlowUiEvent
     data class UpdateBill(val bill: Bill) : DebtsCashFlowUiEvent
     data class DeleteBill(val bill: Bill) : DebtsCashFlowUiEvent
     data class ToggleBillPaid(val bill: Bill, val targetDate: LocalDate? = null) : DebtsCashFlowUiEvent
-    data class PayBill(val bill: Bill, val targetDate: LocalDate? = null) : DebtsCashFlowUiEvent
+    data class PayBill(
+        val bill: Bill,
+        val targetDate: LocalDate? = null,
+        val paymentAmount: Double? = null,
+        val updateRecurringAmount: Boolean = false
+    ) : DebtsCashFlowUiEvent
     data class UpdatePaycheckConfig(val config: PaycheckConfig) : DebtsCashFlowUiEvent
     data class UpdateWageConfig(val config: WageConfig) : DebtsCashFlowUiEvent
     data class SetHours(val week1: Double, val week2: Double) : DebtsCashFlowUiEvent

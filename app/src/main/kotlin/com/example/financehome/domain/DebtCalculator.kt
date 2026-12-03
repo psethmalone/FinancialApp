@@ -44,6 +44,15 @@ data class MultiDebtComparison(
     val extraMonthlyPayment: Double
 )
 
+data class LumpSumPaymentImpact(
+    val newBalance: Double,
+    val extraOverMinimum: Double,
+    val monthlyInterestReduction: Double,
+    val monthsShavedVsMinimum: Int,
+    val interestSavedVsMinimum: Double,
+    val paysOffInFull: Boolean
+)
+
 object DebtCalculator {
 
     /**
@@ -376,6 +385,101 @@ object DebtCalculator {
             avalancheResult = avalancheResult,
             snowballResult = snowballResult,
             extraMonthlyPayment = extraMonthlyPayment
+        )
+    }
+
+    /**
+     * Returns active debts sorted by target priority for the chosen [strategy].
+     */
+    fun prioritizeActiveDebts(debts: List<Debt>, strategy: PayoffStrategy): List<Debt> {
+        val active = debts.filter { it.currentBalance > 0.01 }
+        return when (strategy) {
+            PayoffStrategy.AVALANCHE -> active.sortedWith(
+                compareByDescending<Debt> { it.apr }.thenByDescending { it.currentBalance }
+            )
+            PayoffStrategy.SNOWBALL -> active.sortedWith(
+                compareBy<Debt> { it.currentBalance }.thenByDescending { it.apr }
+            )
+        }
+    }
+
+    /**
+     * Estimates future interest and timeline savings when making a one-time [paymentAmount]
+     * toward [balance], compared against paying only [minimumPayment].
+     */
+    fun estimateLumpSumPaymentImpact(
+        balance: Double,
+        annualApr: Double,
+        minimumPayment: Double,
+        paymentAmount: Double
+    ): LumpSumPaymentImpact {
+        if (balance <= 0.0 || paymentAmount <= 0.0) {
+            return LumpSumPaymentImpact(
+                newBalance = balance.coerceAtLeast(0.0),
+                extraOverMinimum = 0.0,
+                monthlyInterestReduction = 0.0,
+                monthsShavedVsMinimum = 0,
+                interestSavedVsMinimum = 0.0,
+                paysOffInFull = balance <= 0.0
+            )
+        }
+
+        val clampedPayment = paymentAmount.coerceAtLeast(0.0)
+        val newBalance = maxOf(0.0, balance - clampedPayment)
+        val paysOffInFull = newBalance <= 0.01
+        val balAfterMin = maxOf(0.0, balance - minimumPayment)
+        val extraOverMin = maxOf(0.0, clampedPayment - minimumPayment)
+        val monthlyRate = annualApr / 12.0
+        val monthlyInterestReduction = minOf(balance, clampedPayment) * monthlyRate
+
+        if (paysOffInFull) {
+            val interestAtMin = if (balAfterMin <= 0.01) 0.0 else totalInterestPaid(balAfterMin, annualApr, minimumPayment)
+            val monthsAtMin = if (balAfterMin <= 0.01) 0 else monthsToPayoff(balAfterMin, annualApr, minimumPayment).let {
+                if (it == Double.MAX_VALUE) 0 else it.roundToInt()
+            }
+            val safeInterest = if (interestAtMin == Double.MAX_VALUE || interestAtMin.isInfinite() || interestAtMin.isNaN()) {
+                0.0
+            } else {
+                interestAtMin
+            }
+            return LumpSumPaymentImpact(
+                newBalance = 0.0,
+                extraOverMinimum = extraOverMin,
+                monthlyInterestReduction = monthlyInterestReduction,
+                monthsShavedVsMinimum = monthsAtMin,
+                interestSavedVsMinimum = safeInterest,
+                paysOffInFull = true
+            )
+        }
+
+        val minInterestRemaining = totalInterestPaid(balAfterMin, annualApr, minimumPayment)
+        val postInterestRemaining = totalInterestPaid(newBalance, annualApr, minimumPayment)
+        val interestSaved = if (
+            minInterestRemaining != Double.MAX_VALUE &&
+            postInterestRemaining != Double.MAX_VALUE &&
+            !minInterestRemaining.isInfinite() &&
+            !postInterestRemaining.isInfinite()
+        ) {
+            (minInterestRemaining - postInterestRemaining).coerceAtLeast(0.0)
+        } else {
+            0.0
+        }
+
+        val minMonths = monthsToPayoff(balAfterMin, annualApr, minimumPayment)
+        val postMonths = monthsToPayoff(newBalance, annualApr, minimumPayment)
+        val monthsShaved = if (minMonths != Double.MAX_VALUE && postMonths != Double.MAX_VALUE) {
+            (minMonths.roundToInt() - postMonths.roundToInt()).coerceAtLeast(0)
+        } else {
+            0
+        }
+
+        return LumpSumPaymentImpact(
+            newBalance = newBalance,
+            extraOverMinimum = extraOverMin,
+            monthlyInterestReduction = monthlyInterestReduction,
+            monthsShavedVsMinimum = monthsShaved,
+            interestSavedVsMinimum = interestSaved,
+            paysOffInFull = false
         )
     }
 }
