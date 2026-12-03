@@ -36,6 +36,7 @@ import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PayPeriodTravelCompensation
 import com.example.financehome.domain.PaycheckBreakdown
+import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.SafeToSpendAlertLevel
 import com.example.financehome.domain.SafeToSpendStatus
@@ -48,6 +49,7 @@ import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
 import java.text.NumberFormat
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -715,10 +717,17 @@ fun CashFlowQuickClockAndPayStrip(
         ShiftStatus.POST_LUNCH -> "Back ${fmtTs(activeShift?.lunchInTime)}"
     }
 
+    val workPeriod = remember(paycheckConfig) {
+        PaycheckCalculator.getActiveWorkPeriod(paycheckConfig)
+    }
+    val activeWeekNumber = remember(workPeriod) {
+        workPeriod.weekNumberFor(LocalDate.now())
+    }
     val hoursSummary = if (paycheckConfig.frequency == PayFrequency.WEEKLY) {
         String.format(Locale.US, "W1 %.1fh", wageConfig.week1Hours)
     } else {
-        String.format(Locale.US, "W1 %.1fh • W2 %.1fh", wageConfig.week1Hours, wageConfig.week2Hours)
+        val wkTag = activeWeekNumber?.let { " (Wk $it)" } ?: ""
+        String.format(Locale.US, "W1 %.1fh • W2 %.1fh%s", wageConfig.week1Hours, wageConfig.week2Hours, wkTag)
     }
 
     val combinedPayout = wageEstimate.effectiveTakeHomePay + travelCompensation.totalExtraIncome

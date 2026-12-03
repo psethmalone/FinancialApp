@@ -59,6 +59,7 @@ class BillRepository @Inject constructor(
         private const val KEY_FREQUENCY = "pay_frequency"
         private const val KEY_TAKE_HOME = "pay_take_home"
         private const val KEY_NEXT_PAY_DATE = "pay_next_date"
+        private const val KEY_WORK_PERIOD_ANCHOR = "pay_work_period_anchor_epoch"
         private const val KEY_CURRENT_CASH_BALANCE = "current_cash_balance"
         private const val KEY_CASH_BALANCE_ANCHOR_TIMESTAMP = "cash_balance_anchor_timestamp"
     }
@@ -360,6 +361,7 @@ class BillRepository @Inject constructor(
             .putString(KEY_FREQUENCY, config.frequency.name)
             .putFloat(KEY_TAKE_HOME, config.typicalTakeHomePay.toFloat())
             .putLong(KEY_NEXT_PAY_DATE, config.anchorPayDateEpochDay)
+            .putLong(KEY_WORK_PERIOD_ANCHOR, config.anchorWorkPeriodStartEpochDay ?: Long.MIN_VALUE)
             .apply()
         _paycheckConfig.value = config
         WidgetUpdateHelper.refreshAllWidgets(context)
@@ -401,11 +403,14 @@ class BillRepository @Inject constructor(
         }
         val takeHome = prefs.getFloat(KEY_TAKE_HOME, 1800f).toDouble()
         val anchorPayEpoch = prefs.getLong(KEY_NEXT_PAY_DATE, LocalDate.now().toEpochDay())
+        val workAnchorRaw = prefs.getLong(KEY_WORK_PERIOD_ANCHOR, Long.MIN_VALUE)
+        val workAnchor = if (workAnchorRaw != Long.MIN_VALUE) workAnchorRaw else null
 
         return PaycheckConfig(
             frequency = freq,
             typicalTakeHomePay = takeHome,
-            anchorPayDateEpochDay = anchorPayEpoch
+            anchorPayDateEpochDay = anchorPayEpoch,
+            anchorWorkPeriodStartEpochDay = workAnchor
         )
     }
 }

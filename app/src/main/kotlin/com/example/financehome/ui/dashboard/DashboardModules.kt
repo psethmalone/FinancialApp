@@ -1036,10 +1036,17 @@ fun WorkTimeClockHomeCard(
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = if (state.isWeeklySchedule) {
-                            String.format(Locale.US, "Synced to Week 1: %.1fh", state.week1Hours)
-                        } else {
-                            String.format(Locale.US, "Synced: W1 %.1fh • W2 %.1fh", state.week1Hours, state.week2Hours)
+                        text = buildString {
+                            append(
+                                if (state.isWeeklySchedule) {
+                                    String.format(Locale.US, "Synced W1: %.1fh", state.week1Hours)
+                                } else {
+                                    String.format(Locale.US, "W1 %.1fh • W2 %.1fh (Wk %d)", state.week1Hours, state.week2Hours, state.currentWeekNumber)
+                                }
+                            )
+                            if (state.workPeriodLabel.isNotBlank()) {
+                                append(" • ${state.workPeriodLabel}")
+                            }
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.primary

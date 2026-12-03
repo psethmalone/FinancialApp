@@ -138,14 +138,10 @@ class WageRepository @Inject constructor(
         paycheckConfig: PaycheckConfig,
         referenceDate: LocalDate = LocalDate.now()
     ): Flow<List<TimePunchEntity>> {
-        val cycle = PaycheckCalculator.getActivePayCycle(
-            anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay),
-            frequency = paycheckConfig.frequency,
-            currentDate = referenceDate
-        )
+        val period = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, referenceDate)
         return wageDao.getPunchesInRange(
-            startEpochDay = cycle.startDate.toEpochDay(),
-            endEpochDay = cycle.endDate.toEpochDay()
+            startEpochDay = period.startDate.toEpochDay(),
+            endEpochDay = period.endDate.toEpochDay()
         )
     }
 
@@ -160,14 +156,10 @@ class WageRepository @Inject constructor(
         paycheckConfig: PaycheckConfig,
         referenceDate: LocalDate = LocalDate.now()
     ): List<TimePunchEntity> {
-        val cycle = PaycheckCalculator.getActivePayCycle(
-            anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay),
-            frequency = paycheckConfig.frequency,
-            currentDate = referenceDate
-        )
+        val period = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, referenceDate)
         return wageDao.getPunchesInRangeSync(
-            startEpochDay = cycle.startDate.toEpochDay(),
-            endEpochDay = cycle.endDate.toEpochDay()
+            startEpochDay = period.startDate.toEpochDay(),
+            endEpochDay = period.endDate.toEpochDay()
         )
     }
 
@@ -267,6 +259,7 @@ class WageRepository @Inject constructor(
             syncLoggedShiftHoursToPayPeriod(
                 paycheckConfig = paycheckConfig,
                 referenceDate = LocalDate.ofEpochDay(updated.shiftDateEpochDay),
+                affectedEpochDay = updated.shiftDateEpochDay,
                 refreshWidgets = refreshWidgets
             )
         } else {
@@ -332,31 +325,26 @@ class WageRepository @Inject constructor(
     }
 
     /**
-     * Aggregates completed shift hours from `time_punches` for the pay cycle containing
-     * [referenceDate] and updates `week1Hours` / `week2Hours` in the wage configuration.
+     * Aggregates completed shift hours from `time_punches` for the active work pay period
+     * containing [referenceDate] and updates `week1Hours` / `week2Hours` in the wage configuration.
      */
     suspend fun syncLoggedShiftHoursToPayPeriod(
         paycheckConfig: PaycheckConfig,
         referenceDate: LocalDate = LocalDate.now(),
         affectedEpochDay: Long? = null,
+        clearWeek1IfEmpty: Boolean = false,
+        clearWeek2IfEmpty: Boolean = false,
         refreshWidgets: Boolean = true
     ) {
-        val cycle = PaycheckCalculator.getActivePayCycle(
-            anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay),
-            frequency = paycheckConfig.frequency,
-            currentDate = referenceDate
-        )
-        val cycleStartEpoch = cycle.startDate.toEpochDay()
-        val cycleEndEpoch = cycle.endDate.toEpochDay()
+        val period = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, referenceDate)
+        val cycleStartEpoch = period.startDate.toEpochDay()
+        val cycleEndEpoch = period.endDate.toEpochDay()
         if (cycleEndEpoch <= cycleStartEpoch) return
 
-        val week1EndEpoch = if (paycheckConfig.frequency == PayFrequency.WEEKLY) {
-            cycleEndEpoch
-        } else {
-            minOf(cycleEndEpoch, cycleStartEpoch + 7L)
-        }
-        val week2StartEpoch = week1EndEpoch
-        val week2EndEpoch = cycleEndEpoch
+        val week1StartEpoch = period.week1Start.toEpochDay()
+        val week1EndEpoch = period.week1End.toEpochDay()
+        val week2StartEpoch = period.week2Start?.toEpochDay() ?: week1EndEpoch
+        val week2EndEpoch = period.week2End?.toEpochDay() ?: week1EndEpoch
 
         val punches = wageDao.getPunchesInRangeSync(cycleStartEpoch, cycleEndEpoch)
             .filter {
@@ -365,7 +353,7 @@ class WageRepository @Inject constructor(
                     it.clockOutTime != null
             }
 
-        val week1Punches = punches.filter { it.shiftDateEpochDay in cycleStartEpoch until week1EndEpoch }
+        val week1Punches = punches.filter { it.shiftDateEpochDay in week1StartEpoch until week1EndEpoch }
         val week2Punches = if (week2EndEpoch > week2StartEpoch) {
             punches.filter { it.shiftDateEpochDay in week2StartEpoch until week2EndEpoch }
         } else {
@@ -376,13 +364,15 @@ class WageRepository @Inject constructor(
         val newWeek1Hours = when {
             week1Punches.isNotEmpty() ->
                 roundHours(week1Punches.sumOf { computeNetWorkedMillis(it) } / MILLIS_PER_HOUR)
-            affectedEpochDay != null && affectedEpochDay in cycleStartEpoch until week1EndEpoch -> 0.0
+            clearWeek1IfEmpty -> 0.0
+            affectedEpochDay != null && affectedEpochDay in week1StartEpoch until week1EndEpoch -> 0.0
             else -> current.week1Hours
         }
         val newWeek2Hours = when {
             paycheckConfig.frequency == PayFrequency.WEEKLY -> current.week2Hours
             week2Punches.isNotEmpty() ->
                 roundHours(week2Punches.sumOf { computeNetWorkedMillis(it) } / MILLIS_PER_HOUR)
+            clearWeek2IfEmpty -> 0.0
             affectedEpochDay != null && affectedEpochDay in week2StartEpoch until week2EndEpoch -> 0.0
             else -> current.week2Hours
         }
@@ -392,6 +382,51 @@ class WageRepository @Inject constructor(
             week2Hours = newWeek2Hours
         )
         saveWageConfig(updated, refreshWidgets = refreshWidgets)
+    }
+
+    /**
+     * Re-buckets logged shifts after a pay schedule or work-period alignment change,
+     * clearing stale week hours only when they originated from relocated time punches.
+     */
+    suspend fun resyncAfterPayScheduleChange(
+        oldConfig: PaycheckConfig,
+        newConfig: PaycheckConfig,
+        referenceDate: LocalDate = LocalDate.now(),
+        refreshWidgets: Boolean = true
+    ) {
+        val oldPeriod = PaycheckCalculator.getActiveWorkPeriod(oldConfig, referenceDate)
+        val oldPunches = wageDao.getPunchesInRangeSync(
+            startEpochDay = oldPeriod.startDate.toEpochDay(),
+            endEpochDay = oldPeriod.endDate.toEpochDay()
+        ).filter {
+            ShiftStatus.fromString(it.status) == ShiftStatus.CLOCKED_OUT &&
+                it.clockInTime != null &&
+                it.clockOutTime != null
+        }
+        val oldW1Start = oldPeriod.week1Start.toEpochDay()
+        val oldW1End = oldPeriod.week1End.toEpochDay()
+        val oldW1Punches = oldPunches.filter { it.shiftDateEpochDay in oldW1Start until oldW1End }
+        val oldW2Punches = if (oldPeriod.week2Start != null && oldPeriod.week2End != null) {
+            val s = oldPeriod.week2Start.toEpochDay()
+            val e = oldPeriod.week2End.toEpochDay()
+            oldPunches.filter { it.shiftDateEpochDay in s until e }
+        } else {
+            emptyList()
+        }
+        val oldW1Hours = roundHours(oldW1Punches.sumOf { computeNetWorkedMillis(it) } / MILLIS_PER_HOUR)
+        val oldW2Hours = roundHours(oldW2Punches.sumOf { computeNetWorkedMillis(it) } / MILLIS_PER_HOUR)
+
+        val current = _wageConfig.value
+        val clearW1IfEmptied = oldW1Punches.isNotEmpty() && kotlin.math.abs(current.week1Hours - oldW1Hours) < 0.02
+        val clearW2IfEmptied = oldW2Punches.isNotEmpty() && kotlin.math.abs(current.week2Hours - oldW2Hours) < 0.02
+
+        syncLoggedShiftHoursToPayPeriod(
+            paycheckConfig = newConfig,
+            referenceDate = referenceDate,
+            clearWeek1IfEmpty = clearW1IfEmptied,
+            clearWeek2IfEmpty = clearW2IfEmptied,
+            refreshWidgets = refreshWidgets
+        )
     }
 
     private fun roundHours(hours: Double): Double =

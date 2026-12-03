@@ -29,6 +29,7 @@ import com.example.financehome.data.model.ShiftStatus
 import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PayPeriodTravelCompensation
+import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.WageConfig
 import com.example.financehome.domain.WageEstimate
@@ -36,6 +37,7 @@ import com.example.financehome.domain.WeeklyGrossBreakdown
 import com.example.financehome.ui.theme.ColorIncome
 import java.text.NumberFormat
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -66,10 +68,18 @@ fun CashFlowWageHoursCard(
     onSetWeekHolidayInputs: (Int, Double, Double) -> Unit = { _, _, _ -> },
     onPunchShift: () -> Unit = {},
     onResetActiveShift: () -> Unit = {},
-    onEditShiftPunch: (TimePunchEntity?) -> Unit = {}
+    onEditShiftPunch: (TimePunchEntity?) -> Unit = {},
+    onEditPaySchedule: (() -> Unit)? = null
 ) {
     val combinedGrossPayout = wageEstimate.grossPay + travelCompensation.totalExtraIncome
     val combinedNetPayout = wageEstimate.effectiveTakeHomePay + travelCompensation.totalExtraIncome
+    val workPeriod = remember(paycheckConfig) {
+        PaycheckCalculator.getActiveWorkPeriod(paycheckConfig)
+    }
+    val todayWeekNumber = remember(workPeriod) {
+        workPeriod.weekNumberFor(LocalDate.now())
+    }
+    val periodFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -241,13 +251,54 @@ fun CashFlowWageHoursCard(
                 onEditShift = { onEditShiftPunch(activeShift ?: recentPunches.firstOrNull()) }
             )
 
+            Surface(
+                onClick = { onEditPaySchedule?.invoke() },
+                enabled = onEditPaySchedule != null,
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Work Period: ${workPeriod.startDate.format(periodFmt)} – ${workPeriod.inclusiveEndDate.format(periodFmt)}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = when (todayWeekNumber) {
+                                1 -> "Clock punches today apply to Week 1"
+                                2 -> "Clock punches today apply to Week 2"
+                                else -> "Outside current work period"
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    if (onEditPaySchedule != null) {
+                        Text(
+                            text = "Align Dates →",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
+            }
+
             Text(
                 text = "Hours & Holiday Pay This Cycle (${String.format(Locale.US, "%.1f", wageEstimate.totalHours)}h total):",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
             )
 
+            val w1RangeLabel = "${workPeriod.week1Start.format(periodFmt)}–${workPeriod.week1InclusiveEnd.format(periodFmt)}"
             CashFlowHoursRow(
-                label = "Week 1",
+                label = "Week 1 ($w1RangeLabel)",
                 hours = wageConfig.week1Hours,
                 onDelta = onAdjustW1,
                 standardThreshold = wageConfig.standardWeeklyHours,
@@ -255,13 +306,19 @@ fun CashFlowWageHoursCard(
                 holidayBonusAmount = wageConfig.week1HolidayBonusAmount,
                 weeklyBreakdown = wageEstimate.week1Breakdown,
                 currencyFormat = currencyFormat,
+                isActiveWeek = todayWeekNumber == 1,
                 onDirectWorkedHoursChange = { onSetWeekWorkedHours(1, it) },
                 onHolidayInputsChange = { holHours, holBonus -> onSetWeekHolidayInputs(1, holHours, holBonus) }
             )
 
             if (paycheckConfig.frequency != PayFrequency.WEEKLY) {
+                val w2RangeLabel = if (workPeriod.week2Start != null && workPeriod.week2InclusiveEnd != null) {
+                    " (${workPeriod.week2Start.format(periodFmt)}–${workPeriod.week2InclusiveEnd!!.format(periodFmt)})"
+                } else {
+                    ""
+                }
                 CashFlowHoursRow(
-                    label = "Week 2",
+                    label = "Week 2$w2RangeLabel",
                     hours = wageConfig.week2Hours,
                     onDelta = onAdjustW2,
                     standardThreshold = wageConfig.standardWeeklyHours,
@@ -269,6 +326,7 @@ fun CashFlowWageHoursCard(
                     holidayBonusAmount = wageConfig.week2HolidayBonusAmount,
                     weeklyBreakdown = wageEstimate.week2Breakdown,
                     currencyFormat = currencyFormat,
+                    isActiveWeek = todayWeekNumber == 2,
                     onDirectWorkedHoursChange = { onSetWeekWorkedHours(2, it) },
                     onHolidayInputsChange = { holHours, holBonus -> onSetWeekHolidayInputs(2, holHours, holBonus) }
                 )
@@ -565,6 +623,7 @@ fun CashFlowHoursRow(
     holidayBonusAmount: Double = 0.0,
     weeklyBreakdown: WeeklyGrossBreakdown? = null,
     currencyFormat: NumberFormat = NumberFormat.getCurrencyInstance(Locale.US),
+    isActiveWeek: Boolean = false,
     onDirectWorkedHoursChange: (Double) -> Unit = { onDelta(it - hours) },
     onHolidayInputsChange: (Double, Double) -> Unit = { _, _ -> }
 ) {
@@ -614,8 +673,25 @@ fun CashFlowHoursRow(
                     ) {
                         Text(
                             text = "$label: ${String.format(Locale.US, "%.1f", hours)} hrs",
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                            modifier = Modifier.weight(1f, fill = false)
                         )
+                        if (isActiveWeek) {
+                            Surface(
+                                shape = RoundedCornerShape(4.dp),
+                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = "Now",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontWeight = FontWeight.Bold,
+                                        fontSize = 10.sp
+                                    ),
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
                         if (overtimeHours > 0.0) {
                             Surface(
                                 shape = RoundedCornerShape(4.dp),

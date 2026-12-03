@@ -431,12 +431,14 @@ class DashboardViewModel @Inject constructor(
                 .filter { it.shiftDateEpochDay == todayEpoch }
                 .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0)
                 .let { kotlin.math.round(it) / 100.0 }
-            val cycleStartEpoch = payPeriodRange.startDate.toEpochDay()
-            val cycleEndEpoch = payPeriodRange.endDate.toEpochDay()
+            val workPeriod = PaycheckCalculator.getActiveWorkPeriod(pConfig, currentDate)
+            val cycleStartEpoch = workPeriod.startDate.toEpochDay()
+            val cycleEndEpoch = workPeriod.endDate.toEpochDay()
             val cycleHours = (payCore.timePunches
                 .filter { it.shiftDateEpochDay in cycleStartEpoch until cycleEndEpoch }
                 .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0)
                 .let { kotlin.math.round(it) / 100.0 }
+            val periodFmt = java.time.format.DateTimeFormatter.ofPattern("MMM d", java.util.Locale.US)
             val timeClockState = HomeTimeClockState(
                 activeShift = activeShift,
                 latestShift = latestShift,
@@ -444,7 +446,9 @@ class DashboardViewModel @Inject constructor(
                 cycleWorkedHours = cycleHours,
                 week1Hours = wConfig.week1Hours,
                 week2Hours = wConfig.week2Hours,
-                isWeeklySchedule = pConfig.frequency == PayFrequency.WEEKLY
+                isWeeklySchedule = pConfig.frequency == PayFrequency.WEEKLY,
+                currentWeekNumber = workPeriod.weekNumberFor(currentDate) ?: 1,
+                workPeriodLabel = "${workPeriod.startDate.format(periodFmt)}–${workPeriod.inclusiveEndDate.format(periodFmt)}"
             )
 
             DashboardUiState(

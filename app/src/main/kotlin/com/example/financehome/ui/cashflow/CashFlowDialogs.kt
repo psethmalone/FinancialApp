@@ -22,10 +22,12 @@ import androidx.compose.ui.unit.dp
 import com.example.financehome.data.model.ShiftStatus
 import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.domain.PayFrequency
+import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.WageConfig
 import com.example.financehome.ui.onboarding.PaydayDatePickerDialog
 import java.text.NumberFormat
+import java.time.DayOfWeek
 import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
@@ -43,7 +45,29 @@ fun CashFlowEditPaycheckDialog(
     var selectedFrequency by remember { mutableStateOf(currentConfig.frequency) }
     var takeHomeText by remember { mutableStateOf(currentConfig.typicalTakeHomePay.toString()) }
     var anchorPayDate by remember { mutableStateOf(LocalDate.ofEpochDay(currentConfig.anchorPayDateEpochDay)) }
+    var anchorWorkPeriodStartEpochDay by remember { mutableStateOf(currentConfig.anchorWorkPeriodStartEpochDay) }
     var showPaydayPicker by remember { mutableStateOf(false) }
+    var showWorkPeriodPicker by remember { mutableStateOf(false) }
+    val shortFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+
+    val sunSatStart = remember(anchorPayDate, selectedFrequency) {
+        PaycheckCalculator.suggestWorkPeriodStart(anchorPayDate, selectedFrequency, DayOfWeek.SATURDAY)
+    }
+    val monSunStart = remember(anchorPayDate, selectedFrequency) {
+        PaycheckCalculator.suggestWorkPeriodStart(anchorPayDate, selectedFrequency, DayOfWeek.SUNDAY)
+    }
+    val previewConfig = PaycheckConfig(
+        frequency = selectedFrequency,
+        typicalTakeHomePay = currentConfig.typicalTakeHomePay,
+        anchorPayDateEpochDay = anchorPayDate.toEpochDay(),
+        anchorWorkPeriodStartEpochDay = anchorWorkPeriodStartEpochDay
+    )
+    val previewPeriod = remember(previewConfig) {
+        PaycheckCalculator.getActiveWorkPeriod(previewConfig)
+    }
+    val todayWeekNum = remember(previewPeriod) {
+        previewPeriod.weekNumberFor(LocalDate.now())
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -130,6 +154,101 @@ fun CashFlowEditPaycheckDialog(
                         modifier = Modifier.weight(1f)
                     ) { Text("+1 Cycle") }
                 }
+
+                HorizontalDivider()
+
+                Text(
+                    text = "Work Pay Period (Time Clock & Hours):",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                )
+                Text(
+                    text = "Choose when your workweek starts if your paycheck arrives a few days after the pay period closes.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    FilterChip(
+                        selected = anchorWorkPeriodStartEpochDay == null,
+                        onClick = { anchorWorkPeriodStartEpochDay = null },
+                        label = { Text("Matches Payday") }
+                    )
+                    FilterChip(
+                        selected = anchorWorkPeriodStartEpochDay == sunSatStart.toEpochDay(),
+                        onClick = { anchorWorkPeriodStartEpochDay = sunSatStart.toEpochDay() },
+                        label = { Text("Sun–Sat") }
+                    )
+                    FilterChip(
+                        selected = anchorWorkPeriodStartEpochDay == monSunStart.toEpochDay(),
+                        onClick = { anchorWorkPeriodStartEpochDay = monSunStart.toEpochDay() },
+                        label = { Text("Mon–Sun") }
+                    )
+                    FilterChip(
+                        selected = anchorWorkPeriodStartEpochDay != null &&
+                            anchorWorkPeriodStartEpochDay != sunSatStart.toEpochDay() &&
+                            anchorWorkPeriodStartEpochDay != monSunStart.toEpochDay(),
+                        onClick = { showWorkPeriodPicker = true },
+                        label = { Text("Custom Start...") }
+                    )
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Period: ${previewPeriod.startDate.format(shortFmt)} – ${previewPeriod.inclusiveEndDate.format(shortFmt)}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            TextButton(
+                                onClick = { showWorkPeriodPicker = true },
+                                contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                modifier = Modifier.height(24.dp)
+                            ) {
+                                Text("Pick Start", style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                        Text(
+                            text = buildString {
+                                append("Week 1: ${previewPeriod.week1Start.format(shortFmt)}–${previewPeriod.week1InclusiveEnd.format(shortFmt)}")
+                                if (todayWeekNum == 1) append(" (Now)")
+                                if (previewPeriod.week2Start != null && previewPeriod.week2InclusiveEnd != null) {
+                                    append(" • Week 2: ${previewPeriod.week2Start.format(shortFmt)}–${previewPeriod.week2InclusiveEnd!!.format(shortFmt)}")
+                                    if (todayWeekNum == 2) append(" (Now)")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+
+                if (showWorkPeriodPicker) {
+                    PaydayDatePickerDialog(
+                        initialDate = anchorWorkPeriodStartEpochDay?.let { LocalDate.ofEpochDay(it) } ?: previewPeriod.startDate,
+                        onDateSelected = { picked ->
+                            anchorWorkPeriodStartEpochDay = picked.toEpochDay()
+                            showWorkPeriodPicker = false
+                        },
+                        onDismiss = { showWorkPeriodPicker = false }
+                    )
+                }
             }
         },
         confirmButton = {
@@ -140,7 +259,8 @@ fun CashFlowEditPaycheckDialog(
                         currentConfig.copy(
                             frequency = selectedFrequency,
                             typicalTakeHomePay = pay,
-                            anchorPayDateEpochDay = anchorPayDate.toEpochDay()
+                            anchorPayDateEpochDay = anchorPayDate.toEpochDay(),
+                            anchorWorkPeriodStartEpochDay = anchorWorkPeriodStartEpochDay
                         )
                     )
                 }

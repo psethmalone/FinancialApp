@@ -437,6 +437,98 @@ object PaycheckCalculator {
     }
 
     /**
+     * Resolves the active work pay period [startDate, endDate) used to assign time-clock punches
+     * and manual hours into Week 1 and Week 2 of the paycheck estimator.
+     *
+     * When [PaycheckConfig.anchorWorkPeriodStartEpochDay] is configured, Week 1 / Week 2 align
+     * directly to the employer's work schedule (e.g., Sun–Sat paid the following Friday);
+     * otherwise it falls back to the payday-to-payday window from [getActivePayCycle].
+     */
+    fun getActiveWorkPeriod(
+        config: PaycheckConfig,
+        currentDate: LocalDate = LocalDate.now()
+    ): WorkPayPeriod {
+        val (startDate, endDate) = if (config.anchorWorkPeriodStartEpochDay != null) {
+            val anchorStart = LocalDate.ofEpochDay(config.anchorWorkPeriodStartEpochDay)
+            when (config.frequency) {
+                PayFrequency.WEEKLY, PayFrequency.BI_WEEKLY -> {
+                    val step = if (config.frequency == PayFrequency.WEEKLY) 7L else 14L
+                    val diff = currentDate.toEpochDay() - anchorStart.toEpochDay()
+                    val rem = Math.floorMod(diff, step)
+                    val s = currentDate.minusDays(rem)
+                    s to s.plusDays(step)
+                }
+                PayFrequency.SEMI_MONTHLY -> {
+                    val ym = YearMonth.from(currentDate)
+                    val baseDay = anchorStart.dayOfMonth
+                    val d1Day = if (baseDay <= 15) baseDay else (baseDay - 15).coerceAtLeast(1)
+                    val d2Day = d1Day + 15
+                    val boundaries = listOf(ym.minusMonths(1), ym, ym.plusMonths(1)).flatMap { m ->
+                        val len = m.lengthOfMonth()
+                        listOf(
+                            m.atDay(minOf(d1Day, len)),
+                            m.atDay(minOf(d2Day, len))
+                        )
+                    }.distinct().sorted()
+                    val s = boundaries.filter { !it.isAfter(currentDate) }.maxOrNull() ?: currentDate.withDayOfMonth(1)
+                    val e = boundaries.firstOrNull { it.isAfter(s) } ?: s.plusDays(15)
+                    s to e
+                }
+                PayFrequency.MONTHLY -> {
+                    val ym = YearMonth.from(currentDate)
+                    val targetDay = anchorStart.dayOfMonth
+                    val boundaries = listOf(ym.minusMonths(1), ym, ym.plusMonths(1)).map { m ->
+                        m.atDay(minOf(targetDay, m.lengthOfMonth()))
+                    }.distinct().sorted()
+                    val s = boundaries.filter { !it.isAfter(currentDate) }.maxOrNull() ?: currentDate.withDayOfMonth(1)
+                    val e = boundaries.firstOrNull { it.isAfter(s) } ?: s.plusMonths(1)
+                    s to e
+                }
+            }
+        } else {
+            val cycle = getActivePayCycle(
+                anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay),
+                frequency = config.frequency,
+                currentDate = currentDate
+            )
+            cycle.startDate to cycle.endDate
+        }
+
+        val safeEnd = if (endDate.isAfter(startDate)) endDate else startDate.plusDays(config.frequency.daysInPeriod.toLong())
+        val week1End = if (config.frequency == PayFrequency.WEEKLY) {
+            safeEnd
+        } else {
+            val plus7 = startDate.plusDays(7)
+            if (plus7.isBefore(safeEnd)) plus7 else safeEnd
+        }
+        val hasWeek2 = config.frequency != PayFrequency.WEEKLY && week1End.isBefore(safeEnd)
+        return WorkPayPeriod(
+            startDate = startDate,
+            endDate = safeEnd,
+            week1Start = startDate,
+            week1End = week1End,
+            week2Start = if (hasWeek2) week1End else null,
+            week2End = if (hasWeek2) safeEnd else null
+        )
+    }
+
+    /**
+     * Suggests a work pay period start date aligned to a weekly end day (e.g. Saturday for Sun–Sat
+     * or Sunday for Mon–Sun) immediately preceding [anchorPayDate].
+     */
+    fun suggestWorkPeriodStart(
+        anchorPayDate: LocalDate,
+        frequency: PayFrequency,
+        weekEndDay: DayOfWeek
+    ): LocalDate {
+        val periodDays = if (frequency == PayFrequency.WEEKLY) 7L else 14L
+        val lastWorkedDay = anchorPayDate
+            .minusDays(1)
+            .with(java.time.temporal.TemporalAdjusters.previousOrSame(weekEndDay))
+        return lastWorkedDay.plusDays(1).minusDays(periodDays)
+    }
+
+    /**
      * Calculates the start date of the pay cycle that includes `currentDate`.
      * If today IS payday, the new cycle starts today.
      * Otherwise, the current cycle started on the payday immediately preceding the upcoming payday.

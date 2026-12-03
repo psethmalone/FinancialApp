@@ -167,8 +167,9 @@ class DebtsViewModel @Inject constructor(
         val todayEpoch = currentDate.toEpochDay()
         val todayWorkedHours = (punches.filter { it.shiftDateEpochDay == todayEpoch }
             .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0).roundToInt() / 100.0
-        val cycleStartEpoch = cycle.startDate.toEpochDay()
-        val cycleEndEpoch = cycle.endDate.toEpochDay()
+        val workPeriod = PaycheckCalculator.getActiveWorkPeriod(pConfig, currentDate)
+        val cycleStartEpoch = workPeriod.startDate.toEpochDay()
+        val cycleEndEpoch = workPeriod.endDate.toEpochDay()
         val cycleWorkedHours = (punches.filter { it.shiftDateEpochDay in cycleStartEpoch until cycleEndEpoch }
             .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0).roundToInt() / 100.0
         PayGroupSnapshot(
@@ -397,7 +398,13 @@ class DebtsViewModel @Inject constructor(
             is DebtsCashFlowUiEvent.DeleteBill -> viewModelScope.launch { billRepo.deleteBill(event.bill) }
             is DebtsCashFlowUiEvent.ToggleBillPaid -> viewModelScope.launch { billRepo.toggleBillPaid(event.bill, event.targetDate) }
             is DebtsCashFlowUiEvent.PayBill -> payBillInternal(event.bill, event.targetDate)
-            is DebtsCashFlowUiEvent.UpdatePaycheckConfig -> billRepo.updatePaycheckConfig(event.config)
+            is DebtsCashFlowUiEvent.UpdatePaycheckConfig -> {
+                val previous = billRepo.paycheckConfig.value
+                billRepo.updatePaycheckConfig(event.config)
+                viewModelScope.launch {
+                    wageRepo.resyncAfterPayScheduleChange(previous, event.config)
+                }
+            }
             is DebtsCashFlowUiEvent.UpdateWageConfig -> viewModelScope.launch { wageRepo.saveWageConfig(event.config) }
             is DebtsCashFlowUiEvent.SetHours -> wageRepo.setHours(event.week1, event.week2)
             is DebtsCashFlowUiEvent.AdjustWeek1Hours -> {

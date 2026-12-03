@@ -31,7 +31,9 @@ data class HomeTimeClockState(
     val cycleWorkedHours: Double = 0.0,
     val week1Hours: Double = 40.0,
     val week2Hours: Double = 40.0,
-    val isWeeklySchedule: Boolean = false
+    val isWeeklySchedule: Boolean = false,
+    val currentWeekNumber: Int = 1,
+    val workPeriodLabel: String = ""
 )
 
 @Immutable

@@ -14,6 +14,7 @@ import com.example.financehome.data.model.ShiftStatus
 import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.domain.LiveCashBufferState
 import com.example.financehome.domain.PayFrequency
+import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.widget.TimeClockWidgetProvider
@@ -32,6 +33,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
@@ -271,5 +273,66 @@ class WageRepositoryTimePunchTest {
         WidgetRenderer.updateTimeClockState(context, manager, intArrayOf(widgetId), TimeClockWidgetState())
         val view = shadowManager.getViewFor(widgetId)
         assertEquals("Punch In", view.findViewById<TextView>(R.id.widget_btn_punch).text.toString())
+    }
+
+    @Test
+    fun alignedWorkPeriod_assignsWeek2ShiftsAndResyncsAfterScheduleChange() = runBlocking {
+        // Bi-weekly payday Fri Dec 11, 2026; Sun–Sat work pay period runs Nov 22 – Dec 5
+        // (Week 1 = Nov 22..28, Week 2 = Nov 29..Dec 5).
+        val dec11Payday = LocalDate.of(2026, 12, 11)
+        val dec3 = LocalDate.of(2026, 12, 3) // Thursday of Week 2 in Nov 22–Dec 5
+
+        val suggestedStart = PaycheckCalculator.suggestWorkPeriodStart(
+            anchorPayDate = dec11Payday,
+            frequency = PayFrequency.BI_WEEKLY,
+            weekEndDay = DayOfWeek.SATURDAY
+        )
+        assertEquals(LocalDate.of(2026, 11, 22), suggestedStart)
+
+        val unalignedConfig = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            anchorPayDateEpochDay = dec11Payday.toEpochDay()
+        )
+        val alignedConfig = unalignedConfig.copy(
+            anchorWorkPeriodStartEpochDay = suggestedStart.toEpochDay()
+        )
+
+        val alignedPeriod = PaycheckCalculator.getActiveWorkPeriod(alignedConfig, dec3)
+        assertEquals(LocalDate.of(2026, 11, 22), alignedPeriod.startDate)
+        assertEquals(LocalDate.of(2026, 12, 6), alignedPeriod.endDate)
+        assertEquals(2, alignedPeriod.weekNumberFor(dec3))
+
+        // Step 1: Log an 8h shift on Dec 3 while unaligned -> lands in payday-based Week 1 (Nov 27..Dec 3)
+        wageRepo.advanceShiftPunch(unalignedConfig, epochMillis(dec3, 8, 0), dec3, refreshWidgets = false)
+        wageRepo.advanceShiftPunch(unalignedConfig, epochMillis(dec3, 12, 0), dec3, refreshWidgets = false)
+        wageRepo.advanceShiftPunch(unalignedConfig, epochMillis(dec3, 12, 30), dec3, refreshWidgets = false)
+        wageRepo.advanceShiftPunch(unalignedConfig, epochMillis(dec3, 16, 30), dec3, refreshWidgets = false)
+        assertEquals(8.0, wageRepo.wageConfig.value.week1Hours, 0.01)
+
+        // Step 2: Align work pay period to Sun–Sat & resync -> Dec 3 moves to Week 2 cleanly and clears stale W1
+        wageRepo.resyncAfterPayScheduleChange(
+            oldConfig = unalignedConfig,
+            newConfig = alignedConfig,
+            referenceDate = dec3,
+            refreshWidgets = false
+        )
+        assertEquals(0.0, wageRepo.wageConfig.value.week1Hours, 0.01)
+        assertEquals(8.0, wageRepo.wageConfig.value.week2Hours, 0.01)
+
+        // Step 3: Add a Week 1 shift (Nov 24) and confirm both Week 1 and Week 2 hold their exact shifts
+        val nov24 = LocalDate.of(2026, 11, 24)
+        wageRepo.saveManualTimePunch(
+            punch = TimePunchEntity(
+                shiftDate = nov24.toString(),
+                shiftDateEpochDay = nov24.toEpochDay(),
+                clockInTime = epochMillis(nov24, 9, 0),
+                clockOutTime = epochMillis(nov24, 17, 0)
+            ),
+            paycheckConfig = alignedConfig,
+            refreshWidgets = false
+        )
+        assertEquals(8.0, wageRepo.wageConfig.value.week1Hours, 0.01)
+        assertEquals(8.0, wageRepo.wageConfig.value.week2Hours, 0.01)
+        assertEquals(16.0, wageRepo.getCycleWorkedHoursSync(alignedConfig, dec3), 0.01)
     }
 }

@@ -42,10 +42,30 @@ enum class PayFrequency(
 data class PaycheckConfig(
     val frequency: PayFrequency = PayFrequency.BI_WEEKLY,
     val typicalTakeHomePay: Double = 1800.0,
-    val anchorPayDateEpochDay: Long = LocalDate.now().toEpochDay()
+    val anchorPayDateEpochDay: Long = LocalDate.now().toEpochDay(),
+    val anchorWorkPeriodStartEpochDay: Long? = null
 ) {
     // Backwards compatibility property
     val nextPayDateEpochDay: Long get() = anchorPayDateEpochDay
+}
+
+data class WorkPayPeriod(
+    val startDate: LocalDate,
+    val endDate: LocalDate,
+    val week1Start: LocalDate,
+    val week1End: LocalDate,
+    val week2Start: LocalDate?,
+    val week2End: LocalDate?
+) {
+    val inclusiveEndDate: LocalDate get() = endDate.minusDays(1)
+    val week1InclusiveEnd: LocalDate get() = week1End.minusDays(1)
+    val week2InclusiveEnd: LocalDate? get() = week2End?.minusDays(1)
+
+    fun weekNumberFor(date: LocalDate): Int? {
+        if (!date.isBefore(week1Start) && date.isBefore(week1End)) return 1
+        if (week2Start != null && week2End != null && !date.isBefore(week2Start) && date.isBefore(week2End)) return 2
+        return null
+    }
 }
 
 enum class ObligationType { BILL, DEBT }

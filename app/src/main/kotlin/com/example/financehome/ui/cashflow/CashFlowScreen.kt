@@ -495,6 +495,7 @@ fun CashFlowScreen(
                     paycheckConfig = uiState.paycheckConfig,
                     currencyFormat = currencyFormat,
                     onEditWage = { showEditWageDialog = true },
+                    onEditPaySchedule = { showEditPaycheckDialog = true },
                     onAdjustW1 = { viewModel.onEvent(DebtsCashFlowUiEvent.AdjustWeek1Hours(it)) },
                     onAdjustW2 = { viewModel.onEvent(DebtsCashFlowUiEvent.AdjustWeek2Hours(it)) },
                     onVerifyPayday = { showVerifyPaydayDialog = true },
