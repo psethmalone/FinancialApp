@@ -1,5 +1,9 @@
 package com.example.financehome.domain
 
+import com.example.financehome.data.model.TimePunchEntity
+import java.time.LocalDate
+import kotlin.math.roundToLong
+
 object WageCalculator {
 
     fun calculateEstimate(
@@ -109,5 +113,110 @@ object WageCalculator {
             effectiveTakeHomePay = estimatedNetPay,
             regularPay = grossPay
         )
+    }
+
+    /**
+     * Returns up to [count] past (ended) work pay periods immediately preceding the active work
+     * pay period containing [currentDate], ordered newest first.
+     */
+    fun previousWorkPeriods(
+        config: PaycheckConfig,
+        currentDate: LocalDate = LocalDate.now(),
+        count: Int = 12
+    ): List<WorkPayPeriod> {
+        val activePeriod = PaycheckCalculator.getActiveWorkPeriod(config, currentDate)
+        val result = mutableListOf<WorkPayPeriod>()
+        var probeDate = activePeriod.startDate.minusDays(1)
+        var guard = 0
+        while (result.size < count && guard < count * 2) {
+            val prev = PaycheckCalculator.getActiveWorkPeriod(config, probeDate)
+            if (prev.endDate.isAfter(activePeriod.startDate)) break
+            if (result.none { it.startDate == prev.startDate && it.endDate == prev.endDate }) {
+                result.add(prev)
+            }
+            probeDate = prev.startDate.minusDays(1)
+            guard++
+        }
+        return result
+    }
+
+    /**
+     * Groups time punches that belong to ended work pay periods into collapsible history buckets,
+     * computing Week 1 / Week 2 hours and estimated gross pay for each period.
+     */
+    fun partitionPunchesByPayPeriod(
+        punches: List<TimePunchEntity>,
+        paycheckConfig: PaycheckConfig,
+        wageConfig: WageConfig,
+        currentDate: LocalDate = LocalDate.now(),
+        computeNetWorkedMillis: (TimePunchEntity) -> Long = { it.netWorkedMillis }
+    ): List<WorkPeriodShiftHistoryGroup> {
+        val activePeriod = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, currentDate)
+        val buckets = linkedMapOf<WorkPayPeriod, MutableList<TimePunchEntity>>()
+
+        punches.forEach { punch ->
+            val shiftDate = LocalDate.ofEpochDay(punch.shiftDateEpochDay)
+            val period = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, shiftDate)
+            if (!period.endDate.isAfter(activePeriod.startDate)) {
+                buckets.getOrPut(period) { mutableListOf() }.add(punch)
+            }
+        }
+
+        val isWeekly = paycheckConfig.frequency == PayFrequency.WEEKLY
+        return buckets.entries
+            .sortedByDescending { it.key.startDate.toEpochDay() }
+            .map { (period, periodPunches) ->
+                val w1Start = period.week1Start.toEpochDay()
+                val w1End = period.week1End.toEpochDay()
+                val w2Start = period.week2Start?.toEpochDay() ?: w1End
+                val w2End = period.week2End?.toEpochDay() ?: w1End
+
+                val w1Millis = periodPunches
+                    .filter { it.shiftDateEpochDay in w1Start until w1End }
+                    .sumOf { maxOf(0L, computeNetWorkedMillis(it)) }
+                val w2Millis = if (!isWeekly && w2End > w2Start) {
+                    periodPunches
+                        .filter { it.shiftDateEpochDay in w2Start until w2End }
+                        .sumOf { maxOf(0L, computeNetWorkedMillis(it)) }
+                } else {
+                    0L
+                }
+
+                val w1Hrs = (w1Millis / 3_600_000.0 * 100.0).roundToLong() / 100.0
+                val w2Hrs = (w2Millis / 3_600_000.0 * 100.0).roundToLong() / 100.0
+                val totalHrs = ((w1Hrs + w2Hrs) * 100.0).roundToLong() / 100.0
+
+                val w1Gross = PaycheckCalculator.calculateWeeklyGrossPay(
+                    workedHours = w1Hrs,
+                    hourlyRate = wageConfig.hourlyWage,
+                    overtimeMultiplier = wageConfig.overtimeMultiplier,
+                    overtimeThresholdHours = wageConfig.standardWeeklyHours
+                ).totalGrossPay
+                val w2Gross = if (isWeekly) {
+                    0.0
+                } else {
+                    PaycheckCalculator.calculateWeeklyGrossPay(
+                        workedHours = w2Hrs,
+                        hourlyRate = wageConfig.hourlyWage,
+                        overtimeMultiplier = wageConfig.overtimeMultiplier,
+                        overtimeThresholdHours = wageConfig.standardWeeklyHours
+                    ).totalGrossPay
+                }
+
+                WorkPeriodShiftHistoryGroup(
+                    periodStartEpochDay = period.startDate.toEpochDay(),
+                    periodEndEpochDay = period.endDate.toEpochDay(),
+                    periodLabel = TravelCalculator.formatPeriodRangeLabel(period.startDate, period.inclusiveEndDate),
+                    week1Hours = w1Hrs,
+                    week2Hours = w2Hrs,
+                    totalHours = totalHrs,
+                    estimatedGrossPay = w1Gross + w2Gross,
+                    shifts = periodPunches.sortedWith(
+                        compareByDescending<TimePunchEntity> { it.shiftDateEpochDay }
+                            .thenByDescending { it.clockInTime ?: it.updatedAtMillis }
+                    ),
+                    isWeeklySchedule = isWeekly
+                )
+            }
     }
 }

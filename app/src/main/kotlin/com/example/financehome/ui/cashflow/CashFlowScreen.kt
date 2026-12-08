@@ -59,6 +59,8 @@ fun CashFlowScreen(
     var showEditWageDialog by remember { mutableStateOf(false) }
     var showEditShiftDialog by remember { mutableStateOf(false) }
     var editingShiftPunch by remember { mutableStateOf<TimePunchEntity?>(null) }
+    var showLogPastPeriodDialog by remember { mutableStateOf(false) }
+    var initialPastPeriodForDialog by remember { mutableStateOf<com.example.financehome.domain.WorkPayPeriod?>(null) }
     var showVerifyPaydayDialog by remember { mutableStateOf(false) }
     var showSpendingThresholdDialog by remember { mutableStateOf(false) }
     var showSafeToSpendBreakdown by remember { mutableStateOf(false) }
@@ -405,6 +407,30 @@ fun CashFlowScreen(
         )
     }
 
+    if (showLogPastPeriodDialog) {
+        CashFlowLogPastPeriodHoursDialog(
+            paycheckConfig = uiState.paycheckConfig,
+            existingHistoryGroups = uiState.shiftHistoryGroups,
+            initialPeriod = initialPastPeriodForDialog,
+            onDismiss = {
+                showLogPastPeriodDialog = false
+                initialPastPeriodForDialog = null
+            },
+            onSave = { period, w1Hours, w2Hours, notes ->
+                viewModel.onEvent(
+                    DebtsCashFlowUiEvent.SavePreviousPayPeriodHours(
+                        period = period,
+                        week1Hours = w1Hours,
+                        week2Hours = w2Hours,
+                        notes = notes
+                    )
+                )
+                showLogPastPeriodDialog = false
+                initialPastPeriodForDialog = null
+            }
+        )
+    }
+
     if (showVerifyPaydayDialog) {
         CashFlowVerifyPaydayDialog(
             estimatedNet = uiState.wageEstimate.effectiveTakeHomePay,
@@ -516,6 +542,11 @@ fun CashFlowScreen(
                     onEditShiftPunch = { punch ->
                         editingShiftPunch = punch
                         showEditShiftDialog = true
+                    },
+                    shiftHistoryGroups = uiState.shiftHistoryGroups,
+                    onLogPastPeriodHours = { period ->
+                        initialPastPeriodForDialog = period
+                        showLogPastPeriodDialog = true
                     }
                 )
             }

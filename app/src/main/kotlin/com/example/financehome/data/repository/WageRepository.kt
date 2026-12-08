@@ -10,6 +10,7 @@ import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.WageConfig
+import com.example.financehome.domain.WorkPayPeriod
 import com.example.financehome.widget.WidgetUpdateHelper
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.Flow
@@ -278,7 +279,8 @@ class WageRepository @Inject constructor(
     suspend fun saveManualTimePunch(
         punch: TimePunchEntity,
         paycheckConfig: PaycheckConfig,
-        refreshWidgets: Boolean = true
+        refreshWidgets: Boolean = true,
+        activePeriodReferenceDate: LocalDate? = null
     ): TimePunchEntity {
         val resolvedStatus = when {
             punch.clockOutTime != null -> ShiftStatus.CLOCKED_OUT.name
@@ -293,27 +295,97 @@ class WageRepository @Inject constructor(
         )
         val withNet = normalized.copy(netWorkedMillis = computeNetWorkedMillis(normalized))
         wageDao.upsertTimePunch(withNet)
-        syncLoggedShiftHoursToPayPeriod(
-            paycheckConfig = paycheckConfig,
-            referenceDate = LocalDate.ofEpochDay(withNet.shiftDateEpochDay),
-            affectedEpochDay = withNet.shiftDateEpochDay,
-            refreshWidgets = refreshWidgets
-        )
+        val shiftDate = LocalDate.ofEpochDay(withNet.shiftDateEpochDay)
+        val shouldSyncActive = activePeriodReferenceDate == null ||
+            PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, activePeriodReferenceDate).containsDate(shiftDate)
+        if (shouldSyncActive) {
+            syncLoggedShiftHoursToPayPeriod(
+                paycheckConfig = paycheckConfig,
+                referenceDate = activePeriodReferenceDate ?: shiftDate,
+                affectedEpochDay = withNet.shiftDateEpochDay,
+                refreshWidgets = refreshWidgets
+            )
+        }
         return withNet
     }
 
     suspend fun deleteTimePunch(
         punch: TimePunchEntity,
         paycheckConfig: PaycheckConfig,
-        refreshWidgets: Boolean = true
+        refreshWidgets: Boolean = true,
+        activePeriodReferenceDate: LocalDate? = null
     ) {
         wageDao.deleteTimePunch(punch)
-        syncLoggedShiftHoursToPayPeriod(
-            paycheckConfig = paycheckConfig,
-            referenceDate = LocalDate.ofEpochDay(punch.shiftDateEpochDay),
-            affectedEpochDay = punch.shiftDateEpochDay,
-            refreshWidgets = refreshWidgets
-        )
+        val shiftDate = LocalDate.ofEpochDay(punch.shiftDateEpochDay)
+        val shouldSyncActive = activePeriodReferenceDate == null ||
+            PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, activePeriodReferenceDate).containsDate(shiftDate)
+        if (shouldSyncActive) {
+            syncLoggedShiftHoursToPayPeriod(
+                paycheckConfig = paycheckConfig,
+                referenceDate = activePeriodReferenceDate ?: shiftDate,
+                affectedEpochDay = punch.shiftDateEpochDay,
+                refreshWidgets = refreshWidgets
+            )
+        }
+    }
+
+    /**
+     * Records or replaces Week 1 / Week 2 hours worked for an ended previous pay period cleanly in
+     * `time_punches`, allowing backfilling forgotten periods without overwriting active pay-period hours.
+     */
+    suspend fun savePreviousPayPeriodHours(
+        period: WorkPayPeriod,
+        week1Hours: Double,
+        week2Hours: Double?,
+        paycheckConfig: PaycheckConfig,
+        activeToday: LocalDate = LocalDate.now(),
+        notes: String? = null,
+        refreshWidgets: Boolean = true
+    ) {
+        suspend fun writeWeekManualSummary(
+            weekStart: LocalDate,
+            weekEndExclusive: LocalDate,
+            hours: Double,
+            weekTag: String
+        ) {
+            val existing = wageDao.getPunchesInRangeSync(weekStart.toEpochDay(), weekEndExclusive.toEpochDay())
+            existing.forEach { wageDao.deleteTimePunch(it) }
+            val cleanHours = maxOf(0.0, hours)
+            if (cleanHours > 0.0) {
+                val netMillis = (cleanHours * MILLIS_PER_HOUR).roundToLong()
+                val zone = ZoneId.systemDefault()
+                val startMillis = weekStart.atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
+                val endMillis = startMillis + netMillis
+                wageDao.upsertTimePunch(
+                    TimePunchEntity(
+                        id = "manual_period_${weekTag}_${period.startDate.toEpochDay()}",
+                        shiftDate = weekStart.toString(),
+                        shiftDateEpochDay = weekStart.toEpochDay(),
+                        clockInTime = startMillis,
+                        clockOutTime = endMillis,
+                        status = ShiftStatus.CLOCKED_OUT.name,
+                        netWorkedMillis = netMillis,
+                        notes = notes?.takeIf { it.isNotBlank() } ?: "Logged Past Period ($weekTag)",
+                        updatedAtMillis = System.currentTimeMillis()
+                    )
+                )
+            }
+        }
+
+        writeWeekManualSummary(period.week1Start, period.week1End, week1Hours, "W1")
+        if (paycheckConfig.frequency != PayFrequency.WEEKLY && period.week2Start != null && period.week2End != null) {
+            writeWeekManualSummary(period.week2Start, period.week2End, week2Hours ?: 0.0, "W2")
+        }
+
+        if (period.containsDate(activeToday)) {
+            syncLoggedShiftHoursToPayPeriod(
+                paycheckConfig = paycheckConfig,
+                referenceDate = activeToday,
+                clearWeek1IfEmpty = true,
+                clearWeek2IfEmpty = true,
+                refreshWidgets = refreshWidgets
+            )
+        }
     }
 
     suspend fun resetActiveShift(refreshWidgets: Boolean = true) {

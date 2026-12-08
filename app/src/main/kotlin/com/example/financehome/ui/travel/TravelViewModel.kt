@@ -184,7 +184,8 @@ class TravelViewModel private constructor(
                         weeklyBonusRate = maxOf(0.0, event.weeklyBonusRate),
                         bonusMode = event.bonusMode,
                         targetDaysForFullBonus = event.targetDaysForFullBonus.coerceIn(1, 7),
-                        includeActiveTravelIncomeInPaycheck = event.includeActiveInPaycheck
+                        includeActiveTravelIncomeInPaycheck = event.includeActiveInPaycheck,
+                        catSupportWeeklyBonus = maxOf(0.0, event.catSupportWeeklyBonus)
                     )
                 )
             }
@@ -202,11 +203,15 @@ class TravelViewModel private constructor(
                     isIncludedInPaycheck = event.isIncludedInPaycheck,
                     isPaidOut = event.isPaidOut,
                     notes = event.notes,
-                    paycheckConfig = activePayConfig
+                    paycheckConfig = activePayConfig,
+                    isCatSupport = event.isCatSupport
                 )
             }
             is TravelUiEvent.AdjustWeekDaysOut -> viewModelScope.launch {
                 travelRepo.updateWeekDaysOut(event.week, (event.week.daysOut + event.delta).coerceIn(0, 7))
+            }
+            is TravelUiEvent.ToggleWeekCatSupport -> viewModelScope.launch {
+                travelRepo.toggleWeekCatSupport(event.week)
             }
             is TravelUiEvent.ToggleWeekPaidOut -> viewModelScope.launch {
                 travelRepo.toggleWeekPaidOut(event.week)
@@ -226,7 +231,9 @@ class TravelViewModel private constructor(
                     notes = event.notes,
                     alsoLogBankTransaction = event.alsoLogBankTransaction,
                     receiptImageUri = event.receiptImageUri,
-                    yardNumber = event.yardNumber
+                    yardNumber = event.yardNumber,
+                    confirmationCode = event.confirmationCode,
+                    ticketNumber = event.ticketNumber
                 )
                 if (!event.receiptImageUri.isNullOrBlank()) {
                     isScanningReceipt.value = true
@@ -243,7 +250,9 @@ class TravelViewModel private constructor(
                     expense = event.expense,
                     tripName = event.tripName,
                     yardNumber = event.yardNumber,
-                    notes = event.notes
+                    notes = event.notes,
+                    confirmationCode = event.confirmationCode,
+                    ticketNumber = event.ticketNumber
                 )
             }
             is TravelUiEvent.UpdateRefundableStatus -> viewModelScope.launch {

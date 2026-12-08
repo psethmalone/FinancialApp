@@ -18,7 +18,8 @@ data class TravelWeekEntity(
     val isPaidOut: Boolean = false,
     val notes: String? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val payPeriodStartEpochDay: Long? = null
+    val payPeriodStartEpochDay: Long? = null,
+    val isCatSupport: Boolean = false
 )
 
 @Entity(tableName = "refundable_expenses")
@@ -36,7 +37,9 @@ data class RefundableExpenseEntity(
     val notes: String? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
     val receiptImageUri: String? = null,
-    val yardNumber: String? = null
+    val yardNumber: String? = null,
+    val confirmationCode: String? = null,
+    val ticketNumber: String? = null
 )
 
 @Entity(tableName = "travel_info_records")

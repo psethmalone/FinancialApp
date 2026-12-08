@@ -189,4 +189,26 @@ class RoomMigrationTest {
             statements.any { it.contains("ALTER TABLE travel_info_records ADD COLUMN yardNumber TEXT") }
         )
     }
+
+    @Test
+    fun testMigration17To18AddsCatSupportAndExpenseCodes() {
+        val recorder = RecordingDatabase()
+        val db = recorder.createProxy()
+
+        AppDatabase.MIGRATION_17_18.migrate(db)
+
+        val statements = recorder.executedSql
+        assertTrue(
+            "Must add isCatSupport to travel_weeks",
+            statements.any { it.contains("ALTER TABLE travel_weeks ADD COLUMN isCatSupport INTEGER NOT NULL DEFAULT 0") }
+        )
+        assertTrue(
+            "Must add confirmationCode to refundable_expenses",
+            statements.any { it.contains("ALTER TABLE refundable_expenses ADD COLUMN confirmationCode TEXT") }
+        )
+        assertTrue(
+            "Must add ticketNumber to refundable_expenses",
+            statements.any { it.contains("ALTER TABLE refundable_expenses ADD COLUMN ticketNumber TEXT") }
+        )
+    }
 }

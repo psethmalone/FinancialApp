@@ -1,5 +1,6 @@
 package com.example.financehome.ui.cashflow
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -7,10 +8,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddCircleOutline
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.FlightTakeoff
+import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.RemoveCircleOutline
 import androidx.compose.material.icons.filled.RestartAlt
@@ -34,6 +39,8 @@ import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.WageConfig
 import com.example.financehome.domain.WageEstimate
 import com.example.financehome.domain.WeeklyGrossBreakdown
+import com.example.financehome.domain.WorkPayPeriod
+import com.example.financehome.domain.WorkPeriodShiftHistoryGroup
 import com.example.financehome.ui.theme.ColorIncome
 import java.text.NumberFormat
 import java.time.Instant
@@ -69,7 +76,9 @@ fun CashFlowWageHoursCard(
     onPunchShift: () -> Unit = {},
     onResetActiveShift: () -> Unit = {},
     onEditShiftPunch: (TimePunchEntity?) -> Unit = {},
-    onEditPaySchedule: (() -> Unit)? = null
+    onEditPaySchedule: (() -> Unit)? = null,
+    shiftHistoryGroups: List<WorkPeriodShiftHistoryGroup> = emptyList(),
+    onLogPastPeriodHours: (WorkPayPeriod?) -> Unit = {}
 ) {
     val combinedGrossPayout = wageEstimate.grossPay + travelCompensation.totalExtraIncome
     val combinedNetPayout = wageEstimate.effectiveTakeHomePay + travelCompensation.totalExtraIncome
@@ -339,6 +348,15 @@ fun CashFlowWageHoursCard(
                 combinedGrossPayout = combinedGrossPayout,
                 combinedNetPayout = combinedNetPayout,
                 currencyFormat = currencyFormat
+            )
+
+            // Collapsible Time Clock & Past Pay Period Hours History
+            PayPeriodHoursHistorySection(
+                historyGroups = shiftHistoryGroups,
+                paycheckConfig = paycheckConfig,
+                currencyFormat = currencyFormat,
+                onLogPastPeriodHours = onLogPastPeriodHours,
+                onEditShiftPunch = onEditShiftPunch
             )
 
             Surface(
@@ -858,3 +876,195 @@ private fun formatHoursField(value: Double): String =
     } else {
         String.format(Locale.US, "%.2f", value)
     }
+
+@Composable
+private fun PayPeriodHoursHistorySection(
+    historyGroups: List<WorkPeriodShiftHistoryGroup>,
+    paycheckConfig: PaycheckConfig,
+    currencyFormat: NumberFormat,
+    onLogPastPeriodHours: (WorkPayPeriod?) -> Unit,
+    onEditShiftPunch: (TimePunchEntity?) -> Unit
+) {
+    val expandedPeriods = remember { mutableStateMapOf<Long, Boolean>() }
+    val dateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
+    val timeFmt = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.US) }
+
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.History,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = "Hours & Clock History (${historyGroups.size})",
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+                FilledTonalButton(
+                    onClick = { onLogPastPeriodHours(null) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                    modifier = Modifier.height(32.dp)
+                ) {
+                    Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Log Past", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+
+            if (historyGroups.isEmpty()) {
+                Text(
+                    text = "Completed pay periods move here automatically when a new pay period begins. Use \"Log Past\" to enter hours for an earlier pay period.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                historyGroups.forEach { group ->
+                    val isExpanded = expandedPeriods[group.periodStartEpochDay] ?: false
+                    Card(
+                        onClick = { expandedPeriods[group.periodStartEpochDay] = !isExpanded },
+                        shape = RoundedCornerShape(10.dp),
+                        colors = CardDefaults.cardColors(
+                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = group.periodLabel,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    Text(
+                                        text = if (group.isWeeklySchedule) {
+                                            String.format(Locale.US, "%.2fh worked • %d entries", group.totalHours, group.shifts.size)
+                                        } else {
+                                            String.format(
+                                                Locale.US,
+                                                "W1 %.1fh • W2 %.1fh • Total %.2fh",
+                                                group.week1Hours,
+                                                group.week2Hours,
+                                                group.totalHours
+                                            )
+                                        },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                ) {
+                                    Text(
+                                        text = currencyFormat.format(group.estimatedGrossPay),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = ColorIncome
+                                    )
+                                    Icon(
+                                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (isExpanded) "Collapse period" else "Expand period",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+
+                            if (isExpanded) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                                group.shifts.forEach { shift ->
+                                    val shiftDate = LocalDate.ofEpochDay(shift.shiftDateEpochDay)
+                                    val hrs = shift.netWorkedMillis / 3_600_000.0
+                                    val spanText = if (shift.clockInTime != null && shift.clockOutTime != null) {
+                                        val inStr = Instant.ofEpochMilli(shift.clockInTime).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
+                                        val outStr = Instant.ofEpochMilli(shift.clockOutTime).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
+                                        "$inStr – $outStr"
+                                    } else {
+                                        shift.notes ?: "Manual Entry"
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
+                                            Text(
+                                                text = shiftDate.format(dateFmt),
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                            )
+                                            Text(
+                                                text = shift.notes?.takeIf { it.isNotBlank() && it != spanText }?.let { "$spanText • $it" } ?: spanText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text(
+                                                text = String.format(Locale.US, "%.2fh", hrs),
+                                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                            IconButton(
+                                                onClick = { onEditShiftPunch(shift) },
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Icon(Icons.Default.Edit, contentDescription = "Edit shift", modifier = Modifier.size(14.dp))
+                                            }
+                                        }
+                                    }
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.End
+                                ) {
+                                    val periodForGroup = remember(group.periodStartEpochDay, paycheckConfig) {
+                                        PaycheckCalculator.getActiveWorkPeriod(
+                                            paycheckConfig,
+                                            LocalDate.ofEpochDay(group.periodStartEpochDay)
+                                        )
+                                    }
+                                    TextButton(
+                                        onClick = { onLogPastPeriodHours(periodForGroup) },
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Edit Period Hours", style = MaterialTheme.typography.labelSmall)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

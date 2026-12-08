@@ -17,6 +17,8 @@ import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.SafeToSpendStatus
+import com.example.financehome.domain.WageCalculator
+import com.example.financehome.domain.WageConfig
 import com.example.financehome.widget.TimeClockWidgetProvider
 import com.example.financehome.widget.TimeClockWidgetState
 import com.example.financehome.widget.WidgetRenderer
@@ -334,5 +336,59 @@ class WageRepositoryTimePunchTest {
         assertEquals(8.0, wageRepo.wageConfig.value.week1Hours, 0.01)
         assertEquals(8.0, wageRepo.wageConfig.value.week2Hours, 0.01)
         assertEquals(16.0, wageRepo.getCycleWorkedHoursSync(alignedConfig, dec3), 0.01)
+    }
+
+    @Test
+    fun endedPayPeriodsPartitionIntoHistoryAndPreviousPeriodHoursDoNotOverwriteActivePeriod() = runBlocking {
+        // Active period on Dec 8: Sun Dec 6 – Sat Dec 19; Ended period: Sun Nov 22 – Sat Dec 5
+        val dec11Payday = LocalDate.of(2026, 12, 11)
+        val nov22Start = PaycheckCalculator.suggestWorkPeriodStart(
+            anchorPayDate = dec11Payday,
+            frequency = PayFrequency.BI_WEEKLY,
+            weekEndDay = DayOfWeek.SATURDAY
+        )
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            anchorPayDateEpochDay = dec11Payday.toEpochDay(),
+            anchorWorkPeriodStartEpochDay = nov22Start.toEpochDay()
+        )
+        val dec8 = LocalDate.of(2026, 12, 8)
+        wageRepo.setHours(week1 = 12.0, week2 = 0.0)
+
+        val endedPeriods = WageCalculator.previousWorkPeriods(config, currentDate = dec8, count = 4)
+        assertTrue(endedPeriods.isNotEmpty())
+        val nov22Period = endedPeriods.first()
+        assertEquals(LocalDate.of(2026, 11, 22), nov22Period.startDate)
+        assertEquals(LocalDate.of(2026, 12, 6), nov22Period.endDate)
+
+        // Backfill hours for the ended previous period without affecting Dec 8 active period hours
+        wageRepo.savePreviousPayPeriodHours(
+            period = nov22Period,
+            week1Hours = 42.0,
+            week2Hours = 40.0,
+            paycheckConfig = config,
+            activeToday = dec8,
+            notes = "Forgot to punch Nov 22 period",
+            refreshWidgets = false
+        )
+
+        // Active period hours stay untouched
+        assertEquals(12.0, wageRepo.wageConfig.value.week1Hours, 0.01)
+        assertEquals(0.0, wageRepo.wageConfig.value.week2Hours, 0.01)
+
+        val history = WageCalculator.partitionPunchesByPayPeriod(
+            punches = db.wageDao().getAllTimePunchesList(),
+            paycheckConfig = config,
+            wageConfig = WageConfig(hourlyWage = 30.0, overtimeMultiplier = 1.5, standardWeeklyHours = 40.0),
+            currentDate = dec8
+        )
+        assertEquals(1, history.size)
+        val firstGroup = history.first()
+        assertEquals(nov22Period.startDate.toEpochDay(), firstGroup.periodStartEpochDay)
+        assertEquals(42.0, firstGroup.week1Hours, 0.01)
+        assertEquals(40.0, firstGroup.week2Hours, 0.01)
+        assertEquals(82.0, firstGroup.totalHours, 0.01)
+        // W1: 40*30 + 2*45 = 1290; W2: 40*30 = 1200 -> 2490
+        assertEquals(2490.0, firstGroup.estimatedGrossPay, 0.01)
     }
 }

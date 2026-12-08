@@ -52,3 +52,15 @@ data class WageEstimate(
     val week1Breakdown: WeeklyGrossBreakdown = WeeklyGrossBreakdown(),
     val week2Breakdown: WeeklyGrossBreakdown = WeeklyGrossBreakdown()
 )
+
+data class WorkPeriodShiftHistoryGroup(
+    val periodStartEpochDay: Long,
+    val periodEndEpochDay: Long,
+    val periodLabel: String,
+    val week1Hours: Double,
+    val week2Hours: Double,
+    val totalHours: Double,
+    val estimatedGrossPay: Double,
+    val shifts: List<com.example.financehome.data.model.TimePunchEntity>,
+    val isWeeklySchedule: Boolean
+)

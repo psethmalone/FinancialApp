@@ -50,19 +50,28 @@ object RefundableStatus {
 }
 
 data class TravelPayConfig(
-    val dailyPerDiemRate: Double = 60.0,
-    val weeklyBonusRate: Double = 50.0,
-    val bonusMode: TravelBonusMode = TravelBonusMode.PER_DAY_OUT,
-    val targetDaysForFullBonus: Int = 5,
-    val includeActiveTravelIncomeInPaycheck: Boolean = true
-)
+    val dailyPerDiemRate: Double = 45.0,
+    val weeklyBonusRate: Double = 100.0,
+    val bonusMode: TravelBonusMode = TravelBonusMode.WEEKLY_PRORATED,
+    val targetDaysForFullBonus: Int = 7,
+    val includeActiveTravelIncomeInPaycheck: Boolean = true,
+    val catSupportWeeklyBonus: Double = 250.0
+) {
+    val businessSupportWeeklyBonus: Double
+        get() = weeklyBonusRate
+
+    fun bonusRateFor(isCatSupport: Boolean): Double =
+        if (isCatSupport) catSupportWeeklyBonus else weeklyBonusRate
+}
 
 data class TravelWeekBreakdown(
     val week: TravelWeekEntity,
     val clampedDaysOut: Int,
     val perDiemTotal: Double,
     val weeklyBonusTotal: Double,
-    val totalExtraIncome: Double
+    val totalExtraIncome: Double,
+    val perDiemMaxForWeek: Double = 7 * maxOf(0.0, week.perDiemDailyRate),
+    val weeklyBonusMaxForWeek: Double = maxOf(0.0, week.weeklyBonusRate)
 )
 
 data class TravelDashboardSummary(
@@ -208,13 +217,16 @@ object TravelCalculator {
         val fallbackTitle = record.title.trim().takeIf { it.isNotEmpty() }
 
         return expenses.filter { expense ->
-            val tiedToDeployment = when {
-                targetTrip != null -> expense.tripName.trim().equals(targetTrip, ignoreCase = true)
-                targetYard != null && !expense.yardNumber.isNullOrBlank() ->
-                    expense.yardNumber.trim().equals(targetYard, ignoreCase = true)
-                fallbackTitle != null -> expense.tripName.trim().equals(fallbackTitle, ignoreCase = true)
-                else -> false
-            }
+            val matchesTrip = targetTrip != null &&
+                expense.tripName.trim().equals(targetTrip, ignoreCase = true)
+            val matchesYard = targetYard != null &&
+                !expense.yardNumber.isNullOrBlank() &&
+                expense.yardNumber.trim().equals(targetYard, ignoreCase = true)
+            val matchesFallbackTitle = targetTrip == null &&
+                targetYard == null &&
+                fallbackTitle != null &&
+                expense.tripName.trim().equals(fallbackTitle, ignoreCase = true)
+            val tiedToDeployment = matchesTrip || matchesYard || matchesFallbackTitle
             if (!tiedToDeployment) return@filter false
             if (!isVaultEligibleExpenseCategory(expense.category)) return@filter false
             hasReceiptAttached(expense, linkedTransactionsByExpenseId[expense.id])
@@ -266,7 +278,9 @@ object TravelCalculator {
 
     fun calculateWeekBreakdown(week: TravelWeekEntity): TravelWeekBreakdown {
         val days = week.daysOut.coerceIn(0, 7)
-        val perDiemTotal = days * maxOf(0.0, week.perDiemDailyRate)
+        val safePerDiem = maxOf(0.0, week.perDiemDailyRate)
+        val perDiemTotal = days * safePerDiem
+        val perDiemMax = 7 * safePerDiem
         val bonusRate = maxOf(0.0, week.weeklyBonusRate)
         val targetDays = maxOf(1, week.targetDaysForFullBonus)
 
@@ -276,13 +290,20 @@ object TravelCalculator {
             TravelBonusMode.FLAT_WHEN_OUT -> if (days > 0) bonusRate else 0.0
         }
         val weeklyBonusTotal = week.bonusOverrideAmount?.let { maxOf(0.0, it) } ?: formulaBonus
+        val weeklyBonusMax = when (TravelBonusMode.fromString(week.bonusMode)) {
+            TravelBonusMode.PER_DAY_OUT -> maxOf(weeklyBonusTotal, targetDays * bonusRate)
+            TravelBonusMode.WEEKLY_PRORATED -> maxOf(weeklyBonusTotal, bonusRate)
+            TravelBonusMode.FLAT_WHEN_OUT -> maxOf(weeklyBonusTotal, bonusRate)
+        }
 
         return TravelWeekBreakdown(
             week = week,
             clampedDaysOut = days,
             perDiemTotal = perDiemTotal,
             weeklyBonusTotal = weeklyBonusTotal,
-            totalExtraIncome = perDiemTotal + weeklyBonusTotal
+            totalExtraIncome = perDiemTotal + weeklyBonusTotal,
+            perDiemMaxForWeek = perDiemMax,
+            weeklyBonusMaxForWeek = weeklyBonusMax
         )
     }
 

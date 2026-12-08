@@ -171,6 +171,13 @@ class DebtsViewModel @Inject constructor(
         val cycleEndEpoch = workPeriod.endDate.toEpochDay()
         val cycleWorkedHours = (punches.filter { it.shiftDateEpochDay in cycleStartEpoch until cycleEndEpoch }
             .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0).roundToInt() / 100.0
+        val shiftHistoryGroups = WageCalculator.partitionPunchesByPayPeriod(
+            punches = punches,
+            paycheckConfig = pConfig,
+            wageConfig = wConfig,
+            currentDate = currentDate,
+            computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
+        )
         PayGroupSnapshot(
             paycheckConfig = pConfig,
             currentCashBalance = cashBalance,
@@ -182,6 +189,7 @@ class DebtsViewModel @Inject constructor(
             travelSummary = travelSum,
             spendingAlertConfig = alertCfg,
             timePunches = punches,
+            shiftHistoryGroups = shiftHistoryGroups,
             activeShift = activeShift,
             todayWorkedHours = todayWorkedHours,
             cycleWorkedHours = cycleWorkedHours
@@ -379,6 +387,7 @@ class DebtsViewModel @Inject constructor(
                 travelCompensation = pay.travelCompensation,
                 travelExtraIncomeIncluded = pay.travelExtraIncomeIncluded,
                 timePunches = pay.timePunches,
+                shiftHistoryGroups = pay.shiftHistoryGroups,
                 activeShift = pay.activeShift,
                 todayWorkedHours = pay.todayWorkedHours,
                 cycleWorkedHours = pay.cycleWorkedHours,
@@ -483,10 +492,27 @@ class DebtsViewModel @Inject constructor(
                 wageRepo.advanceShiftPunch(billRepo.paycheckConfig.value)
             }
             is DebtsCashFlowUiEvent.SaveManualShiftPunch -> viewModelScope.launch {
-                wageRepo.saveManualTimePunch(event.punch, billRepo.paycheckConfig.value)
+                wageRepo.saveManualTimePunch(
+                    punch = event.punch,
+                    paycheckConfig = billRepo.paycheckConfig.value,
+                    activePeriodReferenceDate = LocalDate.now()
+                )
             }
             is DebtsCashFlowUiEvent.DeleteShiftPunch -> viewModelScope.launch {
-                wageRepo.deleteTimePunch(event.punch, billRepo.paycheckConfig.value)
+                wageRepo.deleteTimePunch(
+                    punch = event.punch,
+                    paycheckConfig = billRepo.paycheckConfig.value,
+                    activePeriodReferenceDate = LocalDate.now()
+                )
+            }
+            is DebtsCashFlowUiEvent.SavePreviousPayPeriodHours -> viewModelScope.launch {
+                wageRepo.savePreviousPayPeriodHours(
+                    period = event.period,
+                    week1Hours = event.week1Hours,
+                    week2Hours = event.week2Hours,
+                    paycheckConfig = billRepo.paycheckConfig.value,
+                    notes = event.notes
+                )
             }
             DebtsCashFlowUiEvent.ResetActiveShift -> viewModelScope.launch {
                 wageRepo.resetActiveShift()
@@ -808,6 +834,7 @@ class DebtsViewModel @Inject constructor(
         val travelSummary: TravelDashboardSummary,
         val spendingAlertConfig: SpendingAlertConfig,
         val timePunches: List<TimePunchEntity>,
+        val shiftHistoryGroups: List<com.example.financehome.domain.WorkPeriodShiftHistoryGroup>,
         val activeShift: TimePunchEntity?,
         val todayWorkedHours: Double,
         val cycleWorkedHours: Double

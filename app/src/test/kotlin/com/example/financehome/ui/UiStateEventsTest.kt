@@ -167,6 +167,55 @@ class UiStateEventsTest {
             }
             assertEquals(0.0, afterDelete.summary.activeExtraIncomeTotal, 0.01)
 
+            // Verify per-week Business vs CAT toggle only mutates the targeted week
+            vm.onEvent(
+                TravelUiEvent.UpdateDefaultConfig(
+                    dailyPerDiemRate = 45.0,
+                    weeklyBonusRate = 100.0,
+                    bonusMode = TravelBonusMode.WEEKLY_PRORATED,
+                    targetDaysForFullBonus = 7,
+                    includeActiveInPaycheck = true,
+                    catSupportWeeklyBonus = 250.0
+                )
+            )
+            vm.onEvent(
+                TravelUiEvent.SaveTravelWeek(
+                    weekStartDate = LocalDate.of(2026, 12, 6),
+                    daysOut = 2,
+                    perDiemDailyRate = 45.0,
+                    weeklyBonusRate = 100.0,
+                    bonusMode = TravelBonusMode.WEEKLY_PRORATED,
+                    targetDaysForFullBonus = 7,
+                    isCatSupport = false
+                )
+            )
+            vm.onEvent(
+                TravelUiEvent.SaveTravelWeek(
+                    weekStartDate = LocalDate.of(2026, 11, 29),
+                    daysOut = 3,
+                    perDiemDailyRate = 45.0,
+                    weeklyBonusRate = 100.0,
+                    bonusMode = TravelBonusMode.WEEKLY_PRORATED,
+                    targetDaysForFullBonus = 7,
+                    isCatSupport = false
+                )
+            )
+            val twoWeeksState = withTimeout(15000) {
+                vm.uiState.first { it.weekBreakdowns.size == 2 }
+            }
+            val dec6Week = twoWeeksState.weekBreakdowns.first { it.week.weekStartEpochDay == LocalDate.of(2026, 12, 6).toEpochDay() }.week
+            vm.onEvent(TravelUiEvent.ToggleWeekCatSupport(dec6Week))
+            val toggledState = withTimeout(15000) {
+                vm.uiState.first { state ->
+                    state.weekBreakdowns.firstOrNull { it.week.id == dec6Week.id }?.week?.isCatSupport == true
+                }
+            }
+            val updatedDec6 = toggledState.weekBreakdowns.first { it.week.id == dec6Week.id }
+            val untouchedNov29 = toggledState.weekBreakdowns.first { it.week.id != dec6Week.id }
+            assertEquals(250.0, updatedDec6.week.weeklyBonusRate, 0.01)
+            assertEquals(false, untouchedNov29.week.isCatSupport)
+            assertEquals(100.0, untouchedNov29.week.weeklyBonusRate, 0.01)
+
             // Verify reimbursement workflow, receipt linking, and bidirectional transaction sync
             vm.onEvent(
                 TravelUiEvent.AddRefundableExpense(
@@ -177,7 +226,9 @@ class UiStateEventsTest {
                     notes = "Confirmation UA123",
                     alsoLogBankTransaction = true,
                     receiptImageUri = "file:///ua_receipt.jpg",
-                    yardNumber = "412"
+                    yardNumber = "412",
+                    confirmationCode = "UA123Z",
+                    ticketNumber = "016998877"
                 )
             )
             val withExpense = withTimeout(15000) {
@@ -192,6 +243,8 @@ class UiStateEventsTest {
             assertEquals("PENDING", linkedTx.reimbursementStatus)
             assertEquals(createdExpense.id, linkedTx.linkedTravelExpenseId)
             assertEquals("412", createdExpense.yardNumber)
+            assertEquals("UA123Z", createdExpense.confirmationCode)
+            assertEquals("016998877", createdExpense.ticketNumber)
             assertEquals("412", linkedTx.yardNumber)
             val vaultRecordId = withExpense.filteredInfoRecords.first().id
             assertEquals(1, withExpense.vaultExpensesByRecordId[vaultRecordId]?.size)

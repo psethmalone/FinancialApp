@@ -336,14 +336,14 @@ class TravelModelsTest {
             expenseDateMillis = 2000L,
             status = RefundableStatus.SUBMITTED,
             linkedTransactionId = "tx-air",
-            yardNumber = "412"
+            yardNumber = null
         )
-        val matchingLaundryWithReceipt = RefundableExpenseEntity(
+        val matchingLaundryByYardOnly = RefundableExpenseEntity(
             id = "exp-laundry",
             merchant = "Cleaners Express",
             amount = 24.0,
             category = "Laundry",
-            tripName = "Dallas Yard Deployment",
+            tripName = "Work Trip",
             expenseDateMillis = 3000L,
             status = RefundableStatus.PENDING,
             receiptImageUri = "file:///receipt_laundry.jpg",
@@ -390,7 +390,7 @@ class TravelModelsTest {
             expenses = listOf(
                 matchingGasWithReceipt,
                 matchingAirfareWithLinkedTxReceipt,
-                matchingLaundryWithReceipt,
+                matchingLaundryByYardOnly,
                 gasWithoutReceipt,
                 hotelWithReceiptExcludedCategory,
                 differentDeploymentGas
@@ -402,5 +402,42 @@ class TravelModelsTest {
         assertTrue(result.none { it.id == "exp-gas-no-receipt" })
         assertTrue(result.none { it.id == "exp-hotel" })
         assertTrue(result.none { it.id == "exp-other-trip" })
+    }
+
+    @Test
+    fun dailyGrowthAndCatSupport_computes90Of315PerDiemAnd100Vs250Bonus() {
+        val defaultCfg = TravelPayConfig()
+        assertEquals(45.0, defaultCfg.dailyPerDiemRate, 0.001)
+        assertEquals(100.0, defaultCfg.businessSupportWeeklyBonus, 0.001)
+        assertEquals(250.0, defaultCfg.catSupportWeeklyBonus, 0.001)
+        assertEquals(7, defaultCfg.targetDaysForFullBonus)
+
+        val businessWeek = TravelWeekEntity(
+            id = "w-biz",
+            weekStartEpochDay = 20000L,
+            weekLabel = "Dec 6 – Dec 12",
+            daysOut = 2,
+            perDiemDailyRate = defaultCfg.dailyPerDiemRate,
+            weeklyBonusRate = defaultCfg.businessSupportWeeklyBonus,
+            bonusMode = defaultCfg.bonusMode.name,
+            targetDaysForFullBonus = defaultCfg.targetDaysForFullBonus,
+            isCatSupport = false
+        )
+        val bizResult = TravelCalculator.calculateWeekBreakdown(businessWeek)
+        assertEquals(90.0, bizResult.perDiemTotal, 0.001)
+        assertEquals(315.0, bizResult.perDiemMaxForWeek, 0.001)
+        assertEquals(200.0 / 7.0, bizResult.weeklyBonusTotal, 0.01)
+        assertEquals(100.0, bizResult.weeklyBonusMaxForWeek, 0.001)
+
+        val catWeek = businessWeek.copy(
+            id = "w-cat",
+            isCatSupport = true,
+            weeklyBonusRate = defaultCfg.catSupportWeeklyBonus
+        )
+        val catResult = TravelCalculator.calculateWeekBreakdown(catWeek)
+        assertEquals(90.0, catResult.perDiemTotal, 0.001)
+        assertEquals(315.0, catResult.perDiemMaxForWeek, 0.001)
+        assertEquals(500.0 / 7.0, catResult.weeklyBonusTotal, 0.01)
+        assertEquals(250.0, catResult.weeklyBonusMaxForWeek, 0.001)
     }
 }

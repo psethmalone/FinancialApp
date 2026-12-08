@@ -219,7 +219,7 @@ fun TravelVaultRecordDetailSheet(
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
                         )
                         Text(
-                            text = "Only Gas, Airfare, and Laundry expenses tied to this deployment with an attached receipt are listed here.",
+                            text = "Only Gas, Airfare, and Laundry expenses linked via Deployment Name or Yard # with an attached receipt appear here.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -252,7 +252,9 @@ fun TravelVaultRecordDetailSheet(
                                 val meta = listOfNotNull(
                                     expense.category,
                                     dateFormat.format(Date(expense.expenseDateMillis)),
-                                    expense.yardNumber?.let { "Yard #$it" }
+                                    expense.yardNumber?.let { "Yard #$it" },
+                                    expense.confirmationCode?.let { "Conf $it" },
+                                    expense.ticketNumber?.let { "Tkt $it" }
                                 ).joinToString(" • ")
                                 Text(
                                     text = meta,

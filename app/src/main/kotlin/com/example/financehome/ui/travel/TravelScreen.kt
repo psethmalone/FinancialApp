@@ -260,20 +260,11 @@ fun TravelScreen(
                         config = config,
                         schedulePartition = schedulePartition,
                         currencyFormat = currencyFormat,
-                        onEditRates = { showEditRatesDialog = true },
-                        onToggleAutoInclude = { checked ->
-                            viewModel.onEvent(
-                                TravelUiEvent.UpdateDefaultConfig(
-                                    config.dailyPerDiemRate,
-                                    config.weeklyBonusRate,
-                                    config.bonusMode,
-                                    config.targetDaysForFullBonus,
-                                    checked
-                                )
-                            )
-                        },
                         onAdjustDays = { week, delta ->
                             viewModel.onEvent(TravelUiEvent.AdjustWeekDaysOut(week, delta))
+                        },
+                        onToggleCatSupport = { week ->
+                            viewModel.onEvent(TravelUiEvent.ToggleWeekCatSupport(week))
                         },
                         onEditWeek = { week ->
                             editingWeek = week
@@ -374,9 +365,16 @@ fun TravelScreen(
         TravelRatesConfigDialog(
             initial = config,
             onDismiss = { showEditRatesDialog = false },
-            onSave = { perDiem, bonusRate, mode, targetDays, includeInCheck ->
+            onSave = { perDiem, businessBonusRate, catBonusRate, mode, targetDays, includeInCheck ->
                 viewModel.onEvent(
-                    TravelUiEvent.UpdateDefaultConfig(perDiem, bonusRate, mode, targetDays, includeInCheck)
+                    TravelUiEvent.UpdateDefaultConfig(
+                        dailyPerDiemRate = perDiem,
+                        weeklyBonusRate = businessBonusRate,
+                        bonusMode = mode,
+                        targetDaysForFullBonus = targetDays,
+                        includeActiveInPaycheck = includeInCheck,
+                        catSupportWeeklyBonus = catBonusRate
+                    )
                 )
                 showEditRatesDialog = false
             }
@@ -389,7 +387,7 @@ fun TravelScreen(
             defaultConfig = config,
             paycheckConfig = uiState.paycheckConfig,
             onDismiss = { showNewWeekDialog = false },
-            onSave = { startDate, daysOut, perDiemRate, bonusRate, bonusMode, targetDays, bonusOverride, includeInCheck, isPaidOut, notes ->
+            onSave = { startDate, daysOut, perDiemRate, bonusRate, bonusMode, targetDays, bonusOverride, includeInCheck, isPaidOut, notes, isCatSupport ->
                 viewModel.onEvent(
                     TravelUiEvent.SaveTravelWeek(
                         id = editingWeek?.id,
@@ -402,7 +400,8 @@ fun TravelScreen(
                         bonusOverrideAmount = bonusOverride,
                         isIncludedInPaycheck = includeInCheck,
                         isPaidOut = isPaidOut,
-                        notes = notes
+                        notes = notes,
+                        isCatSupport = isCatSupport
                     )
                 )
                 showNewWeekDialog = false
@@ -417,7 +416,7 @@ fun TravelScreen(
             onDismiss = { showAddRefundableDialog = false },
             onCreateCaptureUri = { viewModel.createReceiptCaptureFile() },
             onSavePickedUri = { uri -> viewModel.savePickedImageToInternalStorage(uri) },
-            onSave = { merchant, amount, category, tripName, yardNumber, notes, logBankTx, receiptUri ->
+            onSave = { merchant, amount, category, tripName, yardNumber, confirmationCode, ticketNumber, notes, logBankTx, receiptUri ->
                 viewModel.onEvent(
                     TravelUiEvent.AddRefundableExpense(
                         merchant = merchant,
@@ -427,7 +426,9 @@ fun TravelScreen(
                         notes = notes,
                         alsoLogBankTransaction = logBankTx,
                         receiptImageUri = receiptUri,
-                        yardNumber = yardNumber
+                        yardNumber = yardNumber,
+                        confirmationCode = confirmationCode,
+                        ticketNumber = ticketNumber
                     )
                 )
                 showAddRefundableDialog = false
@@ -453,13 +454,16 @@ fun TravelScreen(
             availableTripNames = availableTripNames,
             availableYardNumbers = availableYardNumbers,
             onDismiss = { inspectingExpenseId = null },
-            onUpdateDetails = { tripName, yardNumber, notes ->
+            onCopy = { label, value -> copyToClipboard(context, label, value) },
+            onUpdateDetails = { tripName, yardNumber, notes, confirmationCode, ticketNumber ->
                 viewModel.onEvent(
                     TravelUiEvent.UpdateRefundableExpenseDetails(
                         expense = inspectingExpense,
                         tripName = tripName,
                         yardNumber = yardNumber,
-                        notes = notes
+                        notes = notes,
+                        confirmationCode = confirmationCode,
+                        ticketNumber = ticketNumber
                     )
                 )
             },
@@ -645,9 +649,8 @@ private fun PerDiemBonusTab(
     config: TravelPayConfig,
     schedulePartition: TravelSchedulePartition,
     currencyFormat: NumberFormat,
-    onEditRates: () -> Unit,
-    onToggleAutoInclude: (Boolean) -> Unit,
     onAdjustDays: (TravelWeekEntity, Int) -> Unit,
+    onToggleCatSupport: (TravelWeekEntity) -> Unit,
     onEditWeek: (TravelWeekEntity) -> Unit,
     onToggleIncluded: (TravelWeekEntity) -> Unit,
     onTogglePaidOut: (TravelWeekEntity) -> Unit,
@@ -660,57 +663,6 @@ private fun PerDiemBonusTab(
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
-            Card(
-                shape = RoundedCornerShape(16.dp),
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(14.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                            Text("Default Travel Pay Rates", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
-                            Text(
-                                "${currencyFormat.format(config.dailyPerDiemRate)}/day per diem • " +
-                                    "${currencyFormat.format(config.weeklyBonusRate)} (${config.bonusMode.shortLabel})",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        FilledTonalButton(onClick = onEditRates, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)) {
-                            Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Edit Rates")
-                        }
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Include unpaid travel pay in Cash Flow & Safe-to-Spend",
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.weight(1f).padding(end = 8.dp)
-                        )
-                        Switch(
-                            checked = config.includeActiveTravelIncomeInPaycheck,
-                            onCheckedChange = onToggleAutoInclude
-                        )
-                    }
-                }
-            }
-        }
-
         // Active Pay Schedule Banner Card
         if (schedulePartition.activePeriodLabel.isNotBlank()) {
             item {
@@ -794,8 +746,10 @@ private fun PerDiemBonusTab(
             items(schedulePartition.activeWeeks, key = { it.week.id }) { item ->
                 TravelWeekCard(
                     item = item,
+                    config = config,
                     currencyFormat = currencyFormat,
                     onAdjustDays = onAdjustDays,
+                    onToggleCatSupport = onToggleCatSupport,
                     onEditWeek = onEditWeek,
                     onToggleIncluded = onToggleIncluded,
                     onTogglePaidOut = onTogglePaidOut,
@@ -895,8 +849,10 @@ private fun PerDiemBonusTab(
                     items(group.weekBreakdowns, key = { "hist_wk_${it.week.id}" }) { item ->
                         TravelWeekCard(
                             item = item,
+                            config = config,
                             currencyFormat = currencyFormat,
                             onAdjustDays = onAdjustDays,
+                            onToggleCatSupport = onToggleCatSupport,
                             onEditWeek = onEditWeek,
                             onToggleIncluded = onToggleIncluded,
                             onTogglePaidOut = onTogglePaidOut,
@@ -912,15 +868,24 @@ private fun PerDiemBonusTab(
 @Composable
 private fun TravelWeekCard(
     item: TravelWeekBreakdown,
+    config: TravelPayConfig,
     currencyFormat: NumberFormat,
     onAdjustDays: (TravelWeekEntity, Int) -> Unit,
+    onToggleCatSupport: (TravelWeekEntity) -> Unit,
     onEditWeek: (TravelWeekEntity) -> Unit,
     onToggleIncluded: (TravelWeekEntity) -> Unit,
     onTogglePaidOut: (TravelWeekEntity) -> Unit,
     onDeleteWeek: (TravelWeekEntity) -> Unit
 ) {
     val week = item.week
-    val mode = TravelBonusMode.fromString(week.bonusMode)
+    val tierLabel = if (week.isCatSupport) "CAT Support" else "Business Support"
+    val perDiemFraction = if (item.perDiemMaxForWeek > 0.0) {
+        (item.perDiemTotal / item.perDiemMaxForWeek).toFloat().coerceIn(0f, 1f)
+    } else 0f
+    val bonusFraction = if (item.weeklyBonusMaxForWeek > 0.0) {
+        (item.weeklyBonusTotal / item.weeklyBonusMaxForWeek).toFloat().coerceIn(0f, 1f)
+    } else 0f
+
     Card(
         shape = RoundedCornerShape(16.dp),
         colors = CardDefaults.cardColors(
@@ -943,10 +908,10 @@ private fun TravelWeekCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Column(modifier = Modifier.weight(1f)) {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(week.weekLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        text = "${currencyFormat.format(week.perDiemDailyRate)}/day • Bonus: ${mode.shortLabel}",
+                        text = "${formatCompactCurrency(week.perDiemDailyRate)}/day • $tierLabel",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -956,6 +921,45 @@ private fun TravelWeekCard(
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
                     color = if (week.isPaidOut) MaterialTheme.colorScheme.outline else ColorIncome
                 )
+            }
+
+            // Per-week Business Support vs CAT Support toggle (isolated strictly to this week)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Support Tier",
+                    style = MaterialTheme.typography.labelLarge,
+                    fontWeight = FontWeight.SemiBold
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    FilterChip(
+                        selected = !week.isCatSupport,
+                        onClick = { if (week.isCatSupport) onToggleCatSupport(week) },
+                        label = {
+                            Text(
+                                "Business (${formatCompactCurrency(config.businessSupportWeeklyBonus)})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    )
+                    FilterChip(
+                        selected = week.isCatSupport,
+                        onClick = { if (!week.isCatSupport) onToggleCatSupport(week) },
+                        label = {
+                            Text(
+                                "CAT (${formatCompactCurrency(config.catSupportWeeklyBonus)})",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                maxLines = 1,
+                                softWrap = false
+                            )
+                        }
+                    )
+                }
             }
 
             Row(
@@ -997,20 +1001,50 @@ private fun TravelWeekCard(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    Column {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("Per Diem", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
-                        Text(currencyFormat.format(item.perDiemTotal), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "${formatCompactCurrency(item.perDiemTotal)} / ${formatCompactCurrency(item.perDiemMaxForWeek)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        LinearProgressIndicator(
+                            progress = { perDiemFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = MaterialTheme.colorScheme.primary,
+                            trackColor = MaterialTheme.colorScheme.surface
+                        )
                     }
-                    Column(horizontalAlignment = Alignment.End) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
                         Text(
                             text = if (week.bonusOverrideAmount != null) "Weekly Bonus (Custom)" else "Weekly Bonus",
                             style = MaterialTheme.typography.labelSmall,
                             color = if (week.bonusOverrideAmount != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
                         )
-                        Text(currencyFormat.format(item.weeklyBonusTotal), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = "${formatCompactCurrency(item.weeklyBonusTotal)} / ${formatCompactCurrency(item.weeklyBonusMaxForWeek)}",
+                            style = MaterialTheme.typography.bodyMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        LinearProgressIndicator(
+                            progress = { bonusFraction },
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp)),
+                            color = ColorIncome,
+                            trackColor = MaterialTheme.colorScheme.surface
+                        )
                     }
                 }
             }
@@ -1660,7 +1694,8 @@ private fun TravelExpenseDetailSheet(
     availableTripNames: List<String>,
     availableYardNumbers: List<String>,
     onDismiss: () -> Unit,
-    onUpdateDetails: (tripName: String, yardNumber: String?, notes: String?) -> Unit,
+    onCopy: (String, String) -> Unit,
+    onUpdateDetails: (tripName: String, yardNumber: String?, notes: String?, confirmationCode: String?, ticketNumber: String?) -> Unit,
     onUpdateStatus: (String) -> Unit,
     onCreateCaptureUri: () -> Pair<File, Uri>,
     onSavePickedUri: suspend (Uri) -> String,
@@ -1681,6 +1716,8 @@ private fun TravelExpenseDetailSheet(
     var showEditDetails by remember { mutableStateOf(false) }
     var editTripName by remember(expense.tripName) { mutableStateOf(expense.tripName) }
     var editYardNumber by remember(expense.yardNumber) { mutableStateOf(expense.yardNumber.orEmpty()) }
+    var editConfirmationCode by remember(expense.confirmationCode) { mutableStateOf(expense.confirmationCode.orEmpty()) }
+    var editTicketNumber by remember(expense.ticketNumber) { mutableStateOf(expense.ticketNumber.orEmpty()) }
     var editNotes by remember(expense.notes) { mutableStateOf(expense.notes.orEmpty()) }
     var tempCameraUri by remember { mutableStateOf<String?>(null) }
 
@@ -1848,6 +1885,22 @@ private fun TravelExpenseDetailSheet(
                             }
                         }
                         OutlinedTextField(
+                            value = editConfirmationCode,
+                            onValueChange = { editConfirmationCode = it },
+                            label = { Text("Confirmation / PNR # (Optional)") },
+                            placeholder = { Text("e.g. AA1122") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = editTicketNumber,
+                            onValueChange = { editTicketNumber = it },
+                            label = { Text("Ticket # (Optional)") },
+                            placeholder = { Text("e.g. 001234567890") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
                             value = editNotes,
                             onValueChange = { editNotes = it },
                             label = { Text("Notes (Optional)") },
@@ -1864,13 +1917,37 @@ private fun TravelExpenseDetailSheet(
                                 onUpdateDetails(
                                     editTripName.trim().ifBlank { "Work Trip" },
                                     editYardNumber.trim().ifBlank { null },
-                                    editNotes.trim().ifBlank { null }
+                                    editNotes.trim().ifBlank { null },
+                                    editConfirmationCode.trim().ifBlank { null },
+                                    editTicketNumber.trim().ifBlank { null }
                                 )
                                 showEditDetails = false
                             }) { Text("Save") }
                         }
                     }
                 }
+            }
+
+            if (!expense.yardNumber.isNullOrBlank()) {
+                CopyableFieldRow(
+                    label = "Yard Number",
+                    value = expense.yardNumber,
+                    onCopy = { onCopy("Yard #", expense.yardNumber) }
+                )
+            }
+            if (!expense.confirmationCode.isNullOrBlank()) {
+                CopyableFieldRow(
+                    label = "Confirmation / PNR",
+                    value = expense.confirmationCode,
+                    onCopy = { onCopy("Confirmation", expense.confirmationCode) }
+                )
+            }
+            if (!expense.ticketNumber.isNullOrBlank()) {
+                CopyableFieldRow(
+                    label = "Ticket Number",
+                    value = expense.ticketNumber,
+                    onCopy = { onCopy("Ticket #", expense.ticketNumber) }
+                )
             }
 
             // Lifecycle Status Selector
@@ -2410,8 +2487,8 @@ private fun TravelInfoVaultTab(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -2424,27 +2501,44 @@ private fun TravelInfoVaultTab(
                                 modifier = Modifier.weight(1f)
                             ) {
                                 Icon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.primary, modifier = Modifier.size(20.dp))
-                                Column {
-                                    Text(rec.title.ifBlank { type.label }, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
-                                    if (rec.providerName.isNotBlank()) {
-                                        Text(rec.providerName, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
+                                    Text(
+                                        text = rec.title.ifBlank { type.label },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    val sub = listOfNotNull(
+                                        rec.providerName.takeIf { it.isNotBlank() },
+                                        rec.travelDateText.takeIf { it.isNotBlank() },
+                                        rec.secondaryDetails.takeIf { it.isNotBlank() }
+                                    ).joinToString(" • ")
+                                    if (sub.isNotBlank()) {
+                                        Text(
+                                            text = sub,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
                                     }
                                 }
                             }
                             Row {
-                                IconButton(onClick = { onTogglePin(rec) }, modifier = Modifier.size(34.dp)) {
+                                IconButton(onClick = { onTogglePin(rec) }, modifier = Modifier.size(32.dp)) {
                                     Icon(
                                         imageVector = if (rec.isPinned) Icons.Default.PushPin else Icons.Default.OutlinedFlag,
                                         contentDescription = if (rec.isPinned) "Unpin from Home" else "Pin to Home",
                                         tint = if (rec.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                        modifier = Modifier.size(18.dp)
+                                        modifier = Modifier.size(17.dp)
                                     )
                                 }
-                                IconButton(onClick = { onEditRecord(rec) }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Edit Info", modifier = Modifier.size(18.dp))
+                                IconButton(onClick = { onEditRecord(rec) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit Info", modifier = Modifier.size(17.dp))
                                 }
-                                IconButton(onClick = { onDeleteRecord(rec) }, modifier = Modifier.size(34.dp)) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Info", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
+                                IconButton(onClick = { onDeleteRecord(rec) }, modifier = Modifier.size(32.dp)) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Info", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(17.dp))
                                 }
                             }
                         }
@@ -2483,42 +2577,6 @@ private fun TravelInfoVaultTab(
                             }
                         }
 
-                        if (!rec.yardNumber.isNullOrBlank()) {
-                            CopyableFieldRow(
-                                label = "Yard Number",
-                                value = rec.yardNumber,
-                                onCopy = { onCopy("Yard #", rec.yardNumber) }
-                            )
-                        }
-                        if (rec.confirmationCode.isNotBlank()) {
-                            CopyableFieldRow(
-                                label = "Confirmation / PNR",
-                                value = rec.confirmationCode,
-                                onCopy = { onCopy("Confirmation", rec.confirmationCode) }
-                            )
-                        }
-                        if (rec.ticketNumber.isNotBlank()) {
-                            CopyableFieldRow(
-                                label = if (type == TravelInfoType.LOYALTY_ID) "ID / KTN / Member #" else "Ticket Number",
-                                value = rec.ticketNumber,
-                                onCopy = { onCopy("Ticket / ID", rec.ticketNumber) }
-                            )
-                        }
-                        if (rec.travelDateText.isNotBlank() || rec.secondaryDetails.isNotBlank()) {
-                            Text(
-                                text = listOf(rec.travelDateText, rec.secondaryDetails).filter { it.isNotBlank() }.joinToString(" • "),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        if (!rec.notes.isNullOrBlank()) {
-                            Text(
-                                text = rec.notes,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.outline
-                            )
-                        }
-
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -2526,9 +2584,9 @@ private fun TravelInfoVaultTab(
                         ) {
                             Text(
                                 text = if (qualifyingExpenses.isNotEmpty()) {
-                                    "${qualifyingExpenses.size} receipted deployment expense(s) (Gas • Airfare • Laundry)"
+                                    "${qualifyingExpenses.size} receipted expense(s) (Gas • Airfare • Laundry)"
                                 } else {
-                                    "Tap to view receipted Gas, Airfare & Laundry expenses"
+                                    "Tap for booking codes & receipted expenses"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (qualifyingExpenses.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
@@ -2536,7 +2594,7 @@ private fun TravelInfoVaultTab(
                             )
                             Icon(
                                 Icons.Default.ChevronRight,
-                                contentDescription = "Open deployment receipts",
+                                contentDescription = "Open deployment details",
                                 tint = MaterialTheme.colorScheme.outline,
                                 modifier = Modifier.size(18.dp)
                             )
@@ -2586,44 +2644,65 @@ internal fun CopyableFieldRow(
 private fun TravelRatesConfigDialog(
     initial: TravelPayConfig,
     onDismiss: () -> Unit,
-    onSave: (Double, Double, TravelBonusMode, Int, Boolean) -> Unit
+    onSave: (Double, Double, Double, TravelBonusMode, Int, Boolean) -> Unit
 ) {
     var perDiemText by remember { mutableStateOf(initial.dailyPerDiemRate.toString()) }
-    var bonusRateText by remember { mutableStateOf(initial.weeklyBonusRate.toString()) }
+    var businessBonusText by remember { mutableStateOf(initial.businessSupportWeeklyBonus.toString()) }
+    var catBonusText by remember { mutableStateOf(initial.catSupportWeeklyBonus.toString()) }
     var bonusMode by remember { mutableStateOf(initial.bonusMode) }
     var targetDaysText by remember { mutableStateOf(initial.targetDaysForFullBonus.toString()) }
     var includeInCheck by remember { mutableStateOf(initial.includeActiveTravelIncomeInPaycheck) }
 
+    val previewDailyPerDiem = perDiemText.toDoubleOrNull() ?: initial.dailyPerDiemRate
+
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Default Travel Pay Rates") },
+        title = { Text("Travel Pay & Bonus Rates") },
         text = {
             Column(
                 modifier = Modifier.verticalScroll(rememberScrollState()),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
+                Text("Per Diem", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 OutlinedTextField(
                     value = perDiemText,
                     onValueChange = { perDiemText = it },
                     label = { Text("Daily Per Diem ($/day)") },
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    singleLine = true,
-                    modifier = Modifier.fillMaxWidth()
-                )
-                OutlinedTextField(
-                    value = bonusRateText,
-                    onValueChange = { bonusRateText = it },
-                    label = {
-                        Text(
-                            if (bonusMode == TravelBonusMode.PER_DAY_OUT) "Weekly Bonus Rate ($/day out)"
-                            else "Weekly Bonus Amount ($)"
-                        )
+                    supportingText = {
+                        Text("7-day full week: ${formatCompactCurrency(maxOf(0.0, previewDailyPerDiem) * 7)}")
                     },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("Weekly Bonus Formula", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+
+                HorizontalDivider()
+
+                Text("Business Support Weekly Bonus", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = businessBonusText,
+                    onValueChange = { businessBonusText = it },
+                    label = { Text("Business Weekly Bonus ($)") },
+                    supportingText = { Text("Standard support tier — grows daily as days out increase") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                Text("CAT Support Weekly Bonus", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
+                OutlinedTextField(
+                    value = catBonusText,
+                    onValueChange = { catBonusText = it },
+                    label = { Text("CAT Weekly Bonus ($)") },
+                    supportingText = { Text("Used on weeks toggled to CAT Support") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                HorizontalDivider()
+
+                Text("Weekly Bonus Growth Formula", style = MaterialTheme.typography.labelMedium, fontWeight = FontWeight.Bold)
                 TravelBonusMode.entries.forEach { mode ->
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -2637,7 +2716,7 @@ private fun TravelRatesConfigDialog(
                     OutlinedTextField(
                         value = targetDaysText,
                         onValueChange = { targetDaysText = it },
-                        label = { Text("Target Days for Full Bonus (1–7)") },
+                        label = { Text("Full Bonus Days (1–7)") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -2657,7 +2736,8 @@ private fun TravelRatesConfigDialog(
             Button(onClick = {
                 onSave(
                     perDiemText.toDoubleOrNull() ?: initial.dailyPerDiemRate,
-                    bonusRateText.toDoubleOrNull() ?: initial.weeklyBonusRate,
+                    businessBonusText.toDoubleOrNull() ?: initial.businessSupportWeeklyBonus,
+                    catBonusText.toDoubleOrNull() ?: initial.catSupportWeeklyBonus,
                     bonusMode,
                     (targetDaysText.toIntOrNull() ?: initial.targetDaysForFullBonus).coerceIn(1, 7),
                     includeInCheck
@@ -2686,7 +2766,8 @@ private fun TravelWeekEditorDialog(
         bonusOverrideAmount: Double?,
         includeInPaycheck: Boolean,
         isPaidOut: Boolean,
-        notes: String?
+        notes: String?,
+        isCatSupport: Boolean
     ) -> Unit
 ) {
     val defaultStart = PaycheckCalculator.defaultTravelWeekStart(paycheckConfig)
@@ -2696,8 +2777,13 @@ private fun TravelWeekEditorDialog(
         )
     }
     var daysOut by remember { mutableStateOf(initialWeek?.daysOut ?: 5) }
+    var isCatSupport by remember { mutableStateOf(initialWeek?.isCatSupport ?: false) }
     var perDiemText by remember { mutableStateOf((initialWeek?.perDiemDailyRate ?: defaultConfig.dailyPerDiemRate).toString()) }
-    var bonusRateText by remember { mutableStateOf((initialWeek?.weeklyBonusRate ?: defaultConfig.weeklyBonusRate).toString()) }
+    var bonusRateText by remember {
+        mutableStateOf(
+            (initialWeek?.weeklyBonusRate ?: defaultConfig.bonusRateFor(initialWeek?.isCatSupport ?: false)).toString()
+        )
+    }
     var bonusMode by remember {
         mutableStateOf(initialWeek?.let { TravelBonusMode.fromString(it.bonusMode) } ?: defaultConfig.bonusMode)
     }
@@ -2733,6 +2819,32 @@ private fun TravelWeekEditorDialog(
                     }
                     IconButton(onClick = { weekStartDate = weekStartDate.plusWeeks(1) }) {
                         Icon(Icons.Default.ChevronRight, contentDescription = "Next week")
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text("Support Tier", fontWeight = FontWeight.SemiBold)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = !isCatSupport,
+                            onClick = {
+                                isCatSupport = false
+                                bonusRateText = defaultConfig.businessSupportWeeklyBonus.toString()
+                            },
+                            label = { Text("Business (${formatCompactCurrency(defaultConfig.businessSupportWeeklyBonus)})") }
+                        )
+                        FilterChip(
+                            selected = isCatSupport,
+                            onClick = {
+                                isCatSupport = true
+                                bonusRateText = defaultConfig.catSupportWeeklyBonus.toString()
+                            },
+                            label = { Text("CAT (${formatCompactCurrency(defaultConfig.catSupportWeeklyBonus)})") }
+                        )
                     }
                 }
 
@@ -2823,13 +2935,14 @@ private fun TravelWeekEditorDialog(
                     weekStartDate,
                     daysOut,
                     perDiemText.toDoubleOrNull() ?: defaultConfig.dailyPerDiemRate,
-                    bonusRateText.toDoubleOrNull() ?: defaultConfig.weeklyBonusRate,
+                    bonusRateText.toDoubleOrNull() ?: defaultConfig.bonusRateFor(isCatSupport),
                     bonusMode,
                     (targetDaysText.toIntOrNull() ?: defaultConfig.targetDaysForFullBonus).coerceIn(1, 7),
                     customBonusText.trim().toDoubleOrNull(),
                     includeInPaycheck,
                     isPaidOut,
-                    notesText.trim().ifBlank { null }
+                    notesText.trim().ifBlank { null },
+                    isCatSupport
                 )
             }) { Text("Save Week") }
         },
@@ -2846,13 +2959,15 @@ private fun AddRefundableExpenseDialog(
     onDismiss: () -> Unit,
     onCreateCaptureUri: () -> Pair<File, Uri>,
     onSavePickedUri: suspend (Uri) -> String,
-    onSave: (String, Double, String, String, String?, String?, Boolean, String?) -> Unit
+    onSave: (String, Double, String, String, String?, String?, String?, String?, Boolean, String?) -> Unit
 ) {
     var merchant by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Gas") }
     var tripName by remember { mutableStateOf(availableTripNames.firstOrNull().orEmpty()) }
     var yardNumber by remember { mutableStateOf(availableYardNumbers.firstOrNull().orEmpty()) }
+    var confirmationCode by remember { mutableStateOf("") }
+    var ticketNumber by remember { mutableStateOf("") }
     var notes by remember { mutableStateOf("") }
     var logBankTx by remember { mutableStateOf(true) }
     var receiptUri by remember { mutableStateOf<String?>(null) }
@@ -2958,6 +3073,20 @@ private fun AddRefundableExpenseDialog(
                     }
                 }
                 OutlinedTextField(
+                    value = confirmationCode,
+                    onValueChange = { confirmationCode = it },
+                    label = { Text("Confirmation / PNR # (Optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = ticketNumber,
+                    onValueChange = { ticketNumber = it },
+                    label = { Text("Ticket # (Optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
                     label = { Text("Receipt / Expense Note (Optional)") },
@@ -3034,6 +3163,8 @@ private fun AddRefundableExpenseDialog(
                             category,
                             tripName.trim().ifBlank { "Work Trip" },
                             yardNumber.trim().ifBlank { null },
+                            confirmationCode.trim().ifBlank { null },
+                            ticketNumber.trim().ifBlank { null },
                             notes.trim().ifBlank { null },
                             logBankTx,
                             receiptUri
@@ -3225,4 +3356,15 @@ internal fun copyToClipboard(context: Context, label: String, value: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
     Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
+}
+
+private fun formatCompactCurrency(amount: Double): String {
+    val abs = kotlin.math.abs(amount)
+    val rounded = kotlin.math.round(abs)
+    return if (kotlin.math.abs(abs - rounded) < 0.005) {
+        val sign = if (amount < 0) "-" else ""
+        "${sign}$${NumberFormat.getIntegerInstance(Locale.US).format(rounded.toLong())}"
+    } else {
+        NumberFormat.getCurrencyInstance(Locale.US).format(amount)
+    }
 }

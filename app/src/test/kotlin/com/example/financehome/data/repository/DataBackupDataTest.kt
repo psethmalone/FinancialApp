@@ -119,7 +119,9 @@ class DataBackupDataTest {
                     tripName = "Chicago",
                     expenseDateMillis = 1700000000000L,
                     status = RefundableStatus.SUBMITTED,
-                    yardNumber = "412"
+                    yardNumber = "412",
+                    confirmationCode = "DL999X",
+                    ticketNumber = "0062345678901"
                 )
             ),
             travelInfoRecords = listOf(

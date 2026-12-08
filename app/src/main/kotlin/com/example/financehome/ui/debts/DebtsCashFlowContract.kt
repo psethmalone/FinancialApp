@@ -31,6 +31,8 @@ import com.example.financehome.domain.TravelDashboardSummary
 import com.example.financehome.domain.WageCalculator
 import com.example.financehome.domain.WageConfig
 import com.example.financehome.domain.WageEstimate
+import com.example.financehome.domain.WorkPayPeriod
+import com.example.financehome.domain.WorkPeriodShiftHistoryGroup
 import java.time.LocalDate
 
 @Immutable
@@ -63,6 +65,7 @@ data class DebtsCashFlowUiState(
     val travelCompensation: PayPeriodTravelCompensation = PayPeriodTravelCompensation(),
     val travelExtraIncomeIncluded: Double = 0.0,
     val timePunches: List<TimePunchEntity> = emptyList(),
+    val shiftHistoryGroups: List<WorkPeriodShiftHistoryGroup> = emptyList(),
     val activeShift: TimePunchEntity? = null,
     val todayWorkedHours: Double = 0.0,
     val cycleWorkedHours: Double = 0.0,
@@ -157,6 +160,12 @@ sealed interface DebtsCashFlowUiEvent {
     data object AdvanceShiftPunch : DebtsCashFlowUiEvent
     data class SaveManualShiftPunch(val punch: TimePunchEntity) : DebtsCashFlowUiEvent
     data class DeleteShiftPunch(val punch: TimePunchEntity) : DebtsCashFlowUiEvent
+    data class SavePreviousPayPeriodHours(
+        val period: WorkPayPeriod,
+        val week1Hours: Double,
+        val week2Hours: Double?,
+        val notes: String? = null
+    ) : DebtsCashFlowUiEvent
     data object ResetActiveShift : DebtsCashFlowUiEvent
     data class VerifyPaycheck(val actualAmount: Double) : DebtsCashFlowUiEvent
     data object ResetPayPeriodHours : DebtsCashFlowUiEvent

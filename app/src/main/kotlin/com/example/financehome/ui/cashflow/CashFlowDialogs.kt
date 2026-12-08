@@ -24,7 +24,11 @@ import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
+import com.example.financehome.domain.TravelCalculator
+import com.example.financehome.domain.WageCalculator
 import com.example.financehome.domain.WageConfig
+import com.example.financehome.domain.WorkPayPeriod
+import com.example.financehome.domain.WorkPeriodShiftHistoryGroup
 import com.example.financehome.ui.onboarding.PaydayDatePickerDialog
 import java.text.NumberFormat
 import java.time.DayOfWeek
@@ -607,7 +611,7 @@ fun CashFlowEditShiftDialog(
                         onClick = { loadPunchIntoFields(null) },
                         label = { Text("+ New Shift") }
                     )
-                    recentPunches.take(5).forEach { punch ->
+                    recentPunches.take(12).forEach { punch ->
                         val dateLabel = LocalDate.ofEpochDay(punch.shiftDateEpochDay).format(chipDateFmt)
                         val hrsLabel = String.format(Locale.US, "%.2fh", punch.netWorkedMillis / 3_600_000.0)
                         FilterChip(
@@ -846,3 +850,163 @@ fun CashFlowVerifyPaydayDialog(
 
 private fun anchorDateDisplay(date: LocalDate): String =
     date.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US))
+
+/**
+ * Dialog allowing users to backfill or update Week 1 / Week 2 hours worked for any ended
+ * previous pay period without modifying the currently active pay period estimate.
+ */
+@Composable
+fun CashFlowLogPastPeriodHoursDialog(
+    paycheckConfig: PaycheckConfig,
+    existingHistoryGroups: List<WorkPeriodShiftHistoryGroup>,
+    initialPeriod: WorkPayPeriod? = null,
+    onDismiss: () -> Unit,
+    onSave: (WorkPayPeriod, Double, Double?, String?) -> Unit
+) {
+    val pastPeriods = remember(paycheckConfig, initialPeriod) {
+        val base = WageCalculator.previousWorkPeriods(paycheckConfig, count = 24).toMutableList()
+        if (initialPeriod != null && base.none { it.startDate == initialPeriod.startDate && it.endDate == initialPeriod.endDate }) {
+            base.add(initialPeriod)
+            base.sortByDescending { it.startDate.toEpochDay() }
+        }
+        base
+    }
+    var selectedIndex by remember(pastPeriods, initialPeriod) {
+        val idx = initialPeriod?.let { target ->
+            pastPeriods.indexOfFirst { it.startDate == target.startDate && it.endDate == target.endDate }
+        } ?: -1
+        mutableStateOf(if (idx >= 0) idx else 0)
+    }
+    val selectedPeriod = pastPeriods.getOrNull(selectedIndex)
+    val historyMatch = remember(selectedPeriod, existingHistoryGroups) {
+        selectedPeriod?.let { p ->
+            existingHistoryGroups.firstOrNull { it.periodStartEpochDay == p.startDate.toEpochDay() }
+        }
+    }
+    var week1Text by remember(selectedPeriod, historyMatch) {
+        val initialW1 = historyMatch?.week1Hours
+        mutableStateOf(
+            if (initialW1 != null && initialW1 > 0.0) String.format(Locale.US, "%.2f", initialW1) else ""
+        )
+    }
+    var week2Text by remember(selectedPeriod, historyMatch) {
+        val initialW2 = historyMatch?.week2Hours
+        mutableStateOf(
+            if (initialW2 != null && initialW2 > 0.0) String.format(Locale.US, "%.2f", initialW2) else ""
+        )
+    }
+    var notesText by remember(selectedPeriod) { mutableStateOf("") }
+
+    val shortFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+    val isWeekly = paycheckConfig.frequency == PayFrequency.WEEKLY
+    val w1Parsed = if (week1Text.isBlank()) 0.0 else week1Text.toDoubleOrNull()
+    val w2Parsed = if (isWeekly || week2Text.isBlank()) 0.0 else week2Text.toDoubleOrNull()
+    val canSave = selectedPeriod != null && w1Parsed != null && w1Parsed >= 0.0 && w2Parsed != null && w2Parsed >= 0.0
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Log Previous Pay Period Hours") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = "Select a past work pay period to enter or fix forgotten hours. This saves into Time Clock History without changing your current cycle.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+
+                if (selectedPeriod != null) {
+                    Surface(
+                        shape = RoundedCornerShape(10.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 8.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = { if (selectedIndex + 1 < pastPeriods.size) selectedIndex++ },
+                                enabled = selectedIndex + 1 < pastPeriods.size
+                            ) {
+                                Icon(Icons.Default.ChevronLeft, contentDescription = "Older period")
+                            }
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text(
+                                    text = TravelCalculator.formatPeriodRangeLabel(selectedPeriod.startDate, selectedPeriod.inclusiveEndDate),
+                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = if (selectedIndex == 0) "Most Recent Ended Period" else "${selectedIndex + 1} periods ago",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            IconButton(
+                                onClick = { if (selectedIndex > 0) selectedIndex-- },
+                                enabled = selectedIndex > 0
+                            ) {
+                                Icon(Icons.Default.ChevronRight, contentDescription = "Newer period")
+                            }
+                        }
+                    }
+
+                    val w1Label = "${selectedPeriod.week1Start.format(shortFmt)}–${selectedPeriod.week1InclusiveEnd.format(shortFmt)}"
+                    OutlinedTextField(
+                        value = week1Text,
+                        onValueChange = { week1Text = it },
+                        label = { Text("Week 1 Hours ($w1Label)") },
+                        placeholder = { Text("e.g. 40.0") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+
+                    if (!isWeekly && selectedPeriod.week2Start != null && selectedPeriod.week2InclusiveEnd != null) {
+                        val w2Label = "${selectedPeriod.week2Start.format(shortFmt)}–${selectedPeriod.week2InclusiveEnd!!.format(shortFmt)}"
+                        OutlinedTextField(
+                            value = week2Text,
+                            onValueChange = { week2Text = it },
+                            label = { Text("Week 2 Hours ($w2Label)") },
+                            placeholder = { Text("e.g. 40.0") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+
+                    OutlinedTextField(
+                        value = notesText,
+                        onValueChange = { notesText = it },
+                        label = { Text("Note (Optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    val p = selectedPeriod ?: return@Button
+                    val w1 = w1Parsed ?: return@Button
+                    val w2 = if (isWeekly) null else (w2Parsed ?: 0.0)
+                    onSave(p, w1, w2, notesText.trim().ifBlank { null })
+                },
+                enabled = canSave
+            ) {
+                Text("Save History")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
+}

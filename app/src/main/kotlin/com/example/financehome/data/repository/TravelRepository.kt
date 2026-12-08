@@ -48,6 +48,7 @@ class TravelRepository @Inject constructor(
     companion object {
         private const val KEY_PER_DIEM_RATE = "per_diem_daily_rate"
         private const val KEY_WEEKLY_BONUS_RATE = "weekly_bonus_rate"
+        private const val KEY_CAT_BONUS_RATE = "cat_support_weekly_bonus"
         private const val KEY_BONUS_MODE = "weekly_bonus_mode"
         private const val KEY_TARGET_DAYS = "target_days_full_bonus"
         private const val KEY_INCLUDE_IN_PAYCHECK = "include_active_travel_in_paycheck"
@@ -109,17 +110,19 @@ class TravelRepository @Inject constructor(
         activeIncludedTravelCompensation.map { it.totalExtraIncome }
 
     private fun loadPayConfig(): TravelPayConfig {
-        val perDiem = prefs.getFloat(KEY_PER_DIEM_RATE, 60f).toDouble()
-        val bonus = prefs.getFloat(KEY_WEEKLY_BONUS_RATE, 50f).toDouble()
-        val mode = TravelBonusMode.fromString(prefs.getString(KEY_BONUS_MODE, TravelBonusMode.PER_DAY_OUT.name))
-        val targetDays = prefs.getInt(KEY_TARGET_DAYS, 5).coerceIn(1, 7)
+        val perDiem = prefs.getFloat(KEY_PER_DIEM_RATE, 45f).toDouble()
+        val businessBonus = prefs.getFloat(KEY_WEEKLY_BONUS_RATE, 100f).toDouble()
+        val catBonus = prefs.getFloat(KEY_CAT_BONUS_RATE, 250f).toDouble()
+        val mode = TravelBonusMode.fromString(prefs.getString(KEY_BONUS_MODE, TravelBonusMode.WEEKLY_PRORATED.name))
+        val targetDays = prefs.getInt(KEY_TARGET_DAYS, 7).coerceIn(1, 7)
         val includeInPay = prefs.getBoolean(KEY_INCLUDE_IN_PAYCHECK, true)
         return TravelPayConfig(
             dailyPerDiemRate = perDiem,
-            weeklyBonusRate = bonus,
+            weeklyBonusRate = businessBonus,
             bonusMode = mode,
             targetDaysForFullBonus = targetDays,
-            includeActiveTravelIncomeInPaycheck = includeInPay
+            includeActiveTravelIncomeInPaycheck = includeInPay,
+            catSupportWeeklyBonus = catBonus
         )
     }
 
@@ -127,6 +130,7 @@ class TravelRepository @Inject constructor(
         prefs.edit()
             .putFloat(KEY_PER_DIEM_RATE, maxOf(0.0, config.dailyPerDiemRate).toFloat())
             .putFloat(KEY_WEEKLY_BONUS_RATE, maxOf(0.0, config.weeklyBonusRate).toFloat())
+            .putFloat(KEY_CAT_BONUS_RATE, maxOf(0.0, config.catSupportWeeklyBonus).toFloat())
             .putString(KEY_BONUS_MODE, config.bonusMode.name)
             .putInt(KEY_TARGET_DAYS, config.targetDaysForFullBonus.coerceIn(1, 7))
             .putBoolean(KEY_INCLUDE_IN_PAYCHECK, config.includeActiveTravelIncomeInPaycheck)
@@ -151,7 +155,8 @@ class TravelRepository @Inject constructor(
         isIncludedInPaycheck: Boolean = true,
         isPaidOut: Boolean = false,
         notes: String? = null,
-        paycheckConfig: PaycheckConfig? = null
+        paycheckConfig: PaycheckConfig? = null,
+        isCatSupport: Boolean = false
     ) {
         val resolvedStartDate = weekStartDate ?: paycheckConfig?.let {
             PaycheckCalculator.defaultTravelWeekStart(it)
@@ -176,13 +181,26 @@ class TravelRepository @Inject constructor(
             isIncludedInPaycheck = isIncludedInPaycheck,
             isPaidOut = isPaidOut,
             notes = notes?.takeIf { it.isNotBlank() },
-            payPeriodStartEpochDay = resolvedPeriodStartEpoch
+            payPeriodStartEpochDay = resolvedPeriodStartEpoch,
+            isCatSupport = isCatSupport
         )
         travelDao.upsertTravelWeek(entity)
     }
 
     suspend fun updateWeekDaysOut(week: TravelWeekEntity, newDaysOut: Int) {
         travelDao.upsertTravelWeek(week.copy(daysOut = newDaysOut.coerceIn(0, 7)))
+    }
+
+    suspend fun toggleWeekCatSupport(week: TravelWeekEntity) {
+        val nextCat = !week.isCatSupport
+        val cfg = _travelPayConfig.value
+        travelDao.upsertTravelWeek(
+            week.copy(
+                isCatSupport = nextCat,
+                weeklyBonusRate = cfg.bonusRateFor(nextCat),
+                bonusOverrideAmount = null
+            )
+        )
     }
 
     suspend fun toggleWeekPaidOut(week: TravelWeekEntity) {
@@ -206,9 +224,13 @@ class TravelRepository @Inject constructor(
         notes: String? = null,
         alsoLogBankTransaction: Boolean = true,
         receiptImageUri: String? = null,
-        yardNumber: String? = null
+        yardNumber: String? = null,
+        confirmationCode: String? = null,
+        ticketNumber: String? = null
     ): RefundableExpenseEntity {
         val cleanYard = yardNumber?.trim()?.ifEmpty { null }
+        val cleanConf = confirmationCode?.trim()?.ifEmpty { null }
+        val cleanTicket = ticketNumber?.trim()?.ifEmpty { null }
         val expenseId = UUID.randomUUID().toString()
         val txId = if (alsoLogBankTransaction) UUID.randomUUID().toString() else null
         if (txId != null) {
@@ -225,6 +247,8 @@ class TravelRepository @Inject constructor(
                     notes = listOfNotNull(
                         "Work Expense ($tripName)",
                         cleanYard?.let { "Yard #$it" },
+                        cleanConf?.let { "Conf $it" },
+                        cleanTicket?.let { "Ticket $it" },
                         notes?.takeIf { it.isNotBlank() }
                     ).joinToString(" • "),
                     isDiscretionary = false,
@@ -249,7 +273,9 @@ class TravelRepository @Inject constructor(
             linkedTransactionId = txId,
             notes = notes?.takeIf { it.isNotBlank() },
             receiptImageUri = receiptImageUri,
-            yardNumber = cleanYard
+            yardNumber = cleanYard,
+            confirmationCode = cleanConf,
+            ticketNumber = cleanTicket
         )
         travelDao.upsertRefundableExpense(entity)
         return entity
@@ -432,16 +458,22 @@ class TravelRepository @Inject constructor(
         expense: RefundableExpenseEntity,
         tripName: String,
         yardNumber: String?,
-        notes: String?
+        notes: String?,
+        confirmationCode: String? = expense.confirmationCode,
+        ticketNumber: String? = expense.ticketNumber
     ) {
         val cleanTrip = tripName.trim().ifBlank { "Work Trip" }
         val cleanYard = yardNumber?.trim()?.ifEmpty { null }
         val cleanNotes = notes?.trim()?.ifEmpty { null }
+        val cleanConf = confirmationCode?.trim()?.ifEmpty { null }
+        val cleanTicket = ticketNumber?.trim()?.ifEmpty { null }
         travelDao.upsertRefundableExpense(
             expense.copy(
                 tripName = cleanTrip,
                 yardNumber = cleanYard,
-                notes = cleanNotes
+                notes = cleanNotes,
+                confirmationCode = cleanConf,
+                ticketNumber = cleanTicket
             )
         )
         expense.linkedTransactionId?.let { linkedTxId ->

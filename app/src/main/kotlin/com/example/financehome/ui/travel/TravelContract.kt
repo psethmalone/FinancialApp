@@ -43,7 +43,8 @@ sealed interface TravelUiEvent {
         val weeklyBonusRate: Double,
         val bonusMode: TravelBonusMode,
         val targetDaysForFullBonus: Int,
-        val includeActiveInPaycheck: Boolean
+        val includeActiveInPaycheck: Boolean,
+        val catSupportWeeklyBonus: Double = 250.0
     ) : TravelUiEvent
     data class SaveTravelWeek(
         val id: String? = null,
@@ -56,9 +57,11 @@ sealed interface TravelUiEvent {
         val bonusOverrideAmount: Double? = null,
         val isIncludedInPaycheck: Boolean = true,
         val isPaidOut: Boolean = false,
-        val notes: String? = null
+        val notes: String? = null,
+        val isCatSupport: Boolean = false
     ) : TravelUiEvent
     data class AdjustWeekDaysOut(val week: TravelWeekEntity, val delta: Int) : TravelUiEvent
+    data class ToggleWeekCatSupport(val week: TravelWeekEntity) : TravelUiEvent
     data class ToggleWeekPaidOut(val week: TravelWeekEntity) : TravelUiEvent
     data class ToggleWeekIncludedInPaycheck(val week: TravelWeekEntity) : TravelUiEvent
     data class DeleteTravelWeek(val week: TravelWeekEntity) : TravelUiEvent
@@ -70,13 +73,17 @@ sealed interface TravelUiEvent {
         val notes: String?,
         val alsoLogBankTransaction: Boolean,
         val receiptImageUri: String? = null,
-        val yardNumber: String? = null
+        val yardNumber: String? = null,
+        val confirmationCode: String? = null,
+        val ticketNumber: String? = null
     ) : TravelUiEvent
     data class UpdateRefundableExpenseDetails(
         val expense: RefundableExpenseEntity,
         val tripName: String,
         val yardNumber: String?,
-        val notes: String?
+        val notes: String?,
+        val confirmationCode: String? = expense.confirmationCode,
+        val ticketNumber: String? = expense.ticketNumber
     ) : TravelUiEvent
     data class UpdateRefundableStatus(
         val expense: RefundableExpenseEntity,
