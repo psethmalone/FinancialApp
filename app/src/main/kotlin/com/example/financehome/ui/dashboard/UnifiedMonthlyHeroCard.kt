@@ -147,90 +147,90 @@ fun UnifiedMonthlyHeroCard(
                 }
             }
 
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Text(
-                text = if (outlook.monthOffset == 0) {
-                    "Projected End-of-Month Buffer"
-                } else {
-                    "Projected End Buffer (${outlook.selectedYearMonth.format(monthFormatter)})"
-                },
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant
-            )
-
-            Text(
-                text = currencyFormat.format(outlook.projectedEndOfMonthBalance),
-                style = MaterialTheme.typography.headlineLarge.copy(
-                    fontWeight = FontWeight.ExtraBold,
-                    fontFeatureSettings = "tnum",
-                    color = if (outlook.projectedEndOfMonthBalance >= 0) MaterialTheme.colorScheme.onSurface else ColorExpense
-                )
-            )
-
-            Spacer(modifier = Modifier.height(4.dp))
-
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                modifier = Modifier.clickable {
-                    if (outlook.monthOffset == 0) onReconcileCashBalance() else onNavigateToCashFlow()
-                }
-            ) {
-                Icon(
-                    imageVector = Icons.Default.AccountBalanceWallet,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(15.dp)
-                )
-                val bufferLabel = if (outlook.monthOffset == 0) "Current Available Balance" else "Rollover from Prior Month"
+            // Hero Metric: Projected End-of-Month Buffer + Tappable Cash Balance
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "$bufferLabel: ${currencyFormat.format(outlook.currentAvailableBalance)}",
-                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    text = if (outlook.monthOffset == 0) {
+                        "Projected End Buffer"
+                    } else {
+                        "Projected End • ${outlook.selectedYearMonth.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.US))}"
+                    },
+                    style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (outlook.monthOffset == 0) {
+
+                Text(
+                    text = currencyFormat.format(outlook.projectedEndOfMonthBalance),
+                    style = MaterialTheme.typography.headlineLarge.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFeatureSettings = "tnum",
+                        color = if (outlook.projectedEndOfMonthBalance >= 0) MaterialTheme.colorScheme.onSurface else ColorExpense
+                    ),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable {
+                            if (outlook.monthOffset == 0) onReconcileCashBalance() else onNavigateToCashFlow()
+                        }
+                        .padding(vertical = 2.dp)
+                ) {
                     Icon(
-                        imageVector = Icons.Default.Edit,
-                        contentDescription = "Edit balance",
+                        imageVector = Icons.Default.AccountBalanceWallet,
+                        contentDescription = null,
                         tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(13.dp)
+                        modifier = Modifier.size(14.dp)
                     )
-                } else {
+                    val bufferLabel = if (outlook.monthOffset == 0) "Balance" else "Prior Rollover"
                     Text(
-                        text = "→",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.primary
+                        text = "$bufferLabel: ${currencyFormat.format(outlook.currentAvailableBalance)}",
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    if (outlook.monthOffset == 0) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Edit balance",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    } else {
+                        Text(
+                            text = "→",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
 
-            Spacer(modifier = Modifier.height(16.dp))
-
-            // Tier B: Runway Bar + 3-Column Summary
-            MonthlyRunwayBar(
-                currentAvailableBalance = outlook.currentAvailableBalance,
-                remainingBills = outlook.remainingBills,
-                currencyFormat = currencyFormat
-            )
-
             Spacer(modifier = Modifier.height(14.dp))
 
+            // Clean 3-column Monthly Summary + single Settlement progress bar
             MonthlySummaryMetricsRow(
                 outlook = outlook,
-                currencyFormat = currencyFormat
+                currencyFormat = currencyFormat,
+                onOpenBreakdown = { showScheduleSheet = true }
             )
 
-            Spacer(modifier = Modifier.height(14.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
-            // Tier C: Immediate Next Event + Progressive Disclosure Sheet Trigger
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f))
+            // Single Compact Footer Row: Immediate Next Event + Schedule trigger
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f))
             Spacer(modifier = Modifier.height(10.dp))
 
             val nextEvent = outlook.immediateNextEvent
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
                     .clickable(enabled = outlook.chronologicalEvents.isNotEmpty()) {
                         showScheduleSheet = true
                     },
@@ -239,7 +239,9 @@ fun UnifiedMonthlyHeroCard(
             ) {
                 if (nextEvent != null) {
                     Row(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
@@ -268,51 +270,50 @@ fun UnifiedMonthlyHeroCard(
                                     )
                                 }
                             }
+                            val nextDateLabel = nextEvent.date.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
                             Text(
-                                text = "Due ${nextEvent.date.format(DateTimeFormatter.ofPattern("MMM d"))} • ${currencyFormat.format(nextEvent.amount)}",
+                                text = "$nextDateLabel • ${currencyFormat.format(nextEvent.amount)}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         if (nextEvent.originalBill != null && !nextEvent.isPaid) {
                             FilledTonalButton(
                                 onClick = { onToggleBillPaid(nextEvent.originalBill, nextEvent.date) },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.height(28.dp)
                             ) {
-                                Text("Mark Paid", style = MaterialTheme.typography.labelSmall)
+                                Text("Pay", style = MaterialTheme.typography.labelSmall)
                             }
                         } else if (nextEvent.originalDebt != null && !nextEvent.isPaid) {
                             FilledTonalButton(
                                 onClick = { onToggleDebtPaid(nextEvent.originalDebt, nextEvent.date) },
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
                                 shape = RoundedCornerShape(8.dp),
                                 modifier = Modifier.height(28.dp)
                             ) {
-                                Text("Mark Paid", style = MaterialTheme.typography.labelSmall)
+                                Text("Pay", style = MaterialTheme.typography.labelSmall)
                             }
                         }
 
-                        if (outlook.chronologicalEvents.isNotEmpty()) {
-                            IconButton(
-                                onClick = { showScheduleSheet = true },
-                                modifier = Modifier.size(28.dp)
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Default.CalendarMonth,
-                                    contentDescription = "View Monthly Schedule",
-                                    tint = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
-                        }
+                        Text(
+                            text = if (outlook.chronologicalEvents.isNotEmpty()) {
+                                "Schedule (${outlook.chronologicalEvents.size}) ›"
+                            } else {
+                                "Details ›"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
                     }
                 } else {
                     Row(
@@ -320,27 +321,25 @@ fun UnifiedMonthlyHeroCard(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Text("🎉", fontSize = 16.sp)
+                        Icon(
+                            imageVector = Icons.Default.CheckCircle,
+                            contentDescription = null,
+                            tint = ColorIncome,
+                            modifier = Modifier.size(18.dp)
+                        )
                         Text(
-                            text = "All obligations caught up!",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                            text = "All obligations caught up",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
                     }
-                }
-            }
-
-            if (outlook.chronologicalEvents.isNotEmpty()) {
-                Spacer(modifier = Modifier.height(6.dp))
-                TextButton(
-                    onClick = { showScheduleSheet = true },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    modifier = Modifier.align(Alignment.End)
-                ) {
-                    Text(
-                        text = "View Schedule (${outlook.chronologicalEvents.size} events) ›",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
-                    )
+                    if (outlook.chronologicalEvents.isNotEmpty()) {
+                        Text(
+                            text = "Schedule (${outlook.chronologicalEvents.size}) ›",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
             }
         }
@@ -358,168 +357,51 @@ fun UnifiedMonthlyHeroCard(
 }
 
 @Composable
-private fun MonthlyRunwayBar(
-    currentAvailableBalance: Double,
-    remainingBills: Double,
-    currencyFormat: NumberFormat
-) {
-    val bufferAmount = currentAvailableBalance.coerceAtLeast(0.0)
-    val billsAmount = remainingBills.coerceAtLeast(0.0)
-    val totalRunway = bufferAmount + billsAmount
-
-    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        if (totalRunway <= 0.0) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(10.dp)
-                    .clip(RoundedCornerShape(5.dp))
-                    .background(MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-            )
-        } else {
-            val bufferWeight = when {
-                bufferAmount <= 0.0 -> 0f
-                billsAmount <= 0.0 -> 1f
-                else -> (bufferAmount / totalRunway).toFloat().coerceIn(0.05f, 0.95f)
-            }
-            val billsWeight = 1f - bufferWeight
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(10.dp)
-                    .clip(RoundedCornerShape(5.dp))
-            ) {
-                if (bufferWeight > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .weight(bufferWeight)
-                            .fillMaxHeight()
-                            .background(ColorIncome)
-                    )
-                }
-                if (bufferWeight > 0f && billsWeight > 0f) {
-                    Spacer(modifier = Modifier.width(2.dp))
-                }
-                if (billsWeight > 0f) {
-                    Box(
-                        modifier = Modifier
-                            .weight(billsWeight)
-                            .fillMaxHeight()
-                            .background(
-                                if (bufferAmount >= billsAmount) MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
-                                else ColorExpense
-                            )
-                    )
-                }
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(ColorIncome)
-                )
-                Text(
-                    text = "Buffer: ${currencyFormat.format(currentAvailableBalance)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                Box(
-                    modifier = Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (bufferAmount >= billsAmount) MaterialTheme.colorScheme.outline
-                            else ColorExpense
-                        )
-                )
-                Text(
-                    text = "Unpaid Obligations: ${currencyFormat.format(remainingBills)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-            }
-        }
-    }
-}
-
-@Composable
 private fun MonthlySummaryMetricsRow(
     outlook: DashboardMonthlyOutlook,
-    currencyFormat: NumberFormat
+    currencyFormat: NumberFormat,
+    onOpenBreakdown: () -> Unit
 ) {
-    val expectedInflows = outlook.expectedInflows
-    val remainingBills = outlook.remainingBills
+    val compactFormat = remember(currencyFormat) {
+        NumberFormat.getCurrencyInstance(Locale.US).apply { maximumFractionDigits = 0 }
+    }
     val totalObligations = outlook.totalObligations
     val totalUnpaidInMonth = (outlook.unpaidMonthlyBills + outlook.unpaidMonthlyDebts).coerceAtMost(totalObligations)
     val settledObligations = (totalObligations - totalUnpaidInMonth).coerceAtLeast(0.0)
     val settlementProgress = if (totalObligations > 0.0) {
         (settledObligations / totalObligations).toFloat().coerceIn(0f, 1f)
     } else 1f
-    val monthlyCashNet = outlook.estimatedMonthlyIncome - totalObligations
+    val monthlyNet = outlook.estimatedMonthlyIncome - totalObligations
+    val isNetPositive = monthlyNet >= 0.0
+    val travelExtraTotal = outlook.estimatedPerDiemIncome + outlook.estimatedTravelBonusIncome
+    val refundsTotal = outlook.estimatedRefundsIncome
 
     Surface(
-        shape = RoundedCornerShape(14.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.88f),
         modifier = Modifier.fillMaxWidth()
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(vertical = 12.dp, horizontal = 10.dp),
+                .padding(horizontal = 12.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Monthly Financial Outlook",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.primary
-                )
-                if (outlook.estimatedMonthlyIncome > 0.0 || totalObligations > 0.0) {
-                    val isCashNetPositive = monthlyCashNet >= 0.0
-                    Surface(
-                        color = if (isCashNetPositive) ColorIncome.copy(alpha = 0.14f) else ColorExpense.copy(alpha = 0.14f),
-                        shape = RoundedCornerShape(8.dp)
-                    ) {
-                        Text(
-                            text = "${if (isCashNetPositive) "Surplus" else "Deficit"}: ${if (isCashNetPositive) "+" else ""}${currencyFormat.format(monthlyCashNet)}",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.Bold,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = if (isCashNetPositive) ColorIncome else ColorExpense,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
+                // 1. Est. Income (All pay cycles in month + travel per diem/bonus + refunds)
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenBreakdown)
+                        .padding(vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = if (outlook.monthOffset == 0) "Remaining Inflows" else "Est. Income",
+                        text = "Est. Income",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -527,38 +409,46 @@ private fun MonthlySummaryMetricsRow(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "+${currencyFormat.format(expectedInflows)}",
+                        text = "+${compactFormat.format(outlook.estimatedMonthlyIncome)}",
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum"
                         ),
                         color = ColorIncome,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    if (outlook.payDaysCount > 0) {
-                        Text(
-                            text = "${currencyFormat.format(outlook.estimatedMonthlyIncome)} (${outlook.payDaysCount}x/mo)",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
+                    val incomeSub = when {
+                        outlook.monthOffset == 0 &&
+                            outlook.expectedInflows < outlook.estimatedMonthlyIncome - 1.0 ->
+                            "${compactFormat.format(outlook.expectedInflows)} left"
+                        outlook.payDaysCount > 0 ->
+                            "${outlook.payDaysCount} ${if (outlook.payDaysCount == 1) "check" else "checks"}"
+                        else -> "This month"
                     }
+                    Text(
+                        text = incomeSub,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 VerticalDivider(
                     modifier = Modifier
                         .height(34.dp)
                         .padding(vertical = 2.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                 )
 
+                // 2. Obligations (Full month bills + debt minimums)
                 Column(
                     modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "Unpaid Due",
+                        text = "Obligations",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -566,61 +456,109 @@ private fun MonthlySummaryMetricsRow(
                     )
                     Spacer(modifier = Modifier.height(2.dp))
                     Text(
-                        text = "-${currencyFormat.format(remainingBills)}",
+                        text = "-${compactFormat.format(totalObligations)}",
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum"
                         ),
-                        color = if (remainingBills > 0) ColorExpense else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1
+                        color = if (outlook.remainingBills > 0.01) ColorExpense else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
-                    if (outlook.totalObligations > 0.0) {
-                        Text(
-                            text = "Bills ${currencyFormat.format(outlook.totalMonthlyBills)} • Debt ${currencyFormat.format(outlook.totalMonthlyDebts)}",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
+                    Text(
+                        text = if (totalObligations > 0.0 && outlook.remainingBills <= 0.01) {
+                            "All settled"
+                        } else {
+                            "${compactFormat.format(outlook.remainingBills)} unpaid"
+                        },
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = if (totalObligations > 0.0 && outlook.remainingBills <= 0.01) {
+                            ColorIncome
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
                 }
 
                 VerticalDivider(
                     modifier = Modifier
                         .height(34.dp)
                         .padding(vertical = 2.dp),
-                    color = MaterialTheme.colorScheme.outlineVariant
+                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                 )
 
+                // 3. Monthly Net (Full month Est. Income - Obligations)
                 Column(
                     modifier = Modifier.weight(1f),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "Cycle Net",
+                        text = "Monthly Net",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(2.dp))
-                    val projectedNet = expectedInflows - remainingBills
-                    val isNetPositive = projectedNet >= 0
                     Text(
-                        text = "${if (isNetPositive) "+" else ""}${currencyFormat.format(projectedNet)}",
+                        text = "${if (isNetPositive) "+" else ""}${compactFormat.format(monthlyNet)}",
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum"
                         ),
                         color = if (isNetPositive) ColorIncome else ColorExpense,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "Full mo ${currencyFormat.format(outlook.totalObligations)} out",
+                        text = if (isNetPositive) "Surplus" else "Deficit",
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+
+            if (travelExtraTotal > 0.01 || refundsTotal > 0.01) {
+                val parts = buildList {
+                    if (outlook.estimatedPerDiemIncome > 0.01) {
+                        add("${compactFormat.format(outlook.estimatedPerDiemIncome)} per diem")
+                    }
+                    if (outlook.estimatedTravelBonusIncome > 0.01) {
+                        add("${compactFormat.format(outlook.estimatedTravelBonusIncome)} bonus")
+                    }
+                    if (refundsTotal > 0.01) {
+                        add("${compactFormat.format(refundsTotal)} refunds")
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ColorIncome.copy(alpha = 0.09f))
+                        .clickable(onClick = onOpenBreakdown)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Inc. ${parts.joinToString(" • ")}",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontWeight = FontWeight.Medium,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = ColorIncome,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f)
+                    )
+                    Text(
+                        text = "Details ›",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.primary
                     )
                 }
             }
@@ -633,13 +571,13 @@ private fun MonthlySummaryMetricsRow(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Obligations Settlement",
+                            text = "Bills & Debt Settled",
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                         val pctSettled = (settlementProgress * 100f).toInt()
                         Text(
-                            text = "${currencyFormat.format(settledObligations)} of ${currencyFormat.format(totalObligations)} ($pctSettled%)",
+                            text = "${compactFormat.format(settledObligations)} / ${compactFormat.format(totalObligations)} ($pctSettled%)",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.SemiBold,
                                 fontFeatureSettings = "tnum"
@@ -651,7 +589,7 @@ private fun MonthlySummaryMetricsRow(
                         progress = { settlementProgress },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
+                            .height(5.dp)
                             .clip(RoundedCornerShape(3.dp)),
                         color = if (settlementProgress >= 1f) ColorIncome else MaterialTheme.colorScheme.primary,
                         trackColor = MaterialTheme.colorScheme.surfaceVariant
@@ -663,8 +601,8 @@ private fun MonthlySummaryMetricsRow(
 }
 
 /**
- * Progressive-disclosure modal bottom sheet displaying every remaining paycheck, bill, and debt payment
- * for the selected month without bloating the home overview card.
+ * Progressive-disclosure modal bottom sheet displaying the full monthly income breakdown
+ * (wages per pay cycle, per diem, bonuses, refunds) plus every bill and debt payment.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -703,7 +641,7 @@ fun MonthlyScheduleSheet(
             ) {
                 Column {
                     Text(
-                        text = "${outlook.selectedYearMonth.format(monthFormatter)} Schedule",
+                        text = "${outlook.selectedYearMonth.format(monthFormatter)} Overview",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
@@ -720,11 +658,18 @@ fun MonthlyScheduleSheet(
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(max = 460.dp),
+                    .heightIn(max = 500.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                item(key = "income_breakdown_card") {
+                    MonthlyIncomeBreakdownCard(
+                        outlook = outlook,
+                        currencyFormat = currencyFormat
+                    )
+                }
                 if (upcomingEvents.isNotEmpty()) {
                     item(key = "header_upcoming") {
+                        Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = "Upcoming (${upcomingEvents.size})",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
@@ -764,6 +709,134 @@ fun MonthlyScheduleSheet(
 }
 
 @Composable
+private fun MonthlyIncomeBreakdownCard(
+    outlook: DashboardMonthlyOutlook,
+    currencyFormat: NumberFormat
+) {
+    Surface(
+        shape = RoundedCornerShape(14.dp),
+        color = ColorIncome.copy(alpha = 0.08f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Estimated Income Breakdown",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
+                )
+                Text(
+                    text = "+${currencyFormat.format(outlook.estimatedMonthlyIncome)}",
+                    style = MaterialTheme.typography.titleSmall.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = ColorIncome
+                )
+            }
+
+            IncomeBreakdownLine(
+                label = "Paycheck Wages (${outlook.payDaysCount} ${if (outlook.payDaysCount == 1) "cycle" else "cycles"})",
+                amount = outlook.estimatedBasePaychecksIncome,
+                currencyFormat = currencyFormat
+            )
+            if (outlook.estimatedPerDiemIncome > 0.01) {
+                IncomeBreakdownLine(
+                    label = "Travel Per Diem",
+                    amount = outlook.estimatedPerDiemIncome,
+                    currencyFormat = currencyFormat
+                )
+            }
+            if (outlook.estimatedTravelBonusIncome > 0.01) {
+                IncomeBreakdownLine(
+                    label = "Travel Weekly Bonuses",
+                    amount = outlook.estimatedTravelBonusIncome,
+                    currencyFormat = currencyFormat
+                )
+            }
+            if (outlook.settledRefundsIncome > 0.01) {
+                IncomeBreakdownLine(
+                    label = "Received Refunds & Reimbursements",
+                    amount = outlook.settledRefundsIncome,
+                    currencyFormat = currencyFormat
+                )
+            }
+            if (outlook.pendingRefundsIncome > 0.01) {
+                IncomeBreakdownLine(
+                    label = "Pending Work Refunds",
+                    amount = outlook.pendingRefundsIncome,
+                    currencyFormat = currencyFormat
+                )
+            }
+
+            if (outlook.monthOffset == 0 && outlook.expectedInflows < outlook.estimatedMonthlyIncome - 0.5) {
+                HorizontalDivider(color = ColorIncome.copy(alpha = 0.25f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Remaining Expected Inflows",
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "+${currencyFormat.format(outlook.expectedInflows)}",
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = ColorIncome
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun IncomeBreakdownLine(
+    label: String,
+    amount: Double,
+    currencyFormat: NumberFormat
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier
+                .weight(1f)
+                .padding(end = 8.dp)
+        )
+        Text(
+            text = "+${currencyFormat.format(amount)}",
+            style = MaterialTheme.typography.bodySmall.copy(
+                fontWeight = FontWeight.SemiBold,
+                fontFeatureSettings = "tnum"
+            ),
+            color = MaterialTheme.colorScheme.onSurface
+        )
+    }
+}
+
+@Composable
 private fun ScheduleEventRow(
     event: MonthlyEventItem,
     currencyFormat: NumberFormat,
@@ -788,7 +861,7 @@ private fun ScheduleEventRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 ChronologicalEventIcon(event = event, sizeDp = 32)
-                Column {
+                Column(modifier = Modifier.padding(end = 8.dp)) {
                     Text(
                         text = event.title,
                         style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -797,10 +870,25 @@ private fun ScheduleEventRow(
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = "${event.date.format(DateTimeFormatter.ofPattern("EEE, MMM d"))} • ${currencyFormat.format(event.amount)}",
+                        text = buildString {
+                            append(event.date.format(DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US)))
+                            append(" • ")
+                            append(currencyFormat.format(event.amount))
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
+                    if (event.isIncome && event.subtitle.isNotBlank()) {
+                        Text(
+                            text = event.subtitle,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = ColorIncome,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
 
@@ -847,7 +935,7 @@ private fun ScheduleEventRow(
                         shape = RoundedCornerShape(6.dp)
                     ) {
                         Text(
-                            text = "INFLOW",
+                            text = if (event.isPaid) "RECEIVED" else "INFLOW",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                             color = ColorIncome,
                             modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)

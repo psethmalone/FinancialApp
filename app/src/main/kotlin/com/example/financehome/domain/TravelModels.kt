@@ -247,7 +247,8 @@ object TravelCalculator {
         weeks: List<TravelWeekEntity>,
         config: TravelPayConfig,
         cycleStartDate: LocalDate? = null,
-        cycleEndDate: LocalDate? = null
+        cycleEndDate: LocalDate? = null,
+        includePaidOut: Boolean = false
     ): PayPeriodTravelCompensation {
         if (!config.includeActiveTravelIncomeInPaycheck) {
             return PayPeriodTravelCompensation()
@@ -255,7 +256,7 @@ object TravelCalculator {
         val cycleStartEpoch = cycleStartDate?.toEpochDay()
         val cycleEndEpoch = cycleEndDate?.toEpochDay()
         val includedWeeks = weeks.filter { week ->
-            if (week.isPaidOut || !week.isIncludedInPaycheck) return@filter false
+            if ((!includePaidOut && week.isPaidOut) || !week.isIncludedInPaycheck) return@filter false
             when {
                 cycleStartEpoch != null && cycleEndEpoch != null -> {
                     if (week.payPeriodStartEpochDay != null) {

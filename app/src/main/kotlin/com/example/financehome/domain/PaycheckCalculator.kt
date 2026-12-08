@@ -3,14 +3,20 @@ package com.example.financehome.domain
 import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.BillOccurrenceEntity
 import com.example.financehome.data.model.Debt
+import com.example.financehome.data.model.RefundableExpenseEntity
+import com.example.financehome.data.model.ShiftStatus
+import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.data.model.TravelWeekEntity
 import com.example.financehome.data.model.isBillPaidForDate
 import com.example.financehome.util.DateTimeUtils
 import java.text.NumberFormat
 import java.time.DayOfWeek
+import java.time.Instant
 import java.time.LocalDate
 import java.time.YearMonth
+import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
@@ -714,18 +720,18 @@ object PaycheckCalculator {
     }
 
     /**
-     * Returns the list of effective LocalDate paydays in the given year and month,
-     * adjusting for US Federal Reserve bank holidays and weekends (shifting backward to preceding banking business day).
+     * Returns `(nominalPayDate, effectivePayDate)` pairs for every payday landing in the given
+     * [year] and [month] after US Federal Reserve bank holiday backward adjustments.
      */
-    fun getEffectivePayDatesForMonth(
+    fun getPayDateEntriesForMonth(
         year: Int,
         month: Int,
         anchorPayDate: LocalDate,
         frequency: PayFrequency
-    ): List<LocalDate> {
+    ): List<Pair<LocalDate, LocalDate>> {
         val monthStart = LocalDate.of(year, month, 1)
         val monthEnd = monthStart.withDayOfMonth(monthStart.lengthOfMonth())
-        val effectivePayDates = mutableListOf<LocalDate>()
+        val entries = mutableListOf<Pair<LocalDate, LocalDate>>()
 
         when (frequency) {
             PayFrequency.WEEKLY, PayFrequency.BI_WEEKLY -> {
@@ -741,7 +747,7 @@ object PaycheckCalculator {
                 while (!cursor.isAfter(searchEnd)) {
                     val effective = BankHolidayUtil.adjustPayDateForBankHoliday(cursor)
                     if (effective.year == year && effective.monthValue == month) {
-                        effectivePayDates.add(effective)
+                        entries.add(cursor to effective)
                     }
                     cursor = cursor.plusDays(step)
                 }
@@ -764,7 +770,7 @@ object PaycheckCalculator {
                     for (cand in listOf(candidate1, candidate2)) {
                         val effective = BankHolidayUtil.adjustPayDateForBankHoliday(cand)
                         if (effective.year == year && effective.monthValue == month) {
-                            effectivePayDates.add(effective)
+                            entries.add(cand to effective)
                         }
                     }
                 }
@@ -780,13 +786,47 @@ object PaycheckCalculator {
                     val cand = ym.atDay(minOf(anchorPayDate.dayOfMonth, len))
                     val effective = BankHolidayUtil.adjustPayDateForBankHoliday(cand)
                     if (effective.year == year && effective.monthValue == month) {
-                        effectivePayDates.add(effective)
+                        entries.add(cand to effective)
                     }
                 }
             }
         }
 
-        return effectivePayDates.distinct().sorted()
+        return entries.distinctBy { it.second }.sortedBy { it.second }
+    }
+
+    /**
+     * Returns the list of effective LocalDate paydays in the given year and month,
+     * adjusting for US Federal Reserve bank holidays and weekends (shifting backward to preceding banking business day).
+     */
+    fun getEffectivePayDatesForMonth(
+        year: Int,
+        month: Int,
+        anchorPayDate: LocalDate,
+        frequency: PayFrequency
+    ): List<LocalDate> =
+        getPayDateEntriesForMonth(year, month, anchorPayDate, frequency).map { it.second }
+
+    /**
+     * Resolves the work pay period paid by a paycheck on [nominalPayDate] / [effectivePayDate].
+     * Handles both arrears work anchors (e.g., Sun–Sat paid the following Friday) and direct
+     * payday-to-payday cycles, including bank-holiday shifted paydays.
+     */
+    fun getWorkPeriodForPayDate(
+        config: PaycheckConfig,
+        nominalPayDate: LocalDate,
+        effectivePayDate: LocalDate = nominalPayDate
+    ): WorkPayPeriod {
+        if (config.anchorWorkPeriodStartEpochDay == null) {
+            return getActiveWorkPeriod(config, effectivePayDate.minusDays(1))
+        }
+        var period = getActiveWorkPeriod(config, nominalPayDate.minusDays(1))
+        var guard = 0
+        while (period.endDate.isAfter(nominalPayDate) && guard < 4) {
+            period = getActiveWorkPeriod(config, period.startDate.minusDays(1))
+            guard++
+        }
+        return period
     }
 
     /**
@@ -1345,14 +1385,186 @@ object PaycheckCalculator {
     }
 
     /**
+     * Computes full-month estimated income across EVERY pay cycle landing in [yearMonth],
+     * including each cycle's wages (from active WageConfig, logged period shifts/holiday/sick pay,
+     * or baseline take-home), period-aligned travel per diem & weekly bonuses, plus settled and
+     * pending work refunds/reimbursements.
+     */
+    fun calculateMonthlyIncomeBreakdown(
+        yearMonth: YearMonth,
+        paycheckConfig: PaycheckConfig,
+        wageConfig: WageConfig = WageConfig(),
+        activeWageEstimate: WageEstimate = WageCalculator.calculateEstimate(wageConfig, paycheckConfig.frequency),
+        baselineWageEstimate: WageEstimate = WageCalculator.calculateBaselineEstimate(wageConfig, paycheckConfig.frequency),
+        timePunches: List<TimePunchEntity> = emptyList(),
+        travelWeeks: List<TravelWeekEntity> = emptyList(),
+        travelPayConfig: TravelPayConfig = TravelPayConfig(),
+        refundableExpenses: List<RefundableExpenseEntity> = emptyList(),
+        transactions: List<Transaction> = emptyList(),
+        currentDate: LocalDate = LocalDate.now(),
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): MonthlyIncomeBreakdown {
+        val anchorPayDate = if (paycheckConfig.anchorPayDateEpochDay > 0L) {
+            LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
+        } else {
+            currentDate
+        }
+        val payDateEntries = getPayDateEntriesForMonth(
+            year = yearMonth.year,
+            month = yearMonth.monthValue,
+            anchorPayDate = anchorPayDate,
+            frequency = paycheckConfig.frequency
+        )
+        val activeWorkPeriod = getActiveWorkPeriod(paycheckConfig, currentDate)
+        val isWeekly = paycheckConfig.frequency == PayFrequency.WEEKLY
+        val deductionFraction = (wageConfig.estimatedDeductionPercent / 100.0).coerceIn(0.0, 1.0)
+        val netFactor = 1.0 - deductionFraction
+        val baselineTakeHome = if (wageConfig.autoSyncPaycheckPlanner) {
+            baselineWageEstimate.effectiveTakeHomePay
+        } else {
+            paycheckConfig.typicalTakeHomePay
+        }
+        val activeTakeHome = if (wageConfig.autoSyncPaycheckPlanner) {
+            activeWageEstimate.effectiveTakeHomePay
+        } else {
+            paycheckConfig.typicalTakeHomePay
+        }
+
+        val payCycles = payDateEntries.map { (nominalPayDate, effectivePayDate) ->
+            val period = getWorkPeriodForPayDate(paycheckConfig, nominalPayDate, effectivePayDate)
+            val isActiveCycle = period.startDate == activeWorkPeriod.startDate && period.endDate == activeWorkPeriod.endDate
+            val isRemaining = !effectivePayDate.isBefore(currentDate)
+
+            val startEpoch = period.startDate.toEpochDay()
+            val endEpoch = period.endDate.toEpochDay()
+            val periodPunches = timePunches.filter { it.shiftDateEpochDay in startEpoch until endEpoch }
+            val hasMeaningfulPunches = periodPunches.any {
+                ShiftStatus.fromString(it.status) == ShiftStatus.CLOCKED_OUT ||
+                    it.netWorkedMillis > 0L ||
+                    it.holidayHours > 0.0 ||
+                    it.holidayPayAmount > 0.0 ||
+                    it.sickHours > 0.0 ||
+                    it.sickPayAmount > 0.0
+            }
+
+            val wageTakeHome = when {
+                isActiveCycle -> {
+                    val activeSickNet = if (wageConfig.autoSyncPaycheckPlanner && !wageConfig.isPaycheckVerified) {
+                        val punchSummary = WageCalculator.summarizePeriodPunches(
+                            period = period,
+                            periodPunches = periodPunches,
+                            wageConfig = wageConfig,
+                            isWeekly = isWeekly
+                        )
+                        punchSummary.totalSickPay * netFactor
+                    } else {
+                        0.0
+                    }
+                    activeTakeHome + activeSickNet
+                }
+                hasMeaningfulPunches && wageConfig.autoSyncPaycheckPlanner -> {
+                    val punchSummary = WageCalculator.summarizePeriodPunches(
+                        period = period,
+                        periodPunches = periodPunches,
+                        wageConfig = wageConfig,
+                        isWeekly = isWeekly
+                    )
+                    maxOf(0.0, punchSummary.totalGrossPay * netFactor)
+                }
+                else -> baselineTakeHome
+            }
+
+            val fullTravel = TravelCalculator.calculatePayPeriodCompensation(
+                weeks = travelWeeks,
+                config = travelPayConfig,
+                cycleStartDate = period.startDate,
+                cycleEndDate = period.endDate,
+                includePaidOut = true
+            )
+            val remainingTravel = if (isRemaining) {
+                TravelCalculator.calculatePayPeriodCompensation(
+                    weeks = travelWeeks,
+                    config = travelPayConfig,
+                    cycleStartDate = period.startDate,
+                    cycleEndDate = period.endDate,
+                    includePaidOut = false
+                )
+            } else {
+                PayPeriodTravelCompensation()
+            }
+
+            MonthlyPayCycleBreakdown(
+                payDate = effectivePayDate,
+                nominalPayDate = nominalPayDate,
+                workPeriod = period,
+                wageTakeHome = wageTakeHome,
+                travelPerDiem = fullTravel.perDiemTotal,
+                travelBonus = fullTravel.bonusTotal,
+                remainingTravelPerDiem = remainingTravel.perDiemTotal,
+                remainingTravelBonus = remainingTravel.bonusTotal,
+                isRemaining = isRemaining,
+                isActiveCycle = isActiveCycle,
+                hasLoggedShifts = hasMeaningfulPunches
+            )
+        }
+
+        val reimbursedExpensesInMonth = refundableExpenses.filter { expense ->
+            if (expense.status != RefundableStatus.REIMBURSED) return@filter false
+            val dateMillis = expense.reimbursedDateMillis ?: expense.expenseDateMillis
+            val expenseYm = YearMonth.from(Instant.ofEpochMilli(dateMillis).atZone(zoneId).toLocalDate())
+            expenseYm == yearMonth
+        }
+        val countedExpenseIds = reimbursedExpensesInMonth.map { it.id }.toSet()
+        val reimbursedExpenseTotal = reimbursedExpensesInMonth.sumOf {
+            if (it.reimbursedAmount > 0.0) it.reimbursedAmount else it.amount
+        }
+        val unlinkedRefundCreditTotal = transactions.filter { tx ->
+            if (tx.type != TransactionType.CREDIT || tx.isInternalTransfer() || !tx.isRefundOrCredit()) {
+                return@filter false
+            }
+            val txYm = YearMonth.from(Instant.ofEpochMilli(tx.timestampMillis).atZone(zoneId).toLocalDate())
+            txYm == yearMonth && (tx.linkedTravelExpenseId == null || tx.linkedTravelExpenseId !in countedExpenseIds)
+        }.sumOf { it.amount }
+        val settledRefunds = reimbursedExpenseTotal + unlinkedRefundCreditTotal
+
+        val isCurrentMonth = yearMonth == YearMonth.from(currentDate)
+        val pendingRefunds = if (isCurrentMonth) {
+            val outstandingExpenses = refundableExpenses
+                .filter { RefundableStatus.isOutstanding(it.status) }
+                .sumOf { it.amount }
+            val unlinkedReimbursableDebits = transactions.filter { tx ->
+                tx.type == TransactionType.DEBIT &&
+                    tx.isWorkReimbursable() &&
+                    tx.linkedTravelExpenseId == null &&
+                    (tx.reimbursementStatus == RefundableStatus.PENDING ||
+                        tx.reimbursementStatus == RefundableStatus.SUBMITTED ||
+                        tx.reimbursementStatus == RefundableStatus.NONE)
+            }.sumOf { it.amount }
+            outstandingExpenses + unlinkedReimbursableDebits
+        } else {
+            0.0
+        }
+
+        return MonthlyIncomeBreakdown(
+            yearMonth = yearMonth,
+            payCycles = payCycles,
+            totalWages = payCycles.sumOf { it.wageTakeHome },
+            totalTravelPerDiem = payCycles.sumOf { it.travelPerDiem },
+            totalTravelBonus = payCycles.sumOf { it.travelBonus },
+            settledRefunds = settledRefunds,
+            pendingRefunds = pendingRefunds
+        )
+    }
+
+    /**
      * Calculates multi-month rollover outlook:
      * - Month 1 (Current Month):
      *     projectedEndOfMonthBuffer = currentBalance + remainingPaychecksThisMonth - remainingUnpaidBillsThisMonth
      * - Month 2+ (Future Months):
      *     projectedEndOfMonthBuffer = priorMonthProjectedBuffer + scheduledPaychecksInMonth - scheduledBillsInMonth
      *
-     * "Projected Income" strictly sums unreceived paychecks scheduled between today and the end of the selected month
-     * (with US Federal Reserve bank holiday shifts).
+     * When [monthlyIncomeProvider] is supplied, each pay cycle uses its own wages, travel per diem &
+     * bonuses, and expected refunds instead of assuming uniform check sizes.
      */
     fun calculateMultiMonthOutlook(
         currentBalance: Double,
@@ -1365,10 +1577,12 @@ object PaycheckCalculator {
         occurrences: List<BillOccurrenceEntity> = emptyList(),
         paidOccurrenceEpochDays: Set<Long> = emptySet(),
         lowBufferThreshold: Double = 250.0,
-        futureTakeHomePay: Double = takeHomePay
+        futureTakeHomePay: Double = takeHomePay,
+        monthlyIncomeProvider: ((YearMonth) -> MonthlyIncomeBreakdown)? = null
     ): MultiMonthOutlookResult {
         var runningBuffer = currentBalance
         val startYm = YearMonth.from(currentDate)
+        val compactFmt = NumberFormat.getCurrencyInstance(Locale.US).apply { maximumFractionDigits = 0 }
 
         var result: MultiMonthOutlookResult? = null
 
@@ -1380,29 +1594,90 @@ object PaycheckCalculator {
             val isCurrentMonth = (offset == 0)
             val eventTakeHomePay = if (isCurrentMonth) takeHomePay else futureTakeHomePay
 
-            // 1. Paychecks for this month with bank holiday adjustment
-            val anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay)
-            val allMonthPayDates = getEffectivePayDatesForMonth(year, month, anchorPayDate, config.frequency)
-            val payDatesInScope = if (isCurrentMonth) {
-                allMonthPayDates.filter { !it.isBefore(currentDate) }
-            } else {
-                allMonthPayDates
-            }
+            val incomeBreakdown = monthlyIncomeProvider?.invoke(ym)
+            val payEvents: List<MonthlyEventItem>
+            val refundEvents: List<MonthlyEventItem>
+            val expectedInflows: Double
 
-            val payEvents = payDatesInScope.map { date ->
-                MonthlyEventItem(
-                    id = "payday_${date}",
-                    title = "Paycheck",
-                    subtitle = "Scheduled Income",
-                    date = date,
-                    amount = eventTakeHomePay,
-                    isIncome = true,
-                    isPaid = false,
-                    originalBill = null,
-                    originalDebt = null
-                )
+            if (incomeBreakdown != null) {
+                payEvents = incomeBreakdown.payCycles.map { cycle ->
+                    val travelAmt = if (cycle.isRemaining) cycle.remainingTravelExtra else cycle.totalTravelExtra
+                    val subtitle = buildString {
+                        append("Wages ${compactFmt.format(cycle.wageTakeHome)}")
+                        if (travelAmt > 0.01) {
+                            append(" + Travel ${compactFmt.format(travelAmt)}")
+                        }
+                        if (!cycle.isRemaining) {
+                            append(" • Deposited")
+                        }
+                    }
+                    MonthlyEventItem(
+                        id = "payday_${cycle.payDate}",
+                        title = "Paycheck",
+                        subtitle = subtitle,
+                        date = cycle.payDate,
+                        amount = if (cycle.isRemaining) cycle.remainingPaycheckAmount else cycle.totalPaycheckAmount,
+                        isIncome = true,
+                        isPaid = !cycle.isRemaining,
+                        originalBill = null,
+                        originalDebt = null
+                    )
+                }
+                val extras = mutableListOf<MonthlyEventItem>()
+                if (incomeBreakdown.pendingRefunds > 0.01) {
+                    extras.add(
+                        MonthlyEventItem(
+                            id = "pending_refunds_${ym}",
+                            title = "Pending Work Refunds",
+                            subtitle = "Expected Reimbursements",
+                            date = currentDate,
+                            amount = incomeBreakdown.pendingRefunds,
+                            isIncome = true,
+                            isPaid = false
+                        )
+                    )
+                }
+                if (incomeBreakdown.settledRefunds > 0.01) {
+                    extras.add(
+                        MonthlyEventItem(
+                            id = "settled_refunds_${ym}",
+                            title = "Refunds & Reimbursements",
+                            subtitle = "Received This Month",
+                            date = minOf(currentDate, ym.atEndOfMonth()),
+                            amount = incomeBreakdown.settledRefunds,
+                            isIncome = true,
+                            isPaid = true
+                        )
+                    )
+                }
+                refundEvents = extras
+                expectedInflows = incomeBreakdown.remainingInflows
+            } else {
+                // 1. Paychecks for this month with bank holiday adjustment
+                val anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay)
+                val allMonthPayDates = getEffectivePayDatesForMonth(year, month, anchorPayDate, config.frequency)
+                val payDatesInScope = if (isCurrentMonth) {
+                    allMonthPayDates.filter { !it.isBefore(currentDate) }
+                } else {
+                    allMonthPayDates
+                }
+
+                payEvents = payDatesInScope.map { date ->
+                    MonthlyEventItem(
+                        id = "payday_${date}",
+                        title = "Paycheck",
+                        subtitle = "Scheduled Income",
+                        date = date,
+                        amount = eventTakeHomePay,
+                        isIncome = true,
+                        isPaid = false,
+                        originalBill = null,
+                        originalDebt = null
+                    )
+                }
+                refundEvents = emptyList()
+                expectedInflows = payEvents.sumOf { it.amount }
             }
-            val expectedInflows = payEvents.sumOf { it.amount }
 
             // 2. Bills & Debts in this month
             val obligationEvents = mutableListOf<MonthlyEventItem>()
@@ -1477,27 +1752,49 @@ object PaycheckCalculator {
                     1.0f
                 }
 
-                val allEvents = (payEvents + obligationEvents).sortedBy { it.date }
-                var immediateNext = allEvents.firstOrNull { !it.isPaid && !it.date.isBefore(currentDate) }
+                val anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay)
+                val allEvents = (payEvents + refundEvents + obligationEvents).sortedBy { it.date }
+                var immediateNext = allEvents.firstOrNull {
+                    !it.isPaid && !it.date.isBefore(currentDate) && !it.id.startsWith("pending_refunds_")
+                } ?: allEvents.firstOrNull { !it.isPaid && !it.date.isBefore(currentDate) }
                 if (immediateNext == null) {
                     // Look ahead to next month (offset + 1) to find the first upcoming unpaid event
                     val nextYm = ym.plusMonths(1)
                     val nextYear = nextYm.year
                     val nextMonth = nextYm.monthValue
                     val nextDaysInMonth = nextYm.lengthOfMonth()
-                    val nextPayDates = getEffectivePayDatesForMonth(nextYear, nextMonth, anchorPayDate, config.frequency)
-                    val nextPayEvents = nextPayDates.map { date ->
-                        MonthlyEventItem(
-                            id = "payday_${date}",
-                            title = "Paycheck",
-                            subtitle = "Scheduled Income",
-                            date = date,
-                            amount = futureTakeHomePay,
-                            isIncome = true,
-                            isPaid = false,
-                            originalBill = null,
-                            originalDebt = null
-                        )
+                    val nextIncome = monthlyIncomeProvider?.invoke(nextYm)
+                    val nextPayEvents = if (nextIncome != null) {
+                        nextIncome.payCycles.map { cycle ->
+                            MonthlyEventItem(
+                                id = "payday_${cycle.payDate}",
+                                title = "Paycheck",
+                                subtitle = if (cycle.totalTravelExtra > 0.01) {
+                                    "Wages + Travel"
+                                } else {
+                                    "Scheduled Income"
+                                },
+                                date = cycle.payDate,
+                                amount = cycle.totalPaycheckAmount,
+                                isIncome = true,
+                                isPaid = false
+                            )
+                        }
+                    } else {
+                        val nextPayDates = getEffectivePayDatesForMonth(nextYear, nextMonth, anchorPayDate, config.frequency)
+                        nextPayDates.map { date ->
+                            MonthlyEventItem(
+                                id = "payday_${date}",
+                                title = "Paycheck",
+                                subtitle = "Scheduled Income",
+                                date = date,
+                                amount = futureTakeHomePay,
+                                isIncome = true,
+                                isPaid = false,
+                                originalBill = null,
+                                originalDebt = null
+                            )
+                        }
                     }
                     val nextObligationEvents = mutableListOf<MonthlyEventItem>()
                     for (bill in bills) {
@@ -1557,7 +1854,8 @@ object PaycheckCalculator {
                     statusLevel = statusLevel,
                     bufferCoverageRatio = bufferCoverageRatio,
                     chronologicalEvents = allEvents,
-                    immediateNextEvent = immediateNext
+                    immediateNextEvent = immediateNext,
+                    monthlyIncomeBreakdown = incomeBreakdown
                 )
             }
 

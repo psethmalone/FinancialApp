@@ -190,6 +190,40 @@ enum class OutlookStatusLevel(val label: String) {
     SHORTFALL("Shortfall")
 }
 
+data class MonthlyPayCycleBreakdown(
+    val payDate: LocalDate,
+    val nominalPayDate: LocalDate,
+    val workPeriod: WorkPayPeriod,
+    val wageTakeHome: Double,
+    val travelPerDiem: Double = 0.0,
+    val travelBonus: Double = 0.0,
+    val remainingTravelPerDiem: Double = travelPerDiem,
+    val remainingTravelBonus: Double = travelBonus,
+    val isRemaining: Boolean = true,
+    val isActiveCycle: Boolean = false,
+    val hasLoggedShifts: Boolean = false
+) {
+    val totalTravelExtra: Double get() = travelPerDiem + travelBonus
+    val remainingTravelExtra: Double get() = remainingTravelPerDiem + remainingTravelBonus
+    val totalPaycheckAmount: Double get() = wageTakeHome + totalTravelExtra
+    val remainingPaycheckAmount: Double get() = if (isRemaining) wageTakeHome + remainingTravelExtra else 0.0
+}
+
+data class MonthlyIncomeBreakdown(
+    val yearMonth: YearMonth,
+    val payCycles: List<MonthlyPayCycleBreakdown> = emptyList(),
+    val totalWages: Double = 0.0,
+    val totalTravelPerDiem: Double = 0.0,
+    val totalTravelBonus: Double = 0.0,
+    val settledRefunds: Double = 0.0,
+    val pendingRefunds: Double = 0.0
+) {
+    val totalRefunds: Double get() = settledRefunds + pendingRefunds
+    val totalEstimatedIncome: Double get() = totalWages + totalTravelPerDiem + totalTravelBonus + totalRefunds
+    val remainingInflows: Double get() = payCycles.sumOf { it.remainingPaycheckAmount } + pendingRefunds
+    val settledPaychecksIncome: Double get() = payCycles.filter { !it.isRemaining }.sumOf { it.totalPaycheckAmount }
+}
+
 data class MultiMonthOutlookResult(
     val targetYearMonth: YearMonth,
     val monthOffset: Int,
@@ -200,5 +234,6 @@ data class MultiMonthOutlookResult(
     val statusLevel: OutlookStatusLevel,
     val bufferCoverageRatio: Float,
     val chronologicalEvents: List<MonthlyEventItem>,
-    val immediateNextEvent: MonthlyEventItem?
+    val immediateNextEvent: MonthlyEventItem?,
+    val monthlyIncomeBreakdown: MonthlyIncomeBreakdown? = null
 )

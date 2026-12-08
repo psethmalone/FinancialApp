@@ -4,13 +4,20 @@ import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.BillOccurrenceEntity
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.DebtType
+import com.example.financehome.data.model.RefundableExpenseEntity
+import com.example.financehome.data.model.ShiftStatus
+import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.data.model.TravelWeekEntity
 import com.example.financehome.util.DateTimeUtils
 import org.junit.Assert.*
 import org.junit.Test
+import java.time.DayOfWeek
 import java.time.LocalDate
+import java.time.YearMonth
+import java.time.ZoneId
 
 class PaycheckCalculatorTest {
 
@@ -1202,6 +1209,259 @@ class PaycheckCalculatorTest {
         )
         // October 2026 has 3 paychecks -> 3 * 2000 = 6000 (not flat 2.167x)
         assertEquals(6000.0, calendarSummary.expectedDeposit, 0.01)
+    }
+
+    @Test
+    fun calculateMonthlyIncomeBreakdown_includesEveryCyclePerDiemBonusAndRefundsWithoutDoubleCounting() {
+        val dec11Payday = LocalDate.of(2026, 12, 11)
+        val nov22Start = PaycheckCalculator.suggestWorkPeriodStart(
+            anchorPayDate = dec11Payday,
+            frequency = PayFrequency.BI_WEEKLY,
+            weekEndDay = DayOfWeek.SATURDAY
+        )
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            typicalTakeHomePay = 1500.0, // deliberately stale vs WageConfig to ensure WageConfig/cycles win
+            anchorPayDateEpochDay = dec11Payday.toEpochDay(),
+            anchorWorkPeriodStartEpochDay = nov22Start.toEpochDay()
+        )
+        val wageConfig = WageConfig(
+            hourlyWage = 25.0,
+            overtimeMultiplier = 1.5,
+            estimatedDeductionPercent = 0.0,
+            standardWeeklyHours = 40.0,
+            week1Hours = 40.0,
+            week2Hours = 40.0,
+            autoSyncPaycheckPlanner = true
+        )
+        val today = LocalDate.of(2026, 12, 12) // Dec 11 already paid; Dec 25 upcoming
+        val zone = ZoneId.of("UTC")
+
+        // Past work period (Nov 22 - Dec 5, paid Dec 11): 40h + 48h (8h OT) = $2,300
+        val punches = listOf(
+            TimePunchEntity(
+                id = "p-w1",
+                shiftDate = "2026-11-23",
+                shiftDateEpochDay = LocalDate.of(2026, 11, 23).toEpochDay(),
+                status = ShiftStatus.CLOCKED_OUT.name,
+                netWorkedMillis = 40L * 3_600_000L
+            ),
+            TimePunchEntity(
+                id = "p-w2",
+                shiftDate = "2026-11-30",
+                shiftDateEpochDay = LocalDate.of(2026, 11, 30).toEpochDay(),
+                status = ShiftStatus.CLOCKED_OUT.name,
+                netWorkedMillis = 48L * 3_600_000L
+            )
+        )
+        val travelConfig = TravelPayConfig(
+            dailyPerDiemRate = 45.0,
+            weeklyBonusRate = 100.0,
+            bonusMode = TravelBonusMode.FLAT_WHEN_OUT,
+            targetDaysForFullBonus = 7,
+            includeActiveTravelIncomeInPaycheck = true
+        )
+        val travelWeeks = listOf(
+            // Settled/PaidOut week in Nov 22 - Dec 5 cycle -> 7*45 + 100 = $415 earned in Dec 11 check
+            TravelWeekEntity(
+                id = "tw-1",
+                weekStartEpochDay = LocalDate.of(2026, 11, 22).toEpochDay(),
+                weekLabel = "Nov 22 – Nov 28",
+                daysOut = 7,
+                perDiemDailyRate = 45.0,
+                weeklyBonusRate = 100.0,
+                bonusMode = TravelBonusMode.FLAT_WHEN_OUT.name,
+                targetDaysForFullBonus = 7,
+                isIncludedInPaycheck = true,
+                isPaidOut = true,
+                payPeriodStartEpochDay = nov22Start.toEpochDay()
+            ),
+            // Active week in Dec 6 - Dec 19 cycle (paid Dec 25) -> 2*45 + 100 = $190
+            TravelWeekEntity(
+                id = "tw-2",
+                weekStartEpochDay = LocalDate.of(2026, 12, 6).toEpochDay(),
+                weekLabel = "Dec 6 – Dec 12",
+                daysOut = 2,
+                perDiemDailyRate = 45.0,
+                weeklyBonusRate = 100.0,
+                bonusMode = TravelBonusMode.FLAT_WHEN_OUT.name,
+                targetDaysForFullBonus = 7,
+                isIncludedInPaycheck = true,
+                isPaidOut = false,
+                payPeriodStartEpochDay = nov22Start.plusDays(14).toEpochDay()
+            )
+        )
+        val dec10Millis = LocalDate.of(2026, 12, 10).atTime(12, 0).atZone(zone).toInstant().toEpochMilli()
+        val refundables = listOf(
+            RefundableExpenseEntity(
+                id = "exp-pending",
+                merchant = "Shell Gas",
+                amount = 180.0,
+                category = "Gas",
+                tripName = "TX-01",
+                expenseDateMillis = dec10Millis,
+                status = RefundableStatus.PENDING
+            ),
+            RefundableExpenseEntity(
+                id = "exp-reimb",
+                merchant = "Hotel Stay",
+                amount = 220.0,
+                category = "Hotel",
+                tripName = "TX-01",
+                expenseDateMillis = dec10Millis,
+                status = RefundableStatus.REIMBURSED,
+                reimbursedAmount = 220.0,
+                reimbursedDateMillis = dec10Millis,
+                linkedTransactionId = "tx-r1"
+            )
+        )
+        val transactions = listOf(
+            // Linked reimbursement credit -> must NOT double-count exp-reimb
+            Transaction(
+                id = "tx-r1",
+                amount = 220.0,
+                merchant = "Work Reimbursement: Hotel Stay",
+                category = "Reimbursement",
+                type = TransactionType.CREDIT,
+                source = TransactionSource.MANUAL,
+                timestampMillis = dec10Millis,
+                rawNotificationText = null,
+                notes = null,
+                isDiscretionary = false,
+                linkedTravelExpenseId = "exp-reimb"
+            ),
+            // Unlinked pending reimbursable card swipe -> adds $75 pending refund
+            Transaction(
+                id = "tx-unlinked-pending",
+                amount = 75.0,
+                merchant = "Airport Laundry",
+                category = "Work Travel",
+                type = TransactionType.DEBIT,
+                source = TransactionSource.MANUAL,
+                timestampMillis = dec10Millis,
+                rawNotificationText = null,
+                notes = null,
+                isDiscretionary = false,
+                isReimbursable = true,
+                reimbursementStatus = RefundableStatus.PENDING
+            )
+        )
+
+        val breakdown = PaycheckCalculator.calculateMonthlyIncomeBreakdown(
+            yearMonth = YearMonth.of(2026, 12),
+            paycheckConfig = config,
+            wageConfig = wageConfig,
+            timePunches = punches,
+            travelWeeks = travelWeeks,
+            travelPayConfig = travelConfig,
+            refundableExpenses = refundables,
+            transactions = transactions,
+            currentDate = today,
+            zoneId = zone
+        )
+
+        assertEquals(2, breakdown.payCycles.size)
+        assertEquals(4300.0, breakdown.totalWages, 0.01) // $2,300 (Dec 11) + $2,000 (Dec 25)
+        assertEquals(405.0, breakdown.totalTravelPerDiem, 0.01) // $315 + $90
+        assertEquals(200.0, breakdown.totalTravelBonus, 0.01) // $100 + $100
+        assertEquals(220.0, breakdown.settledRefunds, 0.01)
+        assertEquals(255.0, breakdown.pendingRefunds, 0.01) // $180 + $75
+        assertEquals(5380.0, breakdown.totalEstimatedIncome, 0.01)
+        // Remaining inflows = ONLY upcoming Dec 25 paycheck ($2,000 + $190) + pending refunds ($255) = $2,445
+        assertEquals(2445.0, breakdown.remainingInflows, 0.01)
+
+        // Month 1 (Jan 2027) must NOT carry Month 0 pending refunds into recurring income
+        val janBreakdown = PaycheckCalculator.calculateMonthlyIncomeBreakdown(
+            yearMonth = YearMonth.of(2027, 1),
+            paycheckConfig = config,
+            wageConfig = wageConfig,
+            timePunches = punches,
+            travelWeeks = travelWeeks,
+            travelPayConfig = travelConfig,
+            refundableExpenses = refundables,
+            transactions = transactions,
+            currentDate = today,
+            zoneId = zone
+        )
+        assertEquals(0.0, janBreakdown.pendingRefunds, 0.01)
+        assertEquals(0.0, janBreakdown.settledRefunds, 0.01)
+        assertEquals(2, janBreakdown.payCycles.size) // Jan 8 & Jan 22 (Jan 1 shifted to Dec 31!)
+        assertEquals(4000.0, janBreakdown.totalEstimatedIncome, 0.01)
+
+        val provider: (YearMonth) -> MonthlyIncomeBreakdown = { ym ->
+            PaycheckCalculator.calculateMonthlyIncomeBreakdown(
+                yearMonth = ym,
+                paycheckConfig = config,
+                wageConfig = wageConfig,
+                timePunches = punches,
+                travelWeeks = travelWeeks,
+                travelPayConfig = travelConfig,
+                refundableExpenses = refundables,
+                transactions = transactions,
+                currentDate = today,
+                zoneId = zone
+            )
+        }
+        val decOutlook = PaycheckCalculator.calculateMultiMonthOutlook(
+            currentBalance = 1000.0,
+            bills = emptyList(),
+            debts = emptyList(),
+            config = config,
+            takeHomePay = 2190.0,
+            targetMonthOffset = 0,
+            currentDate = today,
+            monthlyIncomeProvider = provider
+        )
+        assertEquals(2445.0, decOutlook.expectedInflows, 0.01)
+        assertEquals(3445.0, decOutlook.projectedEndOfMonthBuffer, 0.01)
+        // Dec 25 is Christmas Day, so BankHolidayUtil shifts effective payday back to Dec 24
+        assertEquals(LocalDate.of(2026, 12, 24), decOutlook.immediateNextEvent?.date)
+
+        val janOutlook = PaycheckCalculator.calculateMultiMonthOutlook(
+            currentBalance = 1000.0,
+            bills = emptyList(),
+            debts = emptyList(),
+            config = config,
+            takeHomePay = 2190.0,
+            targetMonthOffset = 1,
+            currentDate = today,
+            monthlyIncomeProvider = provider
+        )
+        assertEquals(4000.0, janOutlook.expectedInflows, 0.01)
+        assertEquals(7445.0, janOutlook.projectedEndOfMonthBuffer, 0.01)
+    }
+
+    @Test
+    fun calculateMonthlyIncomeBreakdown_handlesHolidayShiftedThirdPaydayWithoutDuplicatingWorkPeriod() {
+        // Dec 4, Dec 18, and Jan 1 (New Year's Day -> shifted backward to Dec 31, 2026)
+        val anchorDec4 = LocalDate.of(2026, 12, 4)
+        val nov15WorkStart = PaycheckCalculator.suggestWorkPeriodStart(
+            anchorPayDate = anchorDec4,
+            frequency = PayFrequency.BI_WEEKLY,
+            weekEndDay = DayOfWeek.SATURDAY
+        )
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            typicalTakeHomePay = 2000.0,
+            anchorPayDateEpochDay = anchorDec4.toEpochDay(),
+            anchorWorkPeriodStartEpochDay = nov15WorkStart.toEpochDay()
+        )
+        val decBreakdown = PaycheckCalculator.calculateMonthlyIncomeBreakdown(
+            yearMonth = YearMonth.of(2026, 12),
+            paycheckConfig = config,
+            wageConfig = WageConfig(hourlyWage = 25.0, estimatedDeductionPercent = 0.0, autoSyncPaycheckPlanner = true),
+            currentDate = LocalDate.of(2026, 12, 1)
+        )
+
+        assertEquals(3, decBreakdown.payCycles.size)
+        assertEquals(
+            listOf(LocalDate.of(2026, 12, 4), LocalDate.of(2026, 12, 18), LocalDate.of(2026, 12, 31)),
+            decBreakdown.payCycles.map { it.payDate }
+        )
+        // Every cycle must resolve to a distinct 14-day work period even when Jan 1 shifts to Dec 31
+        val distinctWorkStarts = decBreakdown.payCycles.map { it.workPeriod.startDate }.distinct()
+        assertEquals(3, distinctWorkStarts.size)
+        assertEquals(6000.0, decBreakdown.totalEstimatedIncome, 0.01)
     }
 }
 

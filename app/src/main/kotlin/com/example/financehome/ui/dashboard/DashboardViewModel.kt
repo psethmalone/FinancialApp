@@ -10,17 +10,14 @@ import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.DownloadState
 import com.example.financehome.data.model.PortfolioHolding
 import com.example.financehome.data.model.ReceiptItem
+import com.example.financehome.data.model.RefundableExpenseEntity
 import com.example.financehome.data.model.ShiftStatus
 import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
-import kotlinx.coroutines.async
-import kotlinx.coroutines.awaitAll
-import kotlinx.coroutines.coroutineScope
-import java.util.Locale
-import java.util.UUID
 import com.example.financehome.data.model.TravelInfoRecordEntity
+import com.example.financehome.data.model.TravelWeekEntity
 import com.example.financehome.data.model.isBillPaidForDate
 import com.example.financehome.data.repository.AppUpdateRepository
 import com.example.financehome.data.repository.BillRepository
@@ -40,6 +37,8 @@ import com.example.financehome.domain.AnalyticsReport
 import com.example.financehome.domain.HomeModuleType
 import com.example.financehome.domain.InvestmentProjector
 import com.example.financehome.domain.MonthlyEventItem
+import com.example.financehome.domain.MonthlyIncomeBreakdown
+import com.example.financehome.domain.MonthlyPayCycleBreakdown
 import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.OutlookStatusLevel
 import com.example.financehome.domain.PayFrequency
@@ -50,6 +49,12 @@ import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.domain.SpendingAlertConfig
 import com.example.financehome.domain.TravelCalculator
 import com.example.financehome.domain.TravelDashboardSummary
+import com.example.financehome.domain.TravelPayConfig
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import java.util.Locale
+import java.util.UUID
 import com.example.financehome.domain.UpcomingObligationItem
 import com.example.financehome.domain.WageCalculator
 import com.example.financehome.domain.WageConfig
@@ -118,17 +123,30 @@ class DashboardViewModel @Inject constructor(
         combine(wageRepo.wageConfig, wageRepo.allTimePunches) { wCfg, punches -> wCfg to punches },
         spendingAlertRepo.config,
         billRepo.currentCashBalance,
-        combine(travelRepo.travelWeeks, travelRepo.travelPayConfig) { weeks, cfg -> weeks to cfg }
-    ) { pConfig, wagePair, alertCfg, cashBal, travelPair ->
+        combine(travelRepo.travelWeeks, travelRepo.travelPayConfig, travelRepo.refundableExpenses) { weeks, cfg, expenses ->
+            Triple(weeks, cfg, expenses)
+        }
+    ) { pConfig, wagePair, alertCfg, cashBal, travelTriple ->
         val (wConfig, punches) = wagePair
+        val (travelWeeks, travelPayConfig, refundableExpenses) = travelTriple
         val workPeriod = PaycheckCalculator.getActiveWorkPeriod(pConfig)
         val travelComp = TravelCalculator.calculatePayPeriodCompensation(
-            weeks = travelPair.first,
-            config = travelPair.second,
+            weeks = travelWeeks,
+            config = travelPayConfig,
             cycleStartDate = workPeriod.startDate,
             cycleEndDate = workPeriod.endDate
         )
-        PayCoreSnapshot(pConfig, wConfig, alertCfg, cashBal, travelComp, punches)
+        PayCoreSnapshot(
+            paycheckConfig = pConfig,
+            wageConfig = wConfig,
+            spendingAlertConfig = alertCfg,
+            currentCashBalance = cashBal,
+            travelCompensation = travelComp,
+            timePunches = punches,
+            travelWeeks = travelWeeks,
+            travelPayConfig = travelPayConfig,
+            refundableExpenses = refundableExpenses
+        )
     }
 
     private val obligationsAndTxFlow = combine(
@@ -311,6 +329,21 @@ class DashboardViewModel @Inject constructor(
             )
 
             val paidEpochDays = obTx.occurrences.filter { it.isPaid }.map { it.dueDateEpochDay }.toSet()
+            val monthlyIncomeProvider: (YearMonth) -> MonthlyIncomeBreakdown = { targetYm ->
+                PaycheckCalculator.calculateMonthlyIncomeBreakdown(
+                    yearMonth = targetYm,
+                    paycheckConfig = pConfig,
+                    wageConfig = wConfig,
+                    activeWageEstimate = wageEst,
+                    baselineWageEstimate = baseWageEst,
+                    timePunches = payCore.timePunches,
+                    travelWeeks = payCore.travelWeeks,
+                    travelPayConfig = payCore.travelPayConfig,
+                    refundableExpenses = payCore.refundableExpenses,
+                    transactions = obTx.transactions,
+                    currentDate = currentDate
+                )
+            }
             val outlookResult = PaycheckCalculator.calculateMultiMonthOutlook(
                 currentBalance = payCore.currentCashBalance,
                 bills = obTx.bills,
@@ -322,7 +355,8 @@ class DashboardViewModel @Inject constructor(
                 occurrences = obTx.occurrences,
                 paidOccurrenceEpochDays = paidEpochDays,
                 lowBufferThreshold = payCore.spendingAlertConfig.lowCushionThreshold,
-                futureTakeHomePay = baselineTakeHome
+                futureTakeHomePay = baselineTakeHome,
+                monthlyIncomeProvider = monthlyIncomeProvider
             )
             val anchorDate = if (pConfig.anchorPayDateEpochDay > 0L) {
                 LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay)
@@ -340,6 +374,8 @@ class DashboardViewModel @Inject constructor(
                 currentDate = currentDate,
                 occurrences = obTx.occurrences
             )
+            val selectedIncome = outlookResult.monthlyIncomeBreakdown
+                ?: monthlyIncomeProvider(outlookResult.targetYearMonth)
             val remainingDebtsInOutlook = outlookResult.chronologicalEvents
                 .filter { !it.isPaid && it.originalDebt != null }
                 .sumOf { it.amount }
@@ -354,8 +390,16 @@ class DashboardViewModel @Inject constructor(
                 bufferCoverageRatio = outlookResult.bufferCoverageRatio,
                 chronologicalEvents = outlookResult.chronologicalEvents,
                 immediateNextEvent = outlookResult.immediateNextEvent,
-                payDaysCount = monthlyGlimpse.payDaysCount,
-                estimatedMonthlyIncome = monthlyGlimpse.estimatedIncome,
+                payDaysCount = selectedIncome.payCycles.size,
+                estimatedMonthlyIncome = selectedIncome.totalEstimatedIncome,
+                estimatedBasePaychecksIncome = selectedIncome.totalWages,
+                estimatedPerDiemIncome = selectedIncome.totalTravelPerDiem,
+                estimatedTravelBonusIncome = selectedIncome.totalTravelBonus,
+                estimatedRefundsIncome = selectedIncome.totalRefunds,
+                settledRefundsIncome = selectedIncome.settledRefunds,
+                pendingRefundsIncome = selectedIncome.pendingRefunds,
+                settledPaychecksIncome = selectedIncome.settledPaychecksIncome,
+                payCycles = selectedIncome.payCycles,
                 totalMonthlyBills = monthlyGlimpse.totalBills,
                 totalMonthlyDebts = monthlyGlimpse.totalDebts,
                 unpaidMonthlyBills = monthlyGlimpse.unpaidBills,
@@ -815,7 +859,10 @@ class DashboardViewModel @Inject constructor(
         val spendingAlertConfig: SpendingAlertConfig,
         val currentCashBalance: Double,
         val travelCompensation: PayPeriodTravelCompensation,
-        val timePunches: List<TimePunchEntity>
+        val timePunches: List<TimePunchEntity>,
+        val travelWeeks: List<TravelWeekEntity>,
+        val travelPayConfig: TravelPayConfig,
+        val refundableExpenses: List<RefundableExpenseEntity>
     ) {
         val travelExtra: Double get() = travelCompensation.totalExtraIncome
     }
@@ -868,6 +915,14 @@ data class DashboardMonthlyOutlook(
     val immediateNextEvent: MonthlyEventItem? = null,
     val payDaysCount: Int = 0,
     val estimatedMonthlyIncome: Double = 0.0,
+    val estimatedBasePaychecksIncome: Double = 0.0,
+    val estimatedPerDiemIncome: Double = 0.0,
+    val estimatedTravelBonusIncome: Double = 0.0,
+    val estimatedRefundsIncome: Double = 0.0,
+    val settledRefundsIncome: Double = 0.0,
+    val pendingRefundsIncome: Double = 0.0,
+    val settledPaychecksIncome: Double = 0.0,
+    val payCycles: List<MonthlyPayCycleBreakdown> = emptyList(),
     val totalMonthlyBills: Double = 0.0,
     val totalMonthlyDebts: Double = 0.0,
     val unpaidMonthlyBills: Double = 0.0,
