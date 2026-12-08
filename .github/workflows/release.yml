@@ -30,11 +30,27 @@ jobs:
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v4
 
+      - name: Cache Robolectric runtime artifacts
+        uses: actions/cache@v4
+        with:
+          path: ~/.m2/repository/org/robolectric
+          key: ${{ runner.os }}-robolectric-${{ hashFiles('app/build.gradle.kts') }}
+          restore-keys: |
+            ${{ runner.os }}-robolectric-
+
       - name: Make gradlew executable
         run: chmod +x gradlew
 
       - name: Run Unit Tests
-        run: ./gradlew testDebugUnitTest --stacktrace
+        run: |
+          for attempt in 1 2 3; do
+            if ./gradlew testDebugUnitTest --stacktrace; then
+              exit 0
+            fi
+            echo "Attempt $attempt failed; retrying in 10s in case of transient Maven Central failure..."
+            sleep 10
+          done
+          exit 1
 
       - name: Report Test Failures
         if: failure()
