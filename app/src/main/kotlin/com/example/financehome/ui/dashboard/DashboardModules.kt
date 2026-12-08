@@ -1243,7 +1243,7 @@ fun HomeModulesCustomizeSheet(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "Hold a card header (~1s) or tap Reorder below to arrange.",
+                        text = "Long-press any Bento tile (~1s) or tap Reorder below to arrange.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

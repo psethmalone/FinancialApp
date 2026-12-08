@@ -4,6 +4,7 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -28,6 +29,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.Transaction
+import com.example.financehome.domain.HomeBentoRow
 import com.example.financehome.domain.HomeModuleType
 import com.example.financehome.ui.analytics.AnalyticsScreen
 import com.example.financehome.ui.debts.PayDebtDialog
@@ -456,8 +458,31 @@ private fun DashboardOverviewModulesList(
     val listState = rememberLazyListState()
     var draggedModule by remember { mutableStateOf<HomeModuleType?>(null) }
     var draggedOffsetY by remember { mutableFloatStateOf(0f) }
+    var showBillsSheet by remember { mutableStateOf(false) }
     val displayedModules = uiState.homeModules
+    val bentoRows = remember(displayedModules) {
+        HomeModuleType.partitionForBentoGrid(displayedModules)
+    }
     val hasActionAlertsModule = displayedModules.contains(HomeModuleType.ACTION_ALERTS)
+
+    if (showBillsSheet) {
+        val today = remember { LocalDate.now() }
+        PaycheckObligationsSheet(
+            state = uiState.billsThisCheck,
+            currencyFormat = currencyFormat,
+            onToggleBillPaid = { bill, date -> onEvent(DashboardUiEvent.ToggleBillPaid(bill, date)) },
+            onToggleDebtPaid = { debt, date ->
+                if (debt.isPaidForDate(date, today)) {
+                    onEvent(DashboardUiEvent.ToggleDebtPaid(debt, date))
+                } else {
+                    showBillsSheet = false
+                    onRequestPayDebt(debt, date)
+                }
+            },
+            onOpenCashFlow = { onNavigateToCashFlow(false) },
+            onDismiss = { showBillsSheet = false }
+        )
+    }
 
     if (isReorderMode) {
         Surface(
@@ -519,7 +544,7 @@ private fun DashboardOverviewModulesList(
             .fillMaxSize()
             .padding(horizontal = 16.dp),
         contentPadding = PaddingValues(bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
         item(key = "compact_alerts") {
             DashboardCompactAlertStrip(
@@ -540,86 +565,201 @@ private fun DashboardOverviewModulesList(
             )
         }
 
-        itemsIndexed(
-            items = displayedModules,
-            key = { _, m -> m.name }
-        ) { index, moduleType ->
-            val isDraggingThis = draggedModule == moduleType
-            ReorderableModuleContainer(
-                moduleType = moduleType,
-                isReorderMode = isReorderMode,
-                isDragging = isDraggingThis,
-                canMoveUp = index > 0,
-                canMoveDown = index < displayedModules.lastIndex,
-                onEnterReorderMode = {
+        if (isReorderMode) {
+            itemsIndexed(
+                items = displayedModules,
+                key = { _, m -> m.name }
+            ) { index, moduleType ->
+                val isDraggingThis = draggedModule == moduleType
+                ReorderableModuleContainer(
+                    moduleType = moduleType,
+                    isReorderMode = true,
+                    isDragging = isDraggingThis,
+                    canMoveUp = index > 0,
+                    canMoveDown = index < displayedModules.lastIndex,
+                    onEnterReorderMode = {},
+                    onMoveUp = { onEvent(DashboardUiEvent.MoveHomeModuleUp(moduleType)) },
+                    onMoveDown = { onEvent(DashboardUiEvent.MoveHomeModuleDown(moduleType)) },
+                    onRemove = { onEvent(DashboardUiEvent.RemoveHomeModule(moduleType)) },
+                    onDragStart = {
+                        performLongPressHaptic()
+                        draggedModule = moduleType
+                        draggedOffsetY = 0f
+                    },
+                    onDragDelta = { delta ->
+                        draggedOffsetY += delta
+                        val visibleItems = listState.layoutInfo.visibleItemsInfo
+                        val currentIdx = displayedModules.indexOf(moduleType)
+                        val currentItem = visibleItems.firstOrNull { it.key == moduleType.name }
+                        if (currentIdx >= 0 && currentItem != null) {
+                            val itemSpacingPx = listState.layoutInfo.mainAxisItemSpacing
+                            if (draggedOffsetY > 0f && currentIdx < displayedModules.lastIndex) {
+                                val nextModule = displayedModules[currentIdx + 1]
+                                val nextItem = visibleItems.firstOrNull { it.key == nextModule.name }
+                                val threshold = (nextItem?.size ?: currentItem.size) / 2f
+                                if (draggedOffsetY > threshold) {
+                                    val step = (nextItem?.size ?: currentItem.size) + itemSpacingPx
+                                    onEvent(DashboardUiEvent.MoveHomeModule(currentIdx, currentIdx + 1))
+                                    draggedOffsetY -= step.toFloat()
+                                }
+                            } else if (draggedOffsetY < 0f && currentIdx > 0) {
+                                val prevModule = displayedModules[currentIdx - 1]
+                                val prevItem = visibleItems.firstOrNull { it.key == prevModule.name }
+                                val threshold = (prevItem?.size ?: currentItem.size) / 2f
+                                if (-draggedOffsetY > threshold) {
+                                    val step = (prevItem?.size ?: currentItem.size) + itemSpacingPx
+                                    onEvent(DashboardUiEvent.MoveHomeModule(currentIdx, currentIdx - 1))
+                                    draggedOffsetY += step.toFloat()
+                                }
+                            }
+                        }
+                    },
+                    onDragEnd = {
+                        draggedModule = null
+                        draggedOffsetY = 0f
+                    },
+                    modifier = Modifier
+                        .zIndex(if (isDraggingThis) 1f else 0f)
+                        .then(if (!isDraggingThis) Modifier.animateItem() else Modifier)
+                        .graphicsLayer {
+                            translationY = if (isDraggingThis) draggedOffsetY else 0f
+                        }
+                ) {
+                    DashboardModuleCardContent(
+                        moduleType = moduleType,
+                        uiState = uiState,
+                        currencyFormat = currencyFormat,
+                        isWide = true,
+                        onOpenBillsSheet = { showBillsSheet = true },
+                        onOpenReconcileDialog = onOpenReconcileDialog,
+                        onSelectAnalyticsTab = onSelectAnalyticsTab,
+                        onSelectTransaction = onSelectTransaction,
+                        onRequestPayDebt = onRequestPayDebt,
+                        onRequestDismissAllMissingReceipts = onRequestDismissAllMissingReceipts,
+                        onEvent = onEvent,
+                        onNavigateToAddTransaction = onNavigateToAddTransaction,
+                        onNavigateToDebts = onNavigateToDebts,
+                        onNavigateToSwipeCategorize = onNavigateToSwipeCategorize,
+                        onNavigateToCashFlow = onNavigateToCashFlow,
+                        onNavigateToInvest = onNavigateToInvest,
+                        onNavigateToTravel = onNavigateToTravel,
+                        onNavigateToSnapTravelReceipt = onNavigateToSnapTravelReceipt
+                    )
+                }
+            }
+        } else {
+            items(
+                items = bentoRows,
+                key = { row ->
+                    when (row) {
+                        is HomeBentoRow.FullRow -> "full_${row.module.name}"
+                        is HomeBentoRow.BentoPairRow -> "pair_${row.left.name}_${row.right?.name ?: "solo"}"
+                    }
+                }
+            ) { row ->
+                val onLongPressReorder: () -> Unit = {
                     performLongPressHaptic()
                     onSetReorderMode(true)
-                },
-                onMoveUp = { onEvent(DashboardUiEvent.MoveHomeModuleUp(moduleType)) },
-                onMoveDown = { onEvent(DashboardUiEvent.MoveHomeModuleDown(moduleType)) },
-                onRemove = { onEvent(DashboardUiEvent.RemoveHomeModule(moduleType)) },
-                onDragStart = {
-                    performLongPressHaptic()
-                    draggedModule = moduleType
-                    draggedOffsetY = 0f
-                },
-                onDragDelta = { delta ->
-                    draggedOffsetY += delta
-                    val visibleItems = listState.layoutInfo.visibleItemsInfo
-                    val currentIdx = displayedModules.indexOf(moduleType)
-                    val currentItem = visibleItems.firstOrNull { it.key == moduleType.name }
-                    if (currentIdx >= 0 && currentItem != null) {
-                        val itemSpacingPx = listState.layoutInfo.mainAxisItemSpacing
-                        if (draggedOffsetY > 0f && currentIdx < displayedModules.lastIndex) {
-                            val nextModule = displayedModules[currentIdx + 1]
-                            val nextItem = visibleItems.firstOrNull { it.key == nextModule.name }
-                            val threshold = (nextItem?.size ?: currentItem.size) / 2f
-                            if (draggedOffsetY > threshold) {
-                                val step = (nextItem?.size ?: currentItem.size) + itemSpacingPx
-                                onEvent(DashboardUiEvent.MoveHomeModule(currentIdx, currentIdx + 1))
-                                draggedOffsetY -= step.toFloat()
+                }
+                when (row) {
+                    is HomeBentoRow.FullRow -> {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .detectModuleLongPress(enabled = true, onLongPress = onLongPressReorder)
+                        ) {
+                            DashboardModuleCardContent(
+                                moduleType = row.module,
+                                uiState = uiState,
+                                currencyFormat = currencyFormat,
+                                isWide = true,
+                                onOpenBillsSheet = { showBillsSheet = true },
+                                onOpenReconcileDialog = onOpenReconcileDialog,
+                                onSelectAnalyticsTab = onSelectAnalyticsTab,
+                                onSelectTransaction = onSelectTransaction,
+                                onRequestPayDebt = onRequestPayDebt,
+                                onRequestDismissAllMissingReceipts = onRequestDismissAllMissingReceipts,
+                                onEvent = onEvent,
+                                onNavigateToAddTransaction = onNavigateToAddTransaction,
+                                onNavigateToDebts = onNavigateToDebts,
+                                onNavigateToSwipeCategorize = onNavigateToSwipeCategorize,
+                                onNavigateToCashFlow = onNavigateToCashFlow,
+                                onNavigateToInvest = onNavigateToInvest,
+                                onNavigateToTravel = onNavigateToTravel,
+                                onNavigateToSnapTravelReceipt = onNavigateToSnapTravelReceipt
+                            )
+                        }
+                    }
+
+                    is HomeBentoRow.BentoPairRow -> {
+                        val isPair = row.right != null
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(IntrinsicSize.Min),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .detectModuleLongPress(enabled = true, onLongPress = onLongPressReorder)
+                            ) {
+                                DashboardModuleCardContent(
+                                    moduleType = row.left,
+                                    uiState = uiState,
+                                    currencyFormat = currencyFormat,
+                                    isWide = !isPair,
+                                    onOpenBillsSheet = { showBillsSheet = true },
+                                    onOpenReconcileDialog = onOpenReconcileDialog,
+                                    onSelectAnalyticsTab = onSelectAnalyticsTab,
+                                    onSelectTransaction = onSelectTransaction,
+                                    onRequestPayDebt = onRequestPayDebt,
+                                    onRequestDismissAllMissingReceipts = onRequestDismissAllMissingReceipts,
+                                    onEvent = onEvent,
+                                    onNavigateToAddTransaction = onNavigateToAddTransaction,
+                                    onNavigateToDebts = onNavigateToDebts,
+                                    onNavigateToSwipeCategorize = onNavigateToSwipeCategorize,
+                                    onNavigateToCashFlow = onNavigateToCashFlow,
+                                    onNavigateToInvest = onNavigateToInvest,
+                                    onNavigateToTravel = onNavigateToTravel,
+                                    onNavigateToSnapTravelReceipt = onNavigateToSnapTravelReceipt,
+                                    modifier = Modifier.fillMaxSize()
+                                )
                             }
-                        } else if (draggedOffsetY < 0f && currentIdx > 0) {
-                            val prevModule = displayedModules[currentIdx - 1]
-                            val prevItem = visibleItems.firstOrNull { it.key == prevModule.name }
-                            val threshold = (prevItem?.size ?: currentItem.size) / 2f
-                            if (-draggedOffsetY > threshold) {
-                                val step = (prevItem?.size ?: currentItem.size) + itemSpacingPx
-                                onEvent(DashboardUiEvent.MoveHomeModule(currentIdx, currentIdx - 1))
-                                draggedOffsetY += step.toFloat()
+                            if (row.right != null) {
+                                Box(
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .fillMaxHeight()
+                                        .detectModuleLongPress(enabled = true, onLongPress = onLongPressReorder)
+                                ) {
+                                    DashboardModuleCardContent(
+                                        moduleType = row.right,
+                                        uiState = uiState,
+                                        currencyFormat = currencyFormat,
+                                        isWide = false,
+                                        onOpenBillsSheet = { showBillsSheet = true },
+                                        onOpenReconcileDialog = onOpenReconcileDialog,
+                                        onSelectAnalyticsTab = onSelectAnalyticsTab,
+                                        onSelectTransaction = onSelectTransaction,
+                                        onRequestPayDebt = onRequestPayDebt,
+                                        onRequestDismissAllMissingReceipts = onRequestDismissAllMissingReceipts,
+                                        onEvent = onEvent,
+                                        onNavigateToAddTransaction = onNavigateToAddTransaction,
+                                        onNavigateToDebts = onNavigateToDebts,
+                                        onNavigateToSwipeCategorize = onNavigateToSwipeCategorize,
+                                        onNavigateToCashFlow = onNavigateToCashFlow,
+                                        onNavigateToInvest = onNavigateToInvest,
+                                        onNavigateToTravel = onNavigateToTravel,
+                                        onNavigateToSnapTravelReceipt = onNavigateToSnapTravelReceipt,
+                                        modifier = Modifier.fillMaxSize()
+                                    )
+                                }
                             }
                         }
                     }
-                },
-                onDragEnd = {
-                    draggedModule = null
-                    draggedOffsetY = 0f
-                },
-                modifier = Modifier
-                    .zIndex(if (isDraggingThis) 1f else 0f)
-                    .then(if (!isDraggingThis) Modifier.animateItem() else Modifier)
-                    .graphicsLayer {
-                        translationY = if (isDraggingThis) draggedOffsetY else 0f
-                    }
-            ) {
-                DashboardModuleCardContent(
-                    moduleType = moduleType,
-                    uiState = uiState,
-                    currencyFormat = currencyFormat,
-                    onOpenReconcileDialog = onOpenReconcileDialog,
-                    onSelectAnalyticsTab = onSelectAnalyticsTab,
-                    onSelectTransaction = onSelectTransaction,
-                    onRequestPayDebt = onRequestPayDebt,
-                    onRequestDismissAllMissingReceipts = onRequestDismissAllMissingReceipts,
-                    onEvent = onEvent,
-                    onNavigateToAddTransaction = onNavigateToAddTransaction,
-                    onNavigateToDebts = onNavigateToDebts,
-                    onNavigateToSwipeCategorize = onNavigateToSwipeCategorize,
-                    onNavigateToCashFlow = onNavigateToCashFlow,
-                    onNavigateToInvest = onNavigateToInvest,
-                    onNavigateToTravel = onNavigateToTravel,
-                    onNavigateToSnapTravelReceipt = onNavigateToSnapTravelReceipt
-                )
+                }
             }
         }
 
@@ -642,6 +782,8 @@ private fun DashboardModuleCardContent(
     moduleType: HomeModuleType,
     uiState: DashboardUiState,
     currencyFormat: NumberFormat,
+    isWide: Boolean,
+    onOpenBillsSheet: () -> Unit,
     onOpenReconcileDialog: () -> Unit,
     onSelectAnalyticsTab: () -> Unit,
     onSelectTransaction: (Transaction) -> Unit,
@@ -654,7 +796,8 @@ private fun DashboardModuleCardContent(
     onNavigateToCashFlow: (Boolean) -> Unit,
     onNavigateToInvest: () -> Unit,
     onNavigateToTravel: () -> Unit,
-    onNavigateToSnapTravelReceipt: () -> Unit
+    onNavigateToSnapTravelReceipt: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
     val today = remember { LocalDate.now() }
     val handleDebtAction: (Debt, LocalDate) -> Unit = { debt, date ->
@@ -680,7 +823,8 @@ private fun DashboardModuleCardContent(
                             onToggleBillPaid = { bill, date -> onEvent(DashboardUiEvent.ToggleBillPaid(bill, date)) },
                             onToggleDebtPaid = handleDebtAction,
                             onNavigateToCashFlow = { onNavigateToCashFlow(false) },
-                            onReconcileCashBalance = onOpenReconcileDialog
+                            onReconcileCashBalance = onOpenReconcileDialog,
+                            modifier = modifier
                         )
                     }
 
@@ -698,61 +842,67 @@ private fun DashboardModuleCardContent(
                     }
 
                     HomeModuleType.CASH_BUFFER_QUICK -> {
-                        CashBufferQuickCard(
+                        CashBufferBentoTile(
                             bufferState = uiState.cashBufferState,
                             currencyFormat = currencyFormat,
                             onReconcile = onOpenReconcileDialog,
-                            onAddTransaction = onNavigateToAddTransaction
+                            onAddTransaction = onNavigateToAddTransaction,
+                            modifier = modifier
                         )
                     }
 
                     HomeModuleType.SAFE_TO_SPEND -> {
                         val hasMonthlyHero = uiState.homeModules.contains(HomeModuleType.MONTHLY_OUTLOOK_HERO)
-                        SafeToSpendHomeCard(
+                        SafeToSpendBentoTile(
                             status = uiState.safeToSpendStatus,
                             currencyFormat = currencyFormat,
+                            isWide = isWide,
                             cashBufferState = if (hasMonthlyHero) null else uiState.cashBufferState,
-                            projectedEndOfMonthBalance = if (hasMonthlyHero) null else uiState.monthlyOutlook.projectedEndOfMonthBalance,
                             onReconcileCashBalance = if (hasMonthlyHero) null else onOpenReconcileDialog,
-                            onClick = { onNavigateToCashFlow(false) }
+                            onClick = { onNavigateToCashFlow(false) },
+                            modifier = modifier
                         )
                     }
 
                     HomeModuleType.BILLS_THIS_CHECK -> {
-                        BillsThisCheckHomeCard(
+                        BillsThisCheckBentoTile(
                             state = uiState.billsThisCheck,
                             currencyFormat = currencyFormat,
+                            isWide = isWide,
+                            onOpenSheet = onOpenBillsSheet,
                             onToggleBillPaid = { bill, date -> onEvent(DashboardUiEvent.ToggleBillPaid(bill, date)) },
                             onToggleDebtPaid = handleDebtAction,
-                            onOpenCashFlow = { onNavigateToCashFlow(false) }
+                            modifier = modifier
                         )
                     }
 
                     HomeModuleType.STOCK_PRICES_PORTFOLIO -> {
-                        StockWatchlistHomeCard(
+                        StockWatchlistBentoTile(
                             state = uiState.stockWatchlistState,
                             currencyFormat = currencyFormat,
+                            isWide = isWide,
                             onRefresh = { onEvent(DashboardUiEvent.RefreshStockPrices()) },
-                            onAddTicker = { ticker -> onEvent(DashboardUiEvent.AddWatchlistTicker(ticker)) },
-                            onOpenInvest = onNavigateToInvest
+                            onOpenInvest = onNavigateToInvest,
+                            modifier = modifier
                         )
                     }
 
                     HomeModuleType.PROJECTED_VALUES -> {
-                        ProjectedValuesHomeCard(
+                        ProjectedValuesBentoTile(
                             state = uiState.projectedValuesState,
                             currencyFormat = currencyFormat,
-                            onOpenInvest = onNavigateToInvest
+                            onOpenInvest = onNavigateToInvest,
+                            modifier = modifier
                         )
                     }
 
                     HomeModuleType.QUICK_STATS_SPEND_DEBT -> {
-                        QuickStatsSpendDebtModule(
+                        QuickStatsBentoTile(
                             monthlySpend = uiState.monthlySpendTotal,
                             totalDebt = uiState.totalDebt,
                             currencyFormat = currencyFormat,
                             onOpenAnalytics = onSelectAnalyticsTab,
-                            onOpenDebts = onNavigateToDebts
+                            modifier = modifier
                         )
                     }
 
@@ -767,11 +917,12 @@ private fun DashboardModuleCardContent(
                     }
 
                     HomeModuleType.DEBT_PROGRESS -> {
-                        DebtFocusHomeCard(
+                        DebtFocusBentoTile(
                             debts = uiState.debts,
                             totalDebt = uiState.totalDebt,
                             currencyFormat = currencyFormat,
-                            onNavigateToDebts = onNavigateToDebts
+                            onNavigateToDebts = onNavigateToDebts,
+                            modifier = modifier
                         )
                     }
 
@@ -781,7 +932,7 @@ private fun DashboardModuleCardContent(
                         } else {
                             uiState.recentTransactions
                         }
-                        RecentActivityModuleCard(
+                        RecentActivityBentoSection(
                             recentTransactions = displayedRecent,
                             currencyFormat = currencyFormat,
                             onViewAll = { onNavigateToCashFlow(true) },
@@ -789,26 +940,30 @@ private fun DashboardModuleCardContent(
                             selectedCategory = uiState.selectedCategory,
                             onClearCategoryFilter = {
                                 uiState.selectedCategory?.let { onEvent(DashboardUiEvent.SelectCategory(it)) }
-                            }
+                            },
+                            modifier = modifier
                         )
                     }
 
                     HomeModuleType.WORK_TRAVEL -> {
-                        WorkTravelHomeCard(
+                        WorkTravelBentoTile(
                             summary = uiState.travelSummary,
                             pinnedInfos = uiState.pinnedTravelInfos,
                             currencyFormat = currencyFormat,
+                            isWide = isWide,
                             onOpenTravel = onNavigateToTravel,
-                            onSnapReceipt = onNavigateToSnapTravelReceipt
+                            onSnapReceipt = onNavigateToSnapTravelReceipt,
+                            modifier = modifier
                         )
                     }
 
                     HomeModuleType.WORK_TIME_CLOCK -> {
-                        WorkTimeClockHomeCard(
+                        WorkTimeClockBentoTile(
                             state = uiState.timeClockState,
+                            isWide = isWide,
                             onPunchShift = { onEvent(DashboardUiEvent.AdvanceShiftPunch) },
-                            onResetActiveShift = { onEvent(DashboardUiEvent.ResetActiveShift) },
-                            onOpenCashFlow = { onNavigateToCashFlow(false) }
+                            onOpenCashFlow = { onNavigateToCashFlow(false) },
+                            modifier = modifier
                         )
                     }
     }
