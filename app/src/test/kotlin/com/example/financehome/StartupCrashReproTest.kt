@@ -19,8 +19,11 @@ import androidx.work.WorkManager
 import com.example.financehome.data.local.AppDatabase
 import com.example.financehome.data.repository.HomeModulesRepository
 import com.example.financehome.domain.HomeModuleType
+import com.example.financehome.domain.PayFrequency
+import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.util.CrashHandler
 import java.io.File
+import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -272,6 +275,51 @@ class StartupCrashReproTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithText("App Crash Diagnostic Report").assertExists()
             composeRule.onNodeWithText("Copy Crash Log").assertExists()
+        }
+    }
+
+    @Test
+    fun cashFlowCalendarBadgeAndTabBackNavigation_workCorrectly() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val anchorDate = LocalDate.now()
+        context.getSharedPreferences("finance_paycheck_prefs", Context.MODE_PRIVATE)
+            .edit()
+            .putString("pay_frequency", "BI_WEEKLY")
+            .putLong("anchor_pay_date_epoch", anchorDate.toEpochDay())
+            .commit()
+
+        val countdown = PaycheckCalculator.calculateThreePaycheckCountdown(anchorDate, PayFrequency.BI_WEEKLY)!!
+
+        ActivityScenario.launch(MainActivity::class.java).use { scenario ->
+            composeRule.waitForIdle()
+
+            // Navigate to Bills & Debt and press Back -> must return to Home tab ("Modules")
+            composeRule.onNodeWithText("Bills & Debt").performClick()
+            composeRule.waitForIdle()
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Modules").assertExists()
+
+            // Navigate to Cash Flow -> verify no bulky 3-Paycheck Months strip in Due This Pay Cycle,
+            // compact number badge in calendar opens info dialog, and Back returns to Home
+            composeRule.onNodeWithText("Cash Flow").performClick()
+            composeRule.waitForIdle()
+            assertEquals(
+                0,
+                composeRule.onAllNodesWithText("3-Paycheck Months:", substring = true).fetchSemanticsNodes().size
+            )
+
+            composeRule.onNodeWithContentDescription("${countdown.monthsRemaining} months until 3-Paycheck month")
+                .performScrollTo()
+                .performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Got it").assertExists()
+            composeRule.onNodeWithText("Got it").performClick()
+            composeRule.waitForIdle()
+
+            scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Modules").assertExists()
         }
     }
 }

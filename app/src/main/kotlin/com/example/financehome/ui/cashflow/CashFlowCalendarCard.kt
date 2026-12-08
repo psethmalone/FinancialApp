@@ -16,6 +16,8 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextDecoration
@@ -27,6 +29,7 @@ import com.example.financehome.data.model.BillOccurrenceEntity
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.isBillPaidForDate
 import com.example.financehome.domain.ObligationType
+import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PayPeriodSchedule
 import com.example.financehome.domain.PaycheckBreakdown
 import com.example.financehome.domain.PaycheckCalculator
@@ -97,6 +100,7 @@ fun CashFlowCalendarCard(
     val threeCheckCountdown = remember(anchorDate, paycheckConfig.frequency) {
         PaycheckCalculator.calculateThreePaycheckCountdown(anchorDate, paycheckConfig.frequency)
     }
+    var showThreeCheckInfoDialog by remember { mutableStateOf(false) }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -121,56 +125,46 @@ fun CashFlowCalendarCard(
                 }) {
                     Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Month")
                 }
-                Text(
-                    text = displayedMonth.format(monthHeaderFormatter),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text(
+                        text = displayedMonth.format(monthHeaderFormatter),
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    if (threeCheckCountdown != null) {
+                        val isActiveOrTarget = threeCheckCountdown.isCurrentMonth || displayedMonth == threeCheckCountdown.targetYearMonth
+                        val pillBg = if (isActiveOrTarget) ColorIncome.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer
+                        val pillFg = if (isActiveOrTarget) ColorIncome else MaterialTheme.colorScheme.onPrimaryContainer
+                        val checkTypeLabel = if (paycheckConfig.frequency == PayFrequency.WEEKLY) "5-Paycheck" else "3-Paycheck"
+                        Surface(
+                            onClick = { showThreeCheckInfoDialog = true },
+                            shape = RoundedCornerShape(10.dp),
+                            color = pillBg,
+                            border = BorderStroke(1.dp, pillFg.copy(alpha = 0.35f)),
+                            modifier = Modifier.semantics {
+                                contentDescription = "${threeCheckCountdown.monthsRemaining} months until $checkTypeLabel month"
+                            }
+                        ) {
+                            Text(
+                                text = "${threeCheckCountdown.monthsRemaining}",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.ExtraBold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = pillFg,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
                 IconButton(onClick = {
                     val next = displayedMonth.plusMonths(1)
                     displayedMonth = next
                     selectedDay = selectedDay?.coerceAtMost(next.lengthOfMonth())
                 }) {
                     Icon(Icons.Default.ChevronRight, contentDescription = "Next Month")
-                }
-            }
-
-            if (threeCheckCountdown != null) {
-                val isViewingTarget = displayedMonth == threeCheckCountdown.targetYearMonth
-                val bannerBg = if (threeCheckCountdown.isCurrentMonth || isViewingTarget) {
-                    ColorIncome.copy(alpha = 0.15f)
-                } else {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f)
-                }
-                val contentColor = if (threeCheckCountdown.isCurrentMonth || isViewingTarget) ColorIncome else MaterialTheme.colorScheme.primary
-                Surface(shape = RoundedCornerShape(10.dp), color = bannerBg, modifier = Modifier.fillMaxWidth()) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Icon(
-                            imageVector = if (threeCheckCountdown.isCurrentMonth || isViewingTarget) Icons.Default.Celebration else Icons.Default.Event,
-                            contentDescription = null,
-                            tint = contentColor,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Column {
-                            Text(
-                                text = when {
-                                    threeCheckCountdown.isCurrentMonth -> "3-Paycheck Month Active!"
-                                    isViewingTarget -> "Viewing 3-Paycheck Month (${threeCheckCountdown.formattedMonth})"
-                                    else -> "Next 3-Paycheck Month: ${threeCheckCountdown.formattedMonth}"
-                                },
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = contentColor
-                            )
-                            Text(
-                                text = "In ${threeCheckCountdown.monthsRemaining} mo (${threeCheckCountdown.daysRemaining}d) • Paydays: ${threeCheckCountdown.payDates.joinToString(", ")}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
                 }
             }
 
@@ -400,6 +394,60 @@ fun CashFlowCalendarCard(
             currencyFormat = currencyFormat,
             onToggleObligationPaid = onToggleObligationPaid,
             onDismiss = { selectedSchedulePeriodIdx = null }
+        )
+    }
+
+    if (showThreeCheckInfoDialog && threeCheckCountdown != null) {
+        val checkTypeLabel = if (paycheckConfig.frequency == PayFrequency.WEEKLY) "5-Paycheck" else "3-Paycheck"
+        val monthsLeft = threeCheckCountdown.monthsRemaining
+        val titleText = when {
+            threeCheckCountdown.isCurrentMonth -> "$checkTypeLabel Month Active!"
+            monthsLeft == 1L -> "1 Month Left"
+            else -> "$monthsLeft Months Left"
+        }
+        AlertDialog(
+            onDismissRequest = { showThreeCheckInfoDialog = false },
+            icon = {
+                Icon(
+                    imageVector = if (threeCheckCountdown.isCurrentMonth) Icons.Default.Celebration else Icons.Default.Event,
+                    contentDescription = null,
+                    tint = if (threeCheckCountdown.isCurrentMonth) ColorIncome else MaterialTheme.colorScheme.primary
+                )
+            },
+            title = { Text(titleText, fontWeight = FontWeight.Bold) },
+            text = {
+                Text(
+                    text = buildString {
+                        if (threeCheckCountdown.isCurrentMonth) {
+                            append("This month (${threeCheckCountdown.formattedMonth}) is a $checkTypeLabel bonus month!")
+                        } else {
+                            append(
+                                "This number shows how many months are left until your next ${checkTypeLabel.lowercase()} month " +
+                                    "(${threeCheckCountdown.formattedMonth}, in ${threeCheckCountdown.daysRemaining} days)."
+                            )
+                        }
+                        append("\n\nScheduled paydays: ${threeCheckCountdown.payDates.joinToString(", ")}")
+                        append("\n\nYour extra paycheck that month has no regular monthly bills assigned.")
+                    },
+                    style = MaterialTheme.typography.bodyMedium
+                )
+            },
+            confirmButton = {
+                if (displayedMonth != threeCheckCountdown.targetYearMonth) {
+                    TextButton(onClick = {
+                        displayedMonth = threeCheckCountdown.targetYearMonth
+                        selectedDay = threeCheckCountdown.payDates.firstOrNull()
+                        showThreeCheckInfoDialog = false
+                    }) {
+                        Text("Jump to ${threeCheckCountdown.formattedMonth}")
+                    }
+                }
+            },
+            dismissButton = {
+                Button(onClick = { showThreeCheckInfoDialog = false }) {
+                    Text("Got it")
+                }
+            }
         )
     }
 }

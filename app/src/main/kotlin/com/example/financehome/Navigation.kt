@@ -149,6 +149,10 @@ fun AppNavigation(
         }
     }
 
+    BackHandler(enabled = !hasActiveOverlay && hasCompletedOnboarding && selectedTab != MainTab.DASHBOARD) {
+        selectedTab = MainTab.DASHBOARD
+    }
+
     // Handle initial tab routing from notifications
     LaunchedEffect(initialTabName) {
         if (!initialTabName.isNullOrBlank()) {
