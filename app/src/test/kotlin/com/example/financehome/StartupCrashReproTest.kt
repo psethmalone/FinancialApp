@@ -97,7 +97,9 @@ class StartupCrashReproTest {
             // Switch to Bills & Debt tab and verify deleting a debt with confirmation works
             composeRule.onNodeWithText("Bills & Debt").performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithContentDescription("Delete Chase Sapphire CC").performClick()
+            composeRule.onNodeWithContentDescription("Options for Chase Sapphire CC").performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Delete Debt").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithText("Delete Debt?").assertExists()
             composeRule.onNodeWithText("Delete").performClick()

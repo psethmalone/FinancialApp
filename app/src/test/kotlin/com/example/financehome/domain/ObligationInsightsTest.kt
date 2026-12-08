@@ -256,4 +256,61 @@ class ObligationInsightsTest {
         assertEquals(112.00, history[1].amount, 0.01)
         assertTrue(history[1].isOccurrenceOnly)
     }
+
+    @Test
+    fun buildDebtPaymentHistory_filtersLinkedDebitsAndSortsNewestFirst() {
+        val debt = Debt("d1", "Chase Card", 2000.0, 1500.0, 0.22, 75.0, DebtType.CREDIT_CARD, 0L)
+        val zone = ZoneId.systemDefault()
+        val olderMs = LocalDate.of(2026, 11, 5).atStartOfDay(zone).toInstant().toEpochMilli()
+        val newerMs = LocalDate.of(2026, 12, 3).atStartOfDay(zone).toInstant().toEpochMilli()
+
+        val txOld = Transaction(
+            id = "tx1",
+            amount = 100.0,
+            merchant = "Chase Card Payment",
+            category = "Debts",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = olderMs,
+            rawNotificationText = null,
+            notes = "Extra $25",
+            isDiscretionary = false,
+            linkedDebtId = "d1"
+        )
+        val txNew = Transaction(
+            id = "tx2",
+            amount = 250.0,
+            merchant = "Chase Card Payment",
+            category = "Debts",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = newerMs,
+            rawNotificationText = null,
+            notes = "Extra $175",
+            isDiscretionary = false,
+            linkedDebtId = "d1"
+        )
+        val txOther = Transaction(
+            id = "tx3",
+            amount = 50.0,
+            merchant = "Other",
+            category = "Debts",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = newerMs,
+            rawNotificationText = null,
+            notes = null,
+            isDiscretionary = false,
+            linkedDebtId = "d_other"
+        )
+
+        val history = ObligationInsightsCalculator.buildDebtPaymentHistory(
+            debts = listOf(debt),
+            transactions = listOf(txOld, txNew, txOther)
+        )["d1"].orEmpty()
+
+        assertEquals(2, history.size)
+        assertEquals(250.0, history[0].amount, 0.01)
+        assertEquals(100.0, history[1].amount, 0.01)
+    }
 }

@@ -529,6 +529,21 @@ object PaycheckCalculator {
     }
 
     /**
+     * Resolves the travel work-week start date containing [targetDate], aligned directly to the
+     * user's configured work pay period (or Sunday–Saturday when no work anchor is explicitly set).
+     */
+    fun defaultTravelWeekStart(
+        config: PaycheckConfig,
+        targetDate: LocalDate = LocalDate.now()
+    ): LocalDate {
+        val period = getActiveWorkPeriod(config, targetDate)
+        return when {
+            config.anchorWorkPeriodStartEpochDay != null -> period.weekStartFor(targetDate)
+            else -> targetDate.with(java.time.temporal.TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
+        }
+    }
+
+    /**
      * Calculates the start date of the pay cycle that includes `currentDate`.
      * If today IS payday, the new cycle starts today.
      * Otherwise, the current cycle started on the payday immediately preceding the upcoming payday.

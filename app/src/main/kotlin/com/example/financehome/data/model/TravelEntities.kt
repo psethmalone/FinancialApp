@@ -35,7 +35,8 @@ data class RefundableExpenseEntity(
     val linkedTransactionId: String? = null,
     val notes: String? = null,
     val createdAtMillis: Long = System.currentTimeMillis(),
-    val receiptImageUri: String? = null
+    val receiptImageUri: String? = null,
+    val yardNumber: String? = null
 )
 
 @Entity(tableName = "travel_info_records")
@@ -50,5 +51,7 @@ data class TravelInfoRecordEntity(
     val secondaryDetails: String,
     val notes: String? = null,
     val isPinned: Boolean = false,
-    val createdAtMillis: Long = System.currentTimeMillis()
+    val createdAtMillis: Long = System.currentTimeMillis(),
+    val tripName: String? = null,
+    val yardNumber: String? = null
 )

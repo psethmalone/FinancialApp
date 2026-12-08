@@ -45,5 +45,6 @@ data class Transaction(
     val linkedDebtId: String? = null,
     val isReimbursable: Boolean = false,
     val reimbursementStatus: String = "NONE",
-    val linkedTravelExpenseId: String? = null
+    val linkedTravelExpenseId: String? = null,
+    val yardNumber: String? = null
 )

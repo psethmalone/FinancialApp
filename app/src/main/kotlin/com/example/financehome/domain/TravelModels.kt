@@ -1,7 +1,12 @@
 package com.example.financehome.domain
 
 import com.example.financehome.data.model.RefundableExpenseEntity
+import com.example.financehome.data.model.Transaction
+import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.data.model.TravelWeekEntity
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
 enum class TravelBonusMode(val label: String, val shortLabel: String) {
     PER_DAY_OUT("Rate per day out", "$/day out"),
@@ -80,13 +85,147 @@ data class PayPeriodTravelCompensation(
     val matchedWeeksCount: Int = 0
 )
 
+data class TravelPayPeriodHistoryGroup(
+    val periodStartEpochDay: Long,
+    val periodEndEpochDay: Long,
+    val periodLabel: String,
+    val weekBreakdowns: List<TravelWeekBreakdown>,
+    val totalDaysOut: Int,
+    val perDiemTotal: Double,
+    val bonusTotal: Double,
+    val combinedTotal: Double,
+    val isAllPaidOut: Boolean
+)
+
+data class TravelSchedulePartition(
+    val activePeriod: WorkPayPeriod = PaycheckCalculator.getActiveWorkPeriod(PaycheckConfig()),
+    val activePeriodLabel: String = "",
+    val activeWeeks: List<TravelWeekBreakdown> = emptyList(),
+    val activePerDiemTotal: Double = 0.0,
+    val activeBonusTotal: Double = 0.0,
+    val activeCombinedTotal: Double = 0.0,
+    val activeDaysOutTotal: Int = 0,
+    val historyGroups: List<TravelPayPeriodHistoryGroup> = emptyList()
+)
+
 object TravelCalculator {
+
+    private val shortDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
+    private val fullDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
+
+    fun formatPeriodRangeLabel(startDate: LocalDate, inclusiveEndDate: LocalDate): String {
+        val startStr = if (startDate.year == inclusiveEndDate.year) {
+            startDate.format(shortDateFormatter)
+        } else {
+            startDate.format(fullDateFormatter)
+        }
+        return "$startStr – ${inclusiveEndDate.format(fullDateFormatter)}"
+    }
+
+    fun partitionWeeksByPayPeriod(
+        weeks: List<TravelWeekEntity>,
+        paycheckConfig: PaycheckConfig,
+        currentDate: LocalDate = LocalDate.now()
+    ): TravelSchedulePartition {
+        val activePeriod = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, currentDate)
+        val activeLabel = formatPeriodRangeLabel(activePeriod.startDate, activePeriod.inclusiveEndDate)
+        val breakdowns = weeks.map { calculateWeekBreakdown(it) }
+
+        val activeList = mutableListOf<TravelWeekBreakdown>()
+        val historyBuckets = linkedMapOf<WorkPayPeriod, MutableList<TravelWeekBreakdown>>()
+
+        breakdowns.forEach { bd ->
+            val weekDate = LocalDate.ofEpochDay(bd.week.weekStartEpochDay)
+            val weekPeriod = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, weekDate)
+            val hasEnded = !weekPeriod.endDate.isAfter(activePeriod.startDate)
+            if (bd.week.isPaidOut || hasEnded) {
+                historyBuckets.getOrPut(weekPeriod) { mutableListOf() }.add(bd)
+            } else {
+                activeList.add(bd)
+            }
+        }
+
+        val sortedActive = activeList.sortedByDescending { it.week.weekStartEpochDay }
+        val sortedHistory = historyBuckets.entries
+            .sortedByDescending { it.key.startDate.toEpochDay() }
+            .map { (period, items) ->
+                val ordered = items.sortedBy { it.week.weekStartEpochDay }
+                val pd = ordered.sumOf { it.perDiemTotal }
+                val bonus = ordered.sumOf { it.weeklyBonusTotal }
+                TravelPayPeriodHistoryGroup(
+                    periodStartEpochDay = period.startDate.toEpochDay(),
+                    periodEndEpochDay = period.endDate.toEpochDay(),
+                    periodLabel = formatPeriodRangeLabel(period.startDate, period.inclusiveEndDate),
+                    weekBreakdowns = ordered,
+                    totalDaysOut = ordered.sumOf { it.clampedDaysOut },
+                    perDiemTotal = pd,
+                    bonusTotal = bonus,
+                    combinedTotal = pd + bonus,
+                    isAllPaidOut = ordered.all { it.week.isPaidOut }
+                )
+            }
+
+        val activePerDiem = sortedActive.sumOf { it.perDiemTotal }
+        val activeBonus = sortedActive.sumOf { it.weeklyBonusTotal }
+
+        return TravelSchedulePartition(
+            activePeriod = activePeriod,
+            activePeriodLabel = activeLabel,
+            activeWeeks = sortedActive,
+            activePerDiemTotal = activePerDiem,
+            activeBonusTotal = activeBonus,
+            activeCombinedTotal = activePerDiem + activeBonus,
+            activeDaysOutTotal = sortedActive.sumOf { it.clampedDaysOut },
+            historyGroups = sortedHistory
+        )
+    }
+
+    fun isVaultEligibleExpenseCategory(category: String): Boolean {
+        val norm = category.trim().lowercase(Locale.US)
+        if (norm.isEmpty()) return false
+        return norm.contains("gas") ||
+            norm.contains("fuel") ||
+            norm.contains("airfare") ||
+            norm.contains("flight") ||
+            norm.contains("laundry")
+    }
+
+    fun hasReceiptAttached(
+        expense: RefundableExpenseEntity,
+        linkedTransaction: Transaction? = null
+    ): Boolean =
+        !expense.receiptImageUri.isNullOrBlank() ||
+            !linkedTransaction?.receiptImageUri.isNullOrBlank() ||
+            linkedTransaction?.hasItemizedReceipt == true
+
+    fun filterReceiptedVaultExpenses(
+        record: TravelInfoRecordEntity,
+        expenses: List<RefundableExpenseEntity>,
+        linkedTransactionsByExpenseId: Map<String, Transaction> = emptyMap()
+    ): List<RefundableExpenseEntity> {
+        val targetTrip = record.tripName?.trim()?.takeIf { it.isNotEmpty() }
+        val targetYard = record.yardNumber?.trim()?.takeIf { it.isNotEmpty() }
+        val fallbackTitle = record.title.trim().takeIf { it.isNotEmpty() }
+
+        return expenses.filter { expense ->
+            val tiedToDeployment = when {
+                targetTrip != null -> expense.tripName.trim().equals(targetTrip, ignoreCase = true)
+                targetYard != null && !expense.yardNumber.isNullOrBlank() ->
+                    expense.yardNumber.trim().equals(targetYard, ignoreCase = true)
+                fallbackTitle != null -> expense.tripName.trim().equals(fallbackTitle, ignoreCase = true)
+                else -> false
+            }
+            if (!tiedToDeployment) return@filter false
+            if (!isVaultEligibleExpenseCategory(expense.category)) return@filter false
+            hasReceiptAttached(expense, linkedTransactionsByExpenseId[expense.id])
+        }.sortedByDescending { it.expenseDateMillis }
+    }
 
     fun calculatePayPeriodCompensation(
         weeks: List<TravelWeekEntity>,
         config: TravelPayConfig,
-        cycleStartDate: java.time.LocalDate? = null,
-        cycleEndDate: java.time.LocalDate? = null
+        cycleStartDate: LocalDate? = null,
+        cycleEndDate: LocalDate? = null
     ): PayPeriodTravelCompensation {
         if (!config.includeActiveTravelIncomeInPaycheck) {
             return PayPeriodTravelCompensation()
@@ -96,6 +235,14 @@ object TravelCalculator {
         val includedWeeks = weeks.filter { week ->
             if (week.isPaidOut || !week.isIncludedInPaycheck) return@filter false
             when {
+                cycleStartEpoch != null && cycleEndEpoch != null -> {
+                    if (week.payPeriodStartEpochDay != null) {
+                        week.payPeriodStartEpochDay == cycleStartEpoch ||
+                            (week.weekStartEpochDay in cycleStartEpoch until cycleEndEpoch)
+                    } else {
+                        week.weekStartEpochDay in cycleStartEpoch until cycleEndEpoch
+                    }
+                }
                 cycleStartEpoch != null && week.payPeriodStartEpochDay != null ->
                     week.payPeriodStartEpochDay == cycleStartEpoch
                 cycleEndEpoch != null ->
@@ -141,9 +288,17 @@ object TravelCalculator {
 
     fun summarize(
         weeks: List<TravelWeekEntity>,
-        expenses: List<RefundableExpenseEntity>
+        expenses: List<RefundableExpenseEntity>,
+        paycheckConfig: PaycheckConfig? = null,
+        currentDate: LocalDate = LocalDate.now()
     ): TravelDashboardSummary {
-        val activeWeeks = weeks.filter { !it.isPaidOut }
+        val activePeriod = paycheckConfig?.let { PaycheckCalculator.getActiveWorkPeriod(it, currentDate) }
+        val activeWeeks = weeks.filter { week ->
+            if (week.isPaidOut) return@filter false
+            if (activePeriod == null) return@filter true
+            val weekPeriod = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, LocalDate.ofEpochDay(week.weekStartEpochDay))
+            weekPeriod.endDate.isAfter(activePeriod.startDate)
+        }
         val activeBreakdowns = activeWeeks.map { calculateWeekBreakdown(it) }
 
         val pending = expenses.filter { it.status == RefundableStatus.PENDING }

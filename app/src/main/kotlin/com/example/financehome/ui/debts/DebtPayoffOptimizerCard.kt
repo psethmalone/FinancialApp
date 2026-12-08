@@ -189,8 +189,9 @@ fun DebtPayoffOptimizerCard(
                         Text(
                             text = "#1 Focus: ${priorityDebtStatus.debt.name}$targetDateStr",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
                         )
                     }
                 }

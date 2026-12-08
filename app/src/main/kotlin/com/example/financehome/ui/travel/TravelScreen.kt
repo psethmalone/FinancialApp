@@ -45,10 +45,13 @@ import com.example.financehome.data.model.RefundableExpenseEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.data.model.TravelWeekEntity
+import com.example.financehome.domain.PaycheckCalculator
+import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.RefundableStatus
 import com.example.financehome.domain.TravelBonusMode
 import com.example.financehome.domain.TravelInfoType
 import com.example.financehome.domain.TravelPayConfig
+import com.example.financehome.domain.TravelSchedulePartition
 import com.example.financehome.domain.TravelWeekBreakdown
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
@@ -57,10 +60,8 @@ import kotlinx.coroutines.launch
 import java.io.File
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
-import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
-import java.time.temporal.TemporalAdjusters
 import java.util.Date
 import java.util.Locale
 import java.util.UUID
@@ -82,11 +83,24 @@ fun TravelScreen(
     val uiState by viewModel.uiState.collectAsState()
     val config = uiState.travelPayConfig
     val summary = uiState.summary
-    val weekBreakdowns = uiState.weekBreakdowns
+    val schedulePartition = uiState.schedulePartition
     val refundableExpenses = uiState.refundableExpenses
     val infoSearchQuery = uiState.infoSearchQuery
     val selectedInfoType = uiState.selectedInfoType
     val filteredInfoRecords = uiState.filteredInfoRecords
+
+    val availableTripNames = remember(refundableExpenses, filteredInfoRecords) {
+        (refundableExpenses.map { it.tripName.trim() } +
+            filteredInfoRecords.mapNotNull { it.tripName?.trim() })
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+    val availableYardNumbers = remember(refundableExpenses, filteredInfoRecords) {
+        (refundableExpenses.mapNotNull { it.yardNumber?.trim() } +
+            filteredInfoRecords.mapNotNull { it.yardNumber?.trim() })
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
 
     var activeTab by remember { mutableStateOf(TravelTab.PER_DIEM_BONUS) }
     var showEditRatesDialog by remember { mutableStateOf(false) }
@@ -94,6 +108,7 @@ fun TravelScreen(
     var showNewWeekDialog by remember { mutableStateOf(false) }
     var showAddRefundableDialog by remember { mutableStateOf(false) }
     var inspectingExpenseId by remember { mutableStateOf<String?>(null) }
+    var inspectingVaultRecordId by remember { mutableStateOf<String?>(null) }
     var reimbursingExpense by remember { mutableStateOf<RefundableExpenseEntity?>(null) }
     var batchReimbursingTarget by remember { mutableStateOf<Triple<String?, Int, Double>?>(null) }
     var refundableFilter by remember { mutableStateOf<String?>(null) }
@@ -178,7 +193,7 @@ fun TravelScreen(
                         .padding(horizontal = 14.dp, vertical = 12.dp),
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
+                    Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
                         Text(
                             text = "ACTIVE EXTRA PAY",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
@@ -192,11 +207,12 @@ fun TravelScreen(
                         Text(
                             text = "${summary.activeWeeksCount} wk • ${summary.activeDaysOutTotal} days out",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2
                         )
                     }
                     Column(
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.weight(1f).padding(start = 6.dp),
                         horizontalAlignment = Alignment.End
                     ) {
                         Text(
@@ -212,7 +228,8 @@ fun TravelScreen(
                         Text(
                             text = "Reimbursed: ${currencyFormat.format(summary.reimbursedTotal)}",
                             style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2
                         )
                     }
                 }
@@ -241,7 +258,7 @@ fun TravelScreen(
                 TravelTab.PER_DIEM_BONUS -> {
                     PerDiemBonusTab(
                         config = config,
-                        weekBreakdowns = weekBreakdowns,
+                        schedulePartition = schedulePartition,
                         currencyFormat = currencyFormat,
                         onEditRates = { showEditRatesDialog = true },
                         onToggleAutoInclude = { checked ->
@@ -322,6 +339,7 @@ fun TravelScreen(
                 TravelTab.VAULT -> {
                     TravelInfoVaultTab(
                         records = filteredInfoRecords,
+                        vaultExpensesByRecordId = uiState.vaultExpensesByRecordId,
                         searchQuery = infoSearchQuery,
                         onSearchQueryChange = {
                             viewModel.onEvent(TravelUiEvent.UpdateInfoSearchQuery(it))
@@ -329,6 +347,9 @@ fun TravelScreen(
                         selectedType = selectedInfoType,
                         onSelectType = {
                             viewModel.onEvent(TravelUiEvent.SelectInfoType(it))
+                        },
+                        onRecordClick = { rec ->
+                            inspectingVaultRecordId = rec.id
                         },
                         onCopy = { label, value ->
                             copyToClipboard(context, label, value)
@@ -366,6 +387,7 @@ fun TravelScreen(
         TravelWeekEditorDialog(
             initialWeek = editingWeek,
             defaultConfig = config,
+            paycheckConfig = uiState.paycheckConfig,
             onDismiss = { showNewWeekDialog = false },
             onSave = { startDate, daysOut, perDiemRate, bonusRate, bonusMode, targetDays, bonusOverride, includeInCheck, isPaidOut, notes ->
                 viewModel.onEvent(
@@ -390,10 +412,12 @@ fun TravelScreen(
 
     if (showAddRefundableDialog) {
         AddRefundableExpenseDialog(
+            availableTripNames = availableTripNames,
+            availableYardNumbers = availableYardNumbers,
             onDismiss = { showAddRefundableDialog = false },
             onCreateCaptureUri = { viewModel.createReceiptCaptureFile() },
             onSavePickedUri = { uri -> viewModel.savePickedImageToInternalStorage(uri) },
-            onSave = { merchant, amount, category, tripName, notes, logBankTx, receiptUri ->
+            onSave = { merchant, amount, category, tripName, yardNumber, notes, logBankTx, receiptUri ->
                 viewModel.onEvent(
                     TravelUiEvent.AddRefundableExpense(
                         merchant = merchant,
@@ -402,7 +426,8 @@ fun TravelScreen(
                         tripName = tripName,
                         notes = notes,
                         alsoLogBankTransaction = logBankTx,
-                        receiptImageUri = receiptUri
+                        receiptImageUri = receiptUri,
+                        yardNumber = yardNumber
                     )
                 )
                 showAddRefundableDialog = false
@@ -425,7 +450,19 @@ fun TravelScreen(
             receiptItems = expenseReceiptItems,
             isScanning = uiState.isScanningReceipt,
             currencyFormat = currencyFormat,
+            availableTripNames = availableTripNames,
+            availableYardNumbers = availableYardNumbers,
             onDismiss = { inspectingExpenseId = null },
+            onUpdateDetails = { tripName, yardNumber, notes ->
+                viewModel.onEvent(
+                    TravelUiEvent.UpdateRefundableExpenseDetails(
+                        expense = inspectingExpense,
+                        tripName = tripName,
+                        yardNumber = yardNumber,
+                        notes = notes
+                    )
+                )
+            },
             onUpdateStatus = { newStatus ->
                 if (newStatus == RefundableStatus.REIMBURSED) {
                     reimbursingExpense = inspectingExpense
@@ -553,11 +590,34 @@ fun TravelScreen(
         )
     }
 
+    val inspectingVaultRecord = remember(inspectingVaultRecordId, filteredInfoRecords) {
+        inspectingVaultRecordId?.let { id -> filteredInfoRecords.firstOrNull { it.id == id } }
+    }
+    if (inspectingVaultRecord != null) {
+        val qualifyingExpenses = uiState.vaultExpensesByRecordId[inspectingVaultRecord.id].orEmpty()
+        TravelVaultRecordDetailSheet(
+            record = inspectingVaultRecord,
+            receiptedDeploymentExpenses = qualifyingExpenses,
+            currencyFormat = currencyFormat,
+            onDismiss = { inspectingVaultRecordId = null },
+            onCopy = { label, value -> copyToClipboard(context, label, value) },
+            onEditRecord = {
+                editingInfoRecord = inspectingVaultRecord
+                showNewInfoDialog = true
+            },
+            onInspectExpense = { expense ->
+                inspectingExpenseId = expense.id
+            }
+        )
+    }
+
     if (showNewInfoDialog) {
         TravelInfoEditorDialog(
             initial = editingInfoRecord,
+            availableTripNames = availableTripNames,
+            availableYardNumbers = availableYardNumbers,
             onDismiss = { showNewInfoDialog = false },
-            onSave = { type, title, provider, conf, ticket, dateText, details, notes, isPinned ->
+            onSave = { type, title, provider, conf, ticket, dateText, details, notes, isPinned, tripName, yardNumber ->
                 viewModel.onEvent(
                     TravelUiEvent.SaveTravelInfoRecord(
                         id = editingInfoRecord?.id,
@@ -569,7 +629,9 @@ fun TravelScreen(
                         travelDateText = dateText,
                         secondaryDetails = details,
                         notes = notes,
-                        isPinned = isPinned
+                        isPinned = isPinned,
+                        tripName = tripName,
+                        yardNumber = yardNumber
                     )
                 )
                 showNewInfoDialog = false
@@ -581,7 +643,7 @@ fun TravelScreen(
 @Composable
 private fun PerDiemBonusTab(
     config: TravelPayConfig,
-    weekBreakdowns: List<TravelWeekBreakdown>,
+    schedulePartition: TravelSchedulePartition,
     currencyFormat: NumberFormat,
     onEditRates: () -> Unit,
     onToggleAutoInclude: (Boolean) -> Unit,
@@ -591,6 +653,8 @@ private fun PerDiemBonusTab(
     onTogglePaidOut: (TravelWeekEntity) -> Unit,
     onDeleteWeek: (TravelWeekEntity) -> Unit
 ) {
+    val expandedHistoryPeriods = remember { mutableStateMapOf<Long, Boolean>() }
+
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
@@ -612,7 +676,7 @@ private fun PerDiemBonusTab(
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                             Text("Default Travel Pay Rates", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleSmall)
                             Text(
                                 "${currencyFormat.format(config.dailyPerDiemRate)}/day per diem • " +
@@ -647,7 +711,55 @@ private fun PerDiemBonusTab(
             }
         }
 
-        if (weekBreakdowns.isEmpty()) {
+        // Active Pay Schedule Banner Card
+        if (schedulePartition.activePeriodLabel.isNotBlank()) {
+            item {
+                Card(
+                    shape = RoundedCornerShape(16.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.25f))
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 12.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                text = "ACTIVE WORK PAY PERIOD",
+                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = schedulePartition.activePeriodLabel,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                            Text(
+                                text = "Per diem & bonus auto-archive to History when period ends",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Column(horizontalAlignment = Alignment.End) {
+                            Text(
+                                text = "+${currencyFormat.format(schedulePartition.activeCombinedTotal)}",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                                color = ColorIncome
+                            )
+                            Text(
+                                text = "${schedulePartition.activeDaysOutTotal} days out",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        if (schedulePartition.activeWeeks.isEmpty()) {
             item {
                 Card(
                     shape = RoundedCornerShape(16.dp),
@@ -656,14 +768,22 @@ private fun PerDiemBonusTab(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(24.dp),
+                            .padding(22.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Icon(Icons.Default.WorkOutline, contentDescription = null, modifier = Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
-                        Text("No travel weeks logged yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                        Icon(Icons.Default.WorkOutline, contentDescription = null, modifier = Modifier.size(34.dp), tint = MaterialTheme.colorScheme.primary)
                         Text(
-                            "Tap \"Log Travel Week\" to track days out, per diem, and your editable weekly bonus.",
+                            text = if (schedulePartition.historyGroups.isEmpty()) {
+                                "No travel weeks logged yet"
+                            } else {
+                                "No active weeks in ${schedulePartition.activePeriodLabel}"
+                            },
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold
+                        )
+                        Text(
+                            "Tap \"Log Travel Week\" to track days out, per diem, and your editable weekly bonus aligned to your work pay period.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -671,147 +791,268 @@ private fun PerDiemBonusTab(
                 }
             }
         } else {
-            items(weekBreakdowns, key = { it.week.id }) { item ->
-                val week = item.week
-                val mode = TravelBonusMode.fromString(week.bonusMode)
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = if (week.isPaidOut) {
-                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
-                        } else {
-                            MaterialTheme.colorScheme.surface
-                        }
-                    ),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+            items(schedulePartition.activeWeeks, key = { it.week.id }) { item ->
+                TravelWeekCard(
+                    item = item,
+                    currencyFormat = currencyFormat,
+                    onAdjustDays = onAdjustDays,
+                    onEditWeek = onEditWeek,
+                    onToggleIncluded = onToggleIncluded,
+                    onTogglePaidOut = onTogglePaidOut,
+                    onDeleteWeek = onDeleteWeek
+                )
+            }
+        }
+
+        // Pay Period History Section (ended pay periods or paid-out weeks)
+        if (schedulePartition.historyGroups.isNotEmpty()) {
+            item {
+                Spacer(modifier = Modifier.height(4.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Icon(
+                            Icons.Default.History,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = "Pay Period History (${schedulePartition.historyGroups.size})",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            schedulePartition.historyGroups.forEachIndexed { index, group ->
+                val isExpanded = expandedHistoryPeriods[group.periodStartEpochDay] ?: (index == 0)
+                item(key = "hist_${group.periodStartEpochDay}") {
+                    Card(
+                        onClick = { expandedHistoryPeriods[group.periodStartEpochDay] = !isExpanded },
+                        shape = RoundedCornerShape(16.dp),
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.4f)),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
                     ) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(week.weekLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                                Text(
-                                    text = "${currencyFormat.format(week.perDiemDailyRate)}/day • Bonus: ${mode.shortLabel}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                                )
-                            }
-                            Text(
-                                text = "+${currencyFormat.format(item.totalExtraIncome)}",
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                color = if (week.isPaidOut) MaterialTheme.colorScheme.outline else ColorIncome
-                            )
-                        }
-
-                        // Days Out quick stepper
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Days Out This Week", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                OutlinedIconButton(
-                                    onClick = { onAdjustDays(week, -1) },
-                                    enabled = week.daysOut > 0,
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(Icons.Default.Remove, contentDescription = "Decrease days out", modifier = Modifier.size(16.dp))
-                                }
-                                Text(
-                                    text = "${item.clampedDaysOut} / 7 days",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
-                                )
-                                OutlinedIconButton(
-                                    onClick = { onAdjustDays(week, 1) },
-                                    enabled = week.daysOut < 7,
-                                    modifier = Modifier.size(32.dp)
-                                ) {
-                                    Icon(Icons.Default.Add, contentDescription = "Increase days out", modifier = Modifier.size(16.dp))
-                                }
-                            }
-                        }
-
-                        // Breakdown row
-                        Surface(
-                            shape = RoundedCornerShape(10.dp),
-                            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(horizontal = 12.dp, vertical = 8.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                Column {
-                                    Text("Per Diem", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
-                                    Text(currencyFormat.format(item.perDiemTotal), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                                }
-                                Column(horizontalAlignment = Alignment.End) {
-                                    Text(
-                                        text = if (week.bonusOverrideAmount != null) "Weekly Bonus (Custom)" else "Weekly Bonus",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (week.bonusOverrideAmount != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
-                                    )
-                                    Text(currencyFormat.format(item.weeklyBonusTotal), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-
-                        if (!week.notes.isNullOrBlank()) {
-                            Text(
-                                text = week.notes,
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-
-                        // Action chips + edit button
-                        Row(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .horizontalScroll(rememberScrollState()),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                            verticalAlignment = Alignment.CenterVertically
+                                .padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            FilterChip(
-                                selected = !week.isPaidOut && week.isIncludedInPaycheck,
-                                onClick = { onToggleIncluded(week) },
-                                label = { Text("In Paycheck") },
-                                leadingIcon = if (!week.isPaidOut && week.isIncludedInPaycheck) {
-                                    { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp)) }
-                                } else null
-                            )
-                            FilterChip(
-                                selected = week.isPaidOut,
-                                onClick = { onTogglePaidOut(week) },
-                                label = { Text(if (week.isPaidOut) "Paid Out" else "Mark Paid") }
-                            )
-                            OutlinedButton(
-                                onClick = { onEditWeek(week) },
-                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Edit Bonus")
-                            }
-                            IconButton(onClick = { onDeleteWeek(week) }) {
-                                Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Travel Week", tint = MaterialTheme.colorScheme.error)
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = group.periodLabel,
+                                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                    Text(
+                                        text = "${group.weekBreakdowns.size} wk • ${group.totalDaysOut} days • " +
+                                            "Per diem ${currencyFormat.format(group.perDiemTotal)} • Bonus ${currencyFormat.format(group.bonusTotal)}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Column(horizontalAlignment = Alignment.End) {
+                                        Text(
+                                            text = "+${currencyFormat.format(group.combinedTotal)}",
+                                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                            color = ColorIncome
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.surface
+                                        ) {
+                                            Text(
+                                                text = if (group.isAllPaidOut) "Paid" else "Ended",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                    Icon(
+                                        imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (isExpanded) "Collapse period" else "Expand period",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }
+                }
+
+                if (isExpanded) {
+                    items(group.weekBreakdowns, key = { "hist_wk_${it.week.id}" }) { item ->
+                        TravelWeekCard(
+                            item = item,
+                            currencyFormat = currencyFormat,
+                            onAdjustDays = onAdjustDays,
+                            onEditWeek = onEditWeek,
+                            onToggleIncluded = onToggleIncluded,
+                            onTogglePaidOut = onTogglePaidOut,
+                            onDeleteWeek = onDeleteWeek
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TravelWeekCard(
+    item: TravelWeekBreakdown,
+    currencyFormat: NumberFormat,
+    onAdjustDays: (TravelWeekEntity, Int) -> Unit,
+    onEditWeek: (TravelWeekEntity) -> Unit,
+    onToggleIncluded: (TravelWeekEntity) -> Unit,
+    onTogglePaidOut: (TravelWeekEntity) -> Unit,
+    onDeleteWeek: (TravelWeekEntity) -> Unit
+) {
+    val week = item.week
+    val mode = TravelBonusMode.fromString(week.bonusMode)
+    Card(
+        shape = RoundedCornerShape(16.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (week.isPaidOut) {
+                MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
+            } else {
+                MaterialTheme.colorScheme.surface
+            }
+        ),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(week.weekLabel, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                    Text(
+                        text = "${currencyFormat.format(week.perDiemDailyRate)}/day • Bonus: ${mode.shortLabel}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Text(
+                    text = "+${currencyFormat.format(item.totalExtraIncome)}",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = if (week.isPaidOut) MaterialTheme.colorScheme.outline else ColorIncome
+                )
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Days Out This Week", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    OutlinedIconButton(
+                        onClick = { onAdjustDays(week, -1) },
+                        enabled = week.daysOut > 0,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Default.Remove, contentDescription = "Decrease days out", modifier = Modifier.size(16.dp))
+                    }
+                    Text(
+                        text = "${item.clampedDaysOut} / 7 days",
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    OutlinedIconButton(
+                        onClick = { onAdjustDays(week, 1) },
+                        enabled = week.daysOut < 7,
+                        modifier = Modifier.size(32.dp)
+                    ) {
+                        Icon(Icons.Default.Add, contentDescription = "Increase days out", modifier = Modifier.size(16.dp))
+                    }
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(10.dp),
+                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column {
+                        Text("Per Diem", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline)
+                        Text(currencyFormat.format(item.perDiemTotal), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                    }
+                    Column(horizontalAlignment = Alignment.End) {
+                        Text(
+                            text = if (week.bonusOverrideAmount != null) "Weekly Bonus (Custom)" else "Weekly Bonus",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (week.bonusOverrideAmount != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                        )
+                        Text(currencyFormat.format(item.weeklyBonusTotal), style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.Bold)
+                    }
+                }
+            }
+
+            if (!week.notes.isNullOrBlank()) {
+                Text(
+                    text = week.notes,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                FilterChip(
+                    selected = !week.isPaidOut && week.isIncludedInPaycheck,
+                    onClick = { onToggleIncluded(week) },
+                    label = { Text("In Paycheck") },
+                    leadingIcon = if (!week.isPaidOut && week.isIncludedInPaycheck) {
+                        { Icon(Icons.Default.Check, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                    } else null
+                )
+                FilterChip(
+                    selected = week.isPaidOut,
+                    onClick = { onTogglePaidOut(week) },
+                    label = { Text(if (week.isPaidOut) "Paid Out" else "Mark Paid") }
+                )
+                OutlinedButton(
+                    onClick = { onEditWeek(week) },
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Edit Bonus")
+                }
+                IconButton(onClick = { onDeleteWeek(week) }) {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Travel Week", tint = MaterialTheme.colorScheme.error)
                 }
             }
         }
@@ -1303,6 +1544,20 @@ private fun RefundableExpensesTab(
                                 )
                             }
 
+                            if (!expense.yardNumber.isNullOrBlank()) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
+                                ) {
+                                    Text(
+                                        text = "Yard #${expense.yardNumber}",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+
                             if (RefundableStatus.isOutstanding(expense.status) && daysWaiting > 0) {
                                 Surface(
                                     shape = RoundedCornerShape(6.dp),
@@ -1402,7 +1657,10 @@ private fun TravelExpenseDetailSheet(
     receiptItems: List<ReceiptItem>,
     isScanning: Boolean,
     currencyFormat: NumberFormat,
+    availableTripNames: List<String>,
+    availableYardNumbers: List<String>,
     onDismiss: () -> Unit,
+    onUpdateDetails: (tripName: String, yardNumber: String?, notes: String?) -> Unit,
     onUpdateStatus: (String) -> Unit,
     onCreateCaptureUri: () -> Pair<File, Uri>,
     onSavePickedUri: suspend (Uri) -> String,
@@ -1420,6 +1678,10 @@ private fun TravelExpenseDetailSheet(
     var showZoomImage by remember { mutableStateOf(false) }
     var showLinkTxDialog by remember { mutableStateOf(false) }
     var showAddItemDialog by remember { mutableStateOf(false) }
+    var showEditDetails by remember { mutableStateOf(false) }
+    var editTripName by remember(expense.tripName) { mutableStateOf(expense.tripName) }
+    var editYardNumber by remember(expense.yardNumber) { mutableStateOf(expense.yardNumber.orEmpty()) }
+    var editNotes by remember(expense.notes) { mutableStateOf(expense.notes.orEmpty()) }
     var tempCameraUri by remember { mutableStateOf<String?>(null) }
 
     val effectiveReceiptUri = expense.receiptImageUri ?: linkedTransaction?.receiptImageUri
@@ -1473,7 +1735,12 @@ private fun TravelExpenseDetailSheet(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "${expense.tripName} • ${expense.category} • ${dateFormat.format(Date(expense.expenseDateMillis))}",
+                        text = listOfNotNull(
+                            expense.tripName,
+                            expense.yardNumber?.let { "Yard #$it" },
+                            expense.category,
+                            dateFormat.format(Date(expense.expenseDateMillis))
+                        ).joinToString(" • "),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1484,6 +1751,37 @@ private fun TravelExpenseDetailSheet(
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        modifier = Modifier.padding(top = 6.dp)
+                    ) {
+                        Surface(
+                            onClick = { showEditDetails = !showEditDetails },
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (!expense.yardNumber.isNullOrBlank()) {
+                                MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
+                            } else {
+                                ColorWarning.copy(alpha = 0.14f)
+                            }
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(13.dp))
+                                Text(
+                                    text = if (!expense.yardNumber.isNullOrBlank()) {
+                                        "Yard #${expense.yardNumber} • Edit Deployment"
+                                    } else {
+                                        "Add Yard # / Deployment"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                            }
+                        }
+                    }
                 }
                 Text(
                     text = currencyFormat.format(expense.amount),
@@ -1493,6 +1791,86 @@ private fun TravelExpenseDetailSheet(
                     ),
                     color = MaterialTheme.colorScheme.primary
                 )
+            }
+
+            if (showEditDetails) {
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = editTripName,
+                            onValueChange = { editTripName = it },
+                            label = { Text("Deployment / Trip Name") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (availableTripNames.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                availableTripNames.forEach { trip ->
+                                    FilterChip(
+                                        selected = editTripName.trim().equals(trip, ignoreCase = true),
+                                        onClick = { editTripName = trip },
+                                        label = { Text(trip) }
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = editYardNumber,
+                            onValueChange = { editYardNumber = it },
+                            label = { Text("Yard Number") },
+                            placeholder = { Text("Required to expense, e.g. 412") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        if (availableYardNumbers.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier.horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                availableYardNumbers.forEach { yard ->
+                                    FilterChip(
+                                        selected = editYardNumber.trim().equals(yard, ignoreCase = true),
+                                        onClick = { editYardNumber = yard },
+                                        label = { Text("Yard #$yard") }
+                                    )
+                                }
+                            }
+                        }
+                        OutlinedTextField(
+                            value = editNotes,
+                            onValueChange = { editNotes = it },
+                            label = { Text("Notes (Optional)") },
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            TextButton(onClick = { showEditDetails = false }) { Text("Cancel") }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Button(onClick = {
+                                onUpdateDetails(
+                                    editTripName.trim().ifBlank { "Work Trip" },
+                                    editYardNumber.trim().ifBlank { null },
+                                    editNotes.trim().ifBlank { null }
+                                )
+                                showEditDetails = false
+                            }) { Text("Save") }
+                        }
+                    }
+                }
             }
 
             // Lifecycle Status Selector
@@ -1929,13 +2307,16 @@ private fun TravelExpenseDetailSheet(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TravelInfoVaultTab(
     records: List<TravelInfoRecordEntity>,
+    vaultExpensesByRecordId: Map<String, List<RefundableExpenseEntity>>,
     searchQuery: String,
     onSearchQueryChange: (String) -> Unit,
     selectedType: TravelInfoType?,
     onSelectType: (TravelInfoType?) -> Unit,
+    onRecordClick: (TravelInfoRecordEntity) -> Unit,
     onCopy: (String, String) -> Unit,
     onTogglePin: (TravelInfoRecordEntity) -> Unit,
     onEditRecord: (TravelInfoRecordEntity) -> Unit,
@@ -1950,7 +2331,7 @@ private fun TravelInfoVaultTab(
             OutlinedTextField(
                 value = searchQuery,
                 onValueChange = onSearchQueryChange,
-                placeholder = { Text("Search airline, ticket #, confirmation, hotel, KTN...") },
+                placeholder = { Text("Search airline, yard #, deployment, PNR, KTN...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     if (searchQuery.isNotBlank()) {
@@ -2000,7 +2381,7 @@ private fun TravelInfoVaultTab(
                         Icon(Icons.Default.FlightTakeoff, contentDescription = null, modifier = Modifier.size(36.dp), tint = MaterialTheme.colorScheme.primary)
                         Text("No saved travel info yet", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                         Text(
-                            "Store airlines, ticket numbers, confirmation/PNR codes, hotel bookings, or Known Traveler Numbers for 1-tap lookup and copy.",
+                            "Store airlines, yard numbers, ticket numbers, confirmation/PNR codes, hotel bookings, or KTNs. Tap any card to view receipted Gas, Airfare & Laundry expenses.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
@@ -2017,7 +2398,9 @@ private fun TravelInfoVaultTab(
                     TravelInfoType.LOYALTY_ID -> Icons.Default.Badge
                     TravelInfoType.OTHER -> Icons.Default.Bookmark
                 }
+                val qualifyingExpenses = vaultExpensesByRecordId[rec.id].orEmpty()
                 Card(
+                    onClick = { onRecordClick(rec) },
                     shape = RoundedCornerShape(16.dp),
                     border = BorderStroke(
                         width = if (rec.isPinned) 1.5.dp else 1.dp,
@@ -2066,6 +2449,47 @@ private fun TravelInfoVaultTab(
                             }
                         }
 
+                        if (!rec.tripName.isNullOrBlank() || !rec.yardNumber.isNullOrBlank()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                rec.tripName?.takeIf { it.isNotBlank() }?.let { trip ->
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                                    ) {
+                                        Text(
+                                            text = "Deployment: $trip",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                                rec.yardNumber?.takeIf { it.isNotBlank() }?.let { yard ->
+                                    Surface(
+                                        shape = RoundedCornerShape(6.dp),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
+                                    ) {
+                                        Text(
+                                            text = "Yard #$yard",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        if (!rec.yardNumber.isNullOrBlank()) {
+                            CopyableFieldRow(
+                                label = "Yard Number",
+                                value = rec.yardNumber,
+                                onCopy = { onCopy("Yard #", rec.yardNumber) }
+                            )
+                        }
                         if (rec.confirmationCode.isNotBlank()) {
                             CopyableFieldRow(
                                 label = "Confirmation / PNR",
@@ -2094,6 +2518,29 @@ private fun TravelInfoVaultTab(
                                 color = MaterialTheme.colorScheme.outline
                             )
                         }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = if (qualifyingExpenses.isNotEmpty()) {
+                                    "${qualifyingExpenses.size} receipted deployment expense(s) (Gas • Airfare • Laundry)"
+                                } else {
+                                    "Tap to view receipted Gas, Airfare & Laundry expenses"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (qualifyingExpenses.isNotEmpty()) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.weight(1f).padding(end = 6.dp)
+                            )
+                            Icon(
+                                Icons.Default.ChevronRight,
+                                contentDescription = "Open deployment receipts",
+                                tint = MaterialTheme.colorScheme.outline,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -2102,7 +2549,7 @@ private fun TravelInfoVaultTab(
 }
 
 @Composable
-private fun CopyableFieldRow(
+internal fun CopyableFieldRow(
     label: String,
     value: String,
     onCopy: () -> Unit
@@ -2227,6 +2674,7 @@ private fun TravelRatesConfigDialog(
 private fun TravelWeekEditorDialog(
     initialWeek: TravelWeekEntity?,
     defaultConfig: TravelPayConfig,
+    paycheckConfig: PaycheckConfig,
     onDismiss: () -> Unit,
     onSave: (
         weekStartDate: LocalDate,
@@ -2241,10 +2689,10 @@ private fun TravelWeekEditorDialog(
         notes: String?
     ) -> Unit
 ) {
-    val defaultMonday = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY))
+    val defaultStart = PaycheckCalculator.defaultTravelWeekStart(paycheckConfig)
     var weekStartDate by remember {
         mutableStateOf(
-            initialWeek?.let { LocalDate.ofEpochDay(it.weekStartEpochDay) } ?: defaultMonday
+            initialWeek?.let { LocalDate.ofEpochDay(it.weekStartEpochDay) } ?: defaultStart
         )
     }
     var daysOut by remember { mutableStateOf(initialWeek?.daysOut ?: 5) }
@@ -2393,15 +2841,18 @@ private fun TravelWeekEditorDialog(
 
 @Composable
 private fun AddRefundableExpenseDialog(
+    availableTripNames: List<String>,
+    availableYardNumbers: List<String>,
     onDismiss: () -> Unit,
     onCreateCaptureUri: () -> Pair<File, Uri>,
     onSavePickedUri: suspend (Uri) -> String,
-    onSave: (String, Double, String, String, String?, Boolean, String?) -> Unit
+    onSave: (String, Double, String, String, String?, String?, Boolean, String?) -> Unit
 ) {
     var merchant by remember { mutableStateOf("") }
     var amountText by remember { mutableStateOf("") }
-    var category by remember { mutableStateOf("Flight") }
-    var tripName by remember { mutableStateOf("") }
+    var category by remember { mutableStateOf("Gas") }
+    var tripName by remember { mutableStateOf(availableTripNames.firstOrNull().orEmpty()) }
+    var yardNumber by remember { mutableStateOf(availableYardNumbers.firstOrNull().orEmpty()) }
     var notes by remember { mutableStateOf("") }
     var logBankTx by remember { mutableStateOf(true) }
     var receiptUri by remember { mutableStateOf<String?>(null) }
@@ -2423,7 +2874,9 @@ private fun AddRefundableExpenseDialog(
         }
     }
 
-    val categories = remember { listOf("Flight", "Hotel", "Rental Car", "Meals", "Mileage", "Supplies", "Work Travel") }
+    val categories = remember {
+        listOf("Gas", "Airfare", "Laundry", "Hotel", "Rental Car", "Meals", "Mileage", "Supplies", "Work Travel")
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -2463,11 +2916,47 @@ private fun AddRefundableExpenseDialog(
                 OutlinedTextField(
                     value = tripName,
                     onValueChange = { tripName = it },
-                    label = { Text("Trip / Job Name") },
+                    label = { Text("Deployment / Trip Name") },
                     placeholder = { Text("Work Trip") },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                if (availableTripNames.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        availableTripNames.forEach { t ->
+                            FilterChip(
+                                selected = tripName.trim().equals(t, ignoreCase = true),
+                                onClick = { tripName = t },
+                                label = { Text(t) }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = yardNumber,
+                    onValueChange = { yardNumber = it },
+                    label = { Text("Yard Number") },
+                    placeholder = { Text("Required to expense, e.g. 412") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (availableYardNumbers.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        availableYardNumbers.forEach { y ->
+                            FilterChip(
+                                selected = yardNumber.trim().equals(y, ignoreCase = true),
+                                onClick = { yardNumber = y },
+                                label = { Text("Yard #$y") }
+                            )
+                        }
+                    }
+                }
                 OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
@@ -2544,6 +3033,7 @@ private fun AddRefundableExpenseDialog(
                             amount,
                             category,
                             tripName.trim().ifBlank { "Work Trip" },
+                            yardNumber.trim().ifBlank { null },
                             notes.trim().ifBlank { null },
                             logBankTx,
                             receiptUri
@@ -2562,8 +3052,10 @@ private fun AddRefundableExpenseDialog(
 @Composable
 private fun TravelInfoEditorDialog(
     initial: TravelInfoRecordEntity?,
+    availableTripNames: List<String>,
+    availableYardNumbers: List<String>,
     onDismiss: () -> Unit,
-    onSave: (TravelInfoType, String, String, String, String, String, String, String?, Boolean) -> Unit
+    onSave: (TravelInfoType, String, String, String, String, String, String, String?, Boolean, String?, String?) -> Unit
 ) {
     var recordType by remember {
         mutableStateOf(initial?.let { TravelInfoType.fromString(it.recordType) } ?: TravelInfoType.FLIGHT)
@@ -2574,6 +3066,8 @@ private fun TravelInfoEditorDialog(
     var ticketNumber by remember { mutableStateOf(initial?.ticketNumber.orEmpty()) }
     var travelDateText by remember { mutableStateOf(initial?.travelDateText.orEmpty()) }
     var secondaryDetails by remember { mutableStateOf(initial?.secondaryDetails.orEmpty()) }
+    var tripName by remember { mutableStateOf(initial?.tripName.orEmpty()) }
+    var yardNumber by remember { mutableStateOf(initial?.yardNumber.orEmpty()) }
     var notes by remember { mutableStateOf(initial?.notes.orEmpty()) }
     var isPinned by remember { mutableStateOf(initial?.isPinned ?: true) }
 
@@ -2642,6 +3136,50 @@ private fun TravelInfoEditorDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
                 OutlinedTextField(
+                    value = tripName,
+                    onValueChange = { tripName = it },
+                    label = { Text("Deployment / Trip Name (Links Vault Receipts)") },
+                    placeholder = { Text("e.g. Chicago Deployment") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (availableTripNames.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        availableTripNames.forEach { t ->
+                            FilterChip(
+                                selected = tripName.trim().equals(t, ignoreCase = true),
+                                onClick = { tripName = t },
+                                label = { Text(t) }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = yardNumber,
+                    onValueChange = { yardNumber = it },
+                    label = { Text("Yard Number (Needed to Expense)") },
+                    placeholder = { Text("e.g. 412") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (availableYardNumbers.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        availableYardNumbers.forEach { y ->
+                            FilterChip(
+                                selected = yardNumber.trim().equals(y, ignoreCase = true),
+                                onClick = { yardNumber = y },
+                                label = { Text("Yard #$y") }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
                     value = notes,
                     onValueChange = { notes = it },
                     label = { Text("Extra Notes (Optional)") },
@@ -2669,10 +3207,12 @@ private fun TravelInfoEditorDialog(
                         travelDateText.trim(),
                         secondaryDetails.trim(),
                         notes.trim().ifBlank { null },
-                        isPinned
+                        isPinned,
+                        tripName.trim().ifBlank { null },
+                        yardNumber.trim().ifBlank { null }
                     )
                 },
-                enabled = title.isNotBlank() || providerName.isNotBlank() || ticketNumber.isNotBlank() || confirmationCode.isNotBlank()
+                enabled = title.isNotBlank() || providerName.isNotBlank() || ticketNumber.isNotBlank() || confirmationCode.isNotBlank() || yardNumber.isNotBlank()
             ) { Text("Save Info") }
         },
         dismissButton = {

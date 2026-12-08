@@ -164,17 +164,17 @@ fun BillDetailBottomSheet(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        SheetStatTile(
+                        DetailStatTile(
                             label = if (status.isPaidThisCycle) "Next Due" else "Due Date",
                             value = status.nextUpcomingDueDate.format(fullDateFormatter),
                             modifier = Modifier.weight(1f)
                         )
-                        SheetStatTile(
+                        DetailStatTile(
                             label = "Per Check",
                             value = currencyFormat.format(status.perPaycheckShare),
                             modifier = Modifier.weight(1f)
                         )
-                        SheetStatTile(
+                        DetailStatTile(
                             label = "Payment Mode",
                             value = if (bill.isAutoPay) "Auto-Pay" else "Manual",
                             modifier = Modifier.weight(1f)
@@ -340,45 +340,12 @@ fun BillDetailBottomSheet(
                 }
 
                 paymentHistory.take(12).forEach { record ->
-                    val diff = record.amount - bill.amount
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
-                            .padding(horizontal = 12.dp, vertical = 10.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = record.date.format(fullDateFormatter),
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
-                            )
-                            Text(
-                                text = record.notes?.takeIf { it.isNotBlank() } ?: record.merchant,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        Column(horizontalAlignment = Alignment.End) {
-                            Text(
-                                text = currencyFormat.format(record.amount),
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
-                                maxLines = 1,
-                                softWrap = false
-                            )
-                            if (abs(diff) > 0.01) {
-                                Text(
-                                    text = (if (diff > 0) "+" else "-") + currencyFormat.format(abs(diff)),
-                                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                    color = if (diff > 0) ColorExpense else ColorIncome
-                                )
-                            }
-                        }
-                    }
+                    ObligationPaymentHistoryRow(
+                        record = record,
+                        referenceAmount = bill.amount,
+                        currencyFormat = currencyFormat,
+                        dateFormatter = fullDateFormatter
+                    )
                 }
             }
         }
@@ -386,9 +353,10 @@ fun BillDetailBottomSheet(
 }
 
 @Composable
-private fun SheetStatTile(
+fun DetailStatTile(
     label: String,
     value: String,
+    valueColor: androidx.compose.ui.graphics.Color = MaterialTheme.colorScheme.onSurface,
     modifier: Modifier = Modifier
 ) {
     Surface(
@@ -406,9 +374,58 @@ private fun SheetStatTile(
             Text(
                 text = value,
                 style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                color = valueColor,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
+fun ObligationPaymentHistoryRow(
+    record: BillPaymentRecord,
+    referenceAmount: Double,
+    currencyFormat: NumberFormat,
+    dateFormatter: DateTimeFormatter
+) {
+    val diff = record.amount - referenceAmount
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Text(
+                text = record.date.format(dateFormatter),
+                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
+            )
+            Text(
+                text = record.notes?.takeIf { it.isNotBlank() } ?: record.merchant,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
             )
+        }
+        Column(horizontalAlignment = Alignment.End) {
+            Text(
+                text = currencyFormat.format(record.amount),
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                maxLines = 1,
+                softWrap = false
+            )
+            if (abs(diff) > 0.01) {
+                Text(
+                    text = (if (diff > 0) "+" else "-") + currencyFormat.format(abs(diff)),
+                    style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                    color = if (diff > 0) ColorExpense else ColorIncome
+                )
+            }
         }
     }
 }

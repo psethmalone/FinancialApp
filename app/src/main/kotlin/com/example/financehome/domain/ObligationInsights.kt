@@ -50,7 +50,7 @@ data class DebtCycleStatus(
     val isPriorityTarget: Boolean
 )
 
-data class BillPaymentRecord(
+data class ObligationPaymentRecord(
     val id: String,
     val amount: Double,
     val date: LocalDate,
@@ -59,6 +59,8 @@ data class BillPaymentRecord(
     val notes: String?,
     val isOccurrenceOnly: Boolean = false
 )
+
+typealias BillPaymentRecord = ObligationPaymentRecord
 
 data class ObligationsSummaryInsights(
     val totalMonthlyBillsNormalized: Double = 0.0,
@@ -434,6 +436,35 @@ object ObligationInsightsCalculator {
                 .sortedByDescending { it.timestampMillis }
 
             bill.id to combined
+        }
+    }
+
+    fun buildDebtPaymentHistory(
+        debts: List<Debt>,
+        transactions: List<Transaction>
+    ): Map<String, List<ObligationPaymentRecord>> {
+        val zone = ZoneId.systemDefault()
+        val debtIds = debts.map { it.id }.toSet()
+        val byDebtId = transactions
+            .filter { tx -> tx.type == TransactionType.DEBIT && !tx.linkedDebtId.isNullOrBlank() && debtIds.contains(tx.linkedDebtId) }
+            .groupBy { it.linkedDebtId!! }
+
+        return debts.associate { debt ->
+            val records = byDebtId[debt.id].orEmpty()
+                .map { tx ->
+                    val txDate = Instant.ofEpochMilli(tx.timestampMillis).atZone(zone).toLocalDate()
+                    ObligationPaymentRecord(
+                        id = "tx_${tx.id}",
+                        amount = tx.amount,
+                        date = txDate,
+                        timestampMillis = tx.timestampMillis,
+                        merchant = tx.merchant,
+                        notes = tx.notes,
+                        isOccurrenceOnly = false
+                    )
+                }
+                .sortedByDescending { it.timestampMillis }
+            debt.id to records
         }
     }
 

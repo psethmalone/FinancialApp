@@ -7,8 +7,10 @@ import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.RefundableExpenseEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.data.repository.BillRepository
 import com.example.financehome.data.repository.ReceiptRepository
 import com.example.financehome.data.repository.TravelRepository
+import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.RefundableStatus
 import com.example.financehome.domain.TravelCalculator
 import com.example.financehome.domain.TravelInfoType
@@ -21,6 +23,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.flowOn
 import kotlinx.coroutines.flow.stateIn
@@ -29,10 +32,23 @@ import java.io.File
 import javax.inject.Inject
 
 @HiltViewModel
-class TravelViewModel @Inject constructor(
+class TravelViewModel private constructor(
     private val travelRepo: TravelRepository,
-    private val receiptRepo: ReceiptRepository
+    private val receiptRepo: ReceiptRepository,
+    private val paycheckConfigFlow: Flow<PaycheckConfig>
 ) : ViewModel() {
+
+    @Inject
+    constructor(
+        travelRepo: TravelRepository,
+        receiptRepo: ReceiptRepository,
+        billRepo: BillRepository
+    ) : this(travelRepo, receiptRepo, billRepo.paycheckConfig)
+
+    constructor(
+        travelRepo: TravelRepository,
+        receiptRepo: ReceiptRepository
+    ) : this(travelRepo, receiptRepo, flowOf(PaycheckConfig()))
 
     private val infoSearchQuery = MutableStateFlow("")
     private val selectedInfoType = MutableStateFlow<TravelInfoType?>(null)
@@ -53,10 +69,19 @@ class TravelViewModel @Inject constructor(
                 rec.ticketNumber.contains(trimmed, ignoreCase = true) ||
                 rec.travelDateText.contains(trimmed, ignoreCase = true) ||
                 rec.secondaryDetails.contains(trimmed, ignoreCase = true) ||
+                (rec.tripName?.contains(trimmed, ignoreCase = true) == true) ||
+                (rec.yardNumber?.contains(trimmed, ignoreCase = true) == true) ||
                 (rec.notes?.contains(trimmed, ignoreCase = true) == true)
             matchesType && matchesQuery
         }
         Triple(query, typeFilter, filtered)
+    }
+
+    private val configsFlow = combine(
+        travelRepo.travelPayConfig,
+        paycheckConfigFlow
+    ) { travelCfg, payCfg ->
+        travelCfg to payCfg
     }
 
     private val transactionsGroupFlow = combine(
@@ -69,19 +94,24 @@ class TravelViewModel @Inject constructor(
 
     val uiState: StateFlow<TravelUiState> =
         combine(
-            travelRepo.travelPayConfig,
+            configsFlow,
             travelRepo.travelWeeks,
             travelRepo.refundableExpenses,
             recordsFilterFlow,
             transactionsGroupFlow
-        ) { config, weeks, expenses, recordState, txGroup ->
-            val summary = TravelCalculator.summarize(weeks, expenses)
+        ) { configPair, weeks, expenses, recordState, txGroup ->
+            val (config, payConfig) = configPair
+            val summary = TravelCalculator.summarize(weeks, expenses, payConfig)
+            val schedulePartition = TravelCalculator.partitionWeeksByPayPeriod(weeks, payConfig)
             val (allTxs, reimbTxs, scanning) = txGroup
             val txById = allTxs.associateBy { it.id }
             val linkedExpenseIds = expenses.mapNotNull { it.linkedTransactionId }.toSet()
             val linkedMap = expenses.mapNotNull { exp ->
                 exp.linkedTransactionId?.let { txId -> txById[txId]?.let { exp.id to it } }
             }.toMap()
+            val vaultExpensesMap = recordState.third.associate { rec ->
+                rec.id to TravelCalculator.filterReceiptedVaultExpenses(rec, expenses, linkedMap)
+            }
             val unlinkedReimb = reimbTxs.filter { tx ->
                 tx.type == TransactionType.DEBIT &&
                     tx.linkedTravelExpenseId == null &&
@@ -93,13 +123,16 @@ class TravelViewModel @Inject constructor(
 
             TravelUiState(
                 travelPayConfig = config,
+                paycheckConfig = payConfig,
                 summary = summary,
                 weekBreakdowns = weeks.map { TravelCalculator.calculateWeekBreakdown(it) },
+                schedulePartition = schedulePartition,
                 refundableExpenses = expenses,
                 reimbursableTransactions = reimbTxs,
                 unlinkedReimbursableTransactions = unlinkedReimb,
                 candidateTransactionsForLinking = candidateDebits,
                 linkedTransactionsByExpenseId = linkedMap,
+                vaultExpensesByRecordId = vaultExpensesMap,
                 isScanningReceipt = scanning,
                 infoSearchQuery = recordState.first,
                 selectedInfoType = recordState.second,
@@ -156,6 +189,7 @@ class TravelViewModel @Inject constructor(
                 )
             }
             is TravelUiEvent.SaveTravelWeek -> viewModelScope.launch {
+                val activePayConfig = paycheckConfigFlow.first()
                 travelRepo.saveTravelWeek(
                     id = event.id,
                     weekStartDate = event.weekStartDate,
@@ -167,7 +201,8 @@ class TravelViewModel @Inject constructor(
                     bonusOverrideAmount = event.bonusOverrideAmount,
                     isIncludedInPaycheck = event.isIncludedInPaycheck,
                     isPaidOut = event.isPaidOut,
-                    notes = event.notes
+                    notes = event.notes,
+                    paycheckConfig = activePayConfig
                 )
             }
             is TravelUiEvent.AdjustWeekDaysOut -> viewModelScope.launch {
@@ -190,7 +225,8 @@ class TravelViewModel @Inject constructor(
                     tripName = event.tripName,
                     notes = event.notes,
                     alsoLogBankTransaction = event.alsoLogBankTransaction,
-                    receiptImageUri = event.receiptImageUri
+                    receiptImageUri = event.receiptImageUri,
+                    yardNumber = event.yardNumber
                 )
                 if (!event.receiptImageUri.isNullOrBlank()) {
                     isScanningReceipt.value = true
@@ -201,6 +237,14 @@ class TravelViewModel @Inject constructor(
                         isScanningReceipt.value = false
                     }
                 }
+            }
+            is TravelUiEvent.UpdateRefundableExpenseDetails -> viewModelScope.launch {
+                travelRepo.updateRefundableExpenseDetails(
+                    expense = event.expense,
+                    tripName = event.tripName,
+                    yardNumber = event.yardNumber,
+                    notes = event.notes
+                )
             }
             is TravelUiEvent.UpdateRefundableStatus -> viewModelScope.launch {
                 travelRepo.updateRefundableStatus(
@@ -281,7 +325,9 @@ class TravelViewModel @Inject constructor(
                     travelDateText = event.travelDateText,
                     secondaryDetails = event.secondaryDetails,
                     notes = event.notes,
-                    isPinned = event.isPinned
+                    isPinned = event.isPinned,
+                    tripName = event.tripName,
+                    yardNumber = event.yardNumber
                 )
             }
             is TravelUiEvent.ToggleTravelInfoPinned -> viewModelScope.launch {

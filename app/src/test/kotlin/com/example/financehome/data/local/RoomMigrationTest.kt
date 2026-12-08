@@ -163,4 +163,30 @@ class RoomMigrationTest {
             statements.any { it.contains("ALTER TABLE travel_weeks ADD COLUMN payPeriodStartEpochDay INTEGER") }
         )
     }
+
+    @Test
+    fun testMigration16To17AddsYardNumberAndVaultTripName() {
+        val recorder = RecordingDatabase()
+        val db = recorder.createProxy()
+
+        AppDatabase.MIGRATION_16_17.migrate(db)
+
+        val statements = recorder.executedSql
+        assertTrue(
+            "Must add yardNumber to transactions",
+            statements.any { it.contains("ALTER TABLE transactions ADD COLUMN yardNumber TEXT") }
+        )
+        assertTrue(
+            "Must add yardNumber to refundable_expenses",
+            statements.any { it.contains("ALTER TABLE refundable_expenses ADD COLUMN yardNumber TEXT") }
+        )
+        assertTrue(
+            "Must add tripName to travel_info_records",
+            statements.any { it.contains("ALTER TABLE travel_info_records ADD COLUMN tripName TEXT") }
+        )
+        assertTrue(
+            "Must add yardNumber to travel_info_records",
+            statements.any { it.contains("ALTER TABLE travel_info_records ADD COLUMN yardNumber TEXT") }
+        )
+    }
 }

@@ -156,22 +156,17 @@ class DebtsViewModel @Inject constructor(
         val (wConfig, punches) = wagePair
         val currentDate = LocalDate.now()
         val nowMillis = System.currentTimeMillis()
-        val cycle = PaycheckCalculator.getActivePayCycle(
-            anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay),
-            frequency = pConfig.frequency,
-            currentDate = currentDate
-        )
+        val workPeriod = PaycheckCalculator.getActiveWorkPeriod(pConfig, currentDate)
         val travelComp = TravelCalculator.calculatePayPeriodCompensation(
             weeks = travelPair.first,
             config = travelPair.second,
-            cycleStartDate = cycle.startDate,
-            cycleEndDate = cycle.endDate
+            cycleStartDate = workPeriod.startDate,
+            cycleEndDate = workPeriod.endDate
         )
         val activeShift = punches.firstOrNull { ShiftStatus.fromString(it.status) != ShiftStatus.CLOCKED_OUT }
         val todayEpoch = currentDate.toEpochDay()
         val todayWorkedHours = (punches.filter { it.shiftDateEpochDay == todayEpoch }
             .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0).roundToInt() / 100.0
-        val workPeriod = PaycheckCalculator.getActiveWorkPeriod(pConfig, currentDate)
         val cycleStartEpoch = workPeriod.startDate.toEpochDay()
         val cycleEndEpoch = workPeriod.endDate.toEpochDay()
         val cycleWorkedHours = (punches.filter { it.shiftDateEpochDay in cycleStartEpoch until cycleEndEpoch }
@@ -350,6 +345,10 @@ class DebtsViewModel @Inject constructor(
                 occurrences = ob.occurrences,
                 transactions = allTxs
             )
+            val debtPaymentHistory = ObligationInsightsCalculator.buildDebtPaymentHistory(
+                debts = ob.debts,
+                transactions = allTxs
+            )
 
             DebtsCashFlowUiState(
                 debts = ob.debts,
@@ -363,6 +362,7 @@ class DebtsViewModel @Inject constructor(
                 debtStatuses = debtStatuses,
                 obligationsSummary = obligationsSummary,
                 billPaymentHistory = billPaymentHistory,
+                debtPaymentHistory = debtPaymentHistory,
                 totalMonthlyBills = ob.totalMonthlyBills,
                 totalMonthlyDebtMinimums = ob.totalMonthlyDebtMinimums,
                 totalMonthlyFixedNut = ob.totalMonthlyFixedNut,

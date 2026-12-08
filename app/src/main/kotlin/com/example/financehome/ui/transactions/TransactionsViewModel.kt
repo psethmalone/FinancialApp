@@ -213,6 +213,7 @@ class TransactionsViewModel @Inject constructor(
         viewModelScope.launch {
             val transactionId = UUID.randomUUID().toString()
             val effectiveReimbursable = event.isReimbursable && event.type == TransactionType.DEBIT
+            val cleanYard = event.yardNumber?.trim()?.ifEmpty { null }?.takeIf { effectiveReimbursable }
             val transaction = Transaction(
                 id = transactionId,
                 amount = event.amount,
@@ -231,14 +232,16 @@ class TransactionsViewModel @Inject constructor(
                 linkedBillId = event.linkedBillId,
                 linkedDebtId = event.linkedDebtId,
                 isReimbursable = effectiveReimbursable,
-                reimbursementStatus = if (effectiveReimbursable) com.example.financehome.domain.RefundableStatus.PENDING else com.example.financehome.domain.RefundableStatus.NONE
+                reimbursementStatus = if (effectiveReimbursable) com.example.financehome.domain.RefundableStatus.PENDING else com.example.financehome.domain.RefundableStatus.NONE,
+                yardNumber = cleanYard
             )
             transactionRepo.insertTransaction(transaction)
             if (effectiveReimbursable) {
                 travelRepo.syncTransactionReimbursableFlag(
                     transaction = transaction,
                     isReimbursable = true,
-                    tripName = event.tripName.trim().ifBlank { "Work Trip" }
+                    tripName = event.tripName.trim().ifBlank { "Work Trip" },
+                    yardNumber = cleanYard
                 )
             }
 

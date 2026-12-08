@@ -4,11 +4,13 @@ import com.example.financehome.data.model.RefundableExpenseEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.data.model.TravelWeekEntity
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.DayOfWeek
 import java.time.LocalDate
 import java.time.ZoneId
 
@@ -216,5 +218,189 @@ class TravelModelsTest {
         assertEquals(550.0, breakdown.travelCompensationTotal, 0.01)
         // combinedAnticipatedPayout = regular + OT + holiday + per diem + bonus = 2375 + 550 = 2925
         assertEquals(2925.0, breakdown.combinedAnticipatedPayout, 0.01)
+    }
+
+    @Test
+    fun defaultTravelWeekStart_alignsToWorkPayScheduleInsteadOfMonday() {
+        // Payday Friday Mar 20, bi-weekly Sun-Sat work schedule starting Sun Mar 8 -> Mar 8..Mar 21
+        val anchorPayDate = LocalDate.of(2026, 3, 27)
+        val sunSatStart = PaycheckCalculator.suggestWorkPeriodStart(
+            anchorPayDate = anchorPayDate,
+            frequency = PayFrequency.BI_WEEKLY,
+            weekEndDay = DayOfWeek.SATURDAY
+        )
+        assertEquals(DayOfWeek.SUNDAY, sunSatStart.dayOfWeek)
+
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            anchorPayDateEpochDay = anchorPayDate.toEpochDay(),
+            anchorWorkPeriodStartEpochDay = sunSatStart.toEpochDay()
+        )
+        val wednesdayWeek1 = sunSatStart.plusDays(3)
+        val thursdayWeek2 = sunSatStart.plusDays(11)
+
+        assertEquals(sunSatStart, PaycheckCalculator.defaultTravelWeekStart(config, wednesdayWeek1))
+        assertEquals(sunSatStart.plusDays(7), PaycheckCalculator.defaultTravelWeekStart(config, thursdayWeek2))
+    }
+
+    @Test
+    fun partitionWeeksByPayPeriod_movesEndedPeriodsToHistoryAndExcludesFromActive() {
+        val period1Start = LocalDate.of(2026, 11, 22) // Sun Nov 22 - Sat Dec 5
+        val period2Start = LocalDate.of(2026, 12, 6)  // Sun Dec 6 - Sat Dec 19
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            anchorPayDateEpochDay = LocalDate.of(2026, 12, 25).toEpochDay(),
+            anchorWorkPeriodStartEpochDay = period1Start.toEpochDay()
+        )
+
+        val endedPeriodWeek = TravelWeekEntity(
+            id = "w-ended",
+            weekStartEpochDay = period1Start.plusDays(7).toEpochDay(),
+            weekLabel = "Nov 29 – Dec 5",
+            daysOut = 5,
+            perDiemDailyRate = 60.0,
+            weeklyBonusRate = 50.0,
+            bonusMode = TravelBonusMode.PER_DAY_OUT.name,
+            targetDaysForFullBonus = 5,
+            isPaidOut = false
+        )
+        val activePeriodWeek = TravelWeekEntity(
+            id = "w-active",
+            weekStartEpochDay = period2Start.toEpochDay(),
+            weekLabel = "Dec 6 – Dec 12",
+            daysOut = 4,
+            perDiemDailyRate = 60.0,
+            weeklyBonusRate = 50.0,
+            bonusMode = TravelBonusMode.PER_DAY_OUT.name,
+            targetDaysForFullBonus = 5,
+            isPaidOut = false
+        )
+
+        // Evaluated on Dec 8 (inside Period 2): Period 1 has ended and must move to History automatically
+        val today = LocalDate.of(2026, 12, 8)
+        val partition = TravelCalculator.partitionWeeksByPayPeriod(
+            weeks = listOf(endedPeriodWeek, activePeriodWeek),
+            paycheckConfig = config,
+            currentDate = today
+        )
+        assertEquals(1, partition.activeWeeks.size)
+        assertEquals("w-active", partition.activeWeeks.first().week.id)
+        assertEquals(440.0, partition.activeCombinedTotal, 0.001)
+        assertEquals(1, partition.historyGroups.size)
+        assertEquals(period1Start.toEpochDay(), partition.historyGroups.first().periodStartEpochDay)
+        assertEquals(550.0, partition.historyGroups.first().combinedTotal, 0.001)
+        assertFalse(partition.historyGroups.first().isAllPaidOut)
+
+        val summary = TravelCalculator.summarize(
+            weeks = listOf(endedPeriodWeek, activePeriodWeek),
+            expenses = emptyList(),
+            paycheckConfig = config,
+            currentDate = today
+        )
+        assertEquals(1, summary.activeWeeksCount)
+        assertEquals(440.0, summary.activeExtraIncomeTotal, 0.001)
+    }
+
+    @Test
+    fun filterReceiptedVaultExpenses_returnsOnlyGasAirfareLaundryWithReceiptsForDeployment() {
+        val vaultRecord = TravelInfoRecordEntity(
+            id = "vault-1",
+            recordType = TravelInfoType.FLIGHT.name,
+            title = "ORD to DFW",
+            providerName = "American Airlines",
+            confirmationCode = "AA1122",
+            ticketNumber = "001999",
+            travelDateText = "Dec 7",
+            secondaryDetails = "Seat 12A",
+            tripName = "Dallas Yard Deployment",
+            yardNumber = "412"
+        )
+
+        val matchingGasWithReceipt = RefundableExpenseEntity(
+            id = "exp-gas",
+            merchant = "Shell",
+            amount = 54.0,
+            category = "Gas & Fuel",
+            tripName = "Dallas Yard Deployment",
+            expenseDateMillis = 1000L,
+            status = RefundableStatus.PENDING,
+            receiptImageUri = "file:///receipt_gas.jpg",
+            yardNumber = "412"
+        )
+        val matchingAirfareWithLinkedTxReceipt = RefundableExpenseEntity(
+            id = "exp-air",
+            merchant = "American Airlines",
+            amount = 380.0,
+            category = "Airfare",
+            tripName = "Dallas Yard Deployment",
+            expenseDateMillis = 2000L,
+            status = RefundableStatus.SUBMITTED,
+            linkedTransactionId = "tx-air",
+            yardNumber = "412"
+        )
+        val matchingLaundryWithReceipt = RefundableExpenseEntity(
+            id = "exp-laundry",
+            merchant = "Cleaners Express",
+            amount = 24.0,
+            category = "Laundry",
+            tripName = "Dallas Yard Deployment",
+            expenseDateMillis = 3000L,
+            status = RefundableStatus.PENDING,
+            receiptImageUri = "file:///receipt_laundry.jpg",
+            yardNumber = "412"
+        )
+        val gasWithoutReceipt = matchingGasWithReceipt.copy(
+            id = "exp-gas-no-receipt",
+            receiptImageUri = null
+        )
+        val hotelWithReceiptExcludedCategory = RefundableExpenseEntity(
+            id = "exp-hotel",
+            merchant = "Marriott",
+            amount = 290.0,
+            category = "Hotel",
+            tripName = "Dallas Yard Deployment",
+            expenseDateMillis = 4000L,
+            status = RefundableStatus.PENDING,
+            receiptImageUri = "file:///receipt_hotel.jpg",
+            yardNumber = "412"
+        )
+        val differentDeploymentGas = matchingGasWithReceipt.copy(
+            id = "exp-other-trip",
+            tripName = "Chicago Conf",
+            yardNumber = "999"
+        )
+
+        val linkedTx = Transaction(
+            id = "tx-air",
+            amount = 380.0,
+            merchant = "American Airlines",
+            category = "Airfare",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = 2000L,
+            rawNotificationText = null,
+            notes = null,
+            isDiscretionary = false,
+            receiptImageUri = "file:///tx_receipt_air.jpg",
+            noReceiptNeeded = false
+        )
+
+        val result = TravelCalculator.filterReceiptedVaultExpenses(
+            record = vaultRecord,
+            expenses = listOf(
+                matchingGasWithReceipt,
+                matchingAirfareWithLinkedTxReceipt,
+                matchingLaundryWithReceipt,
+                gasWithoutReceipt,
+                hotelWithReceiptExcludedCategory,
+                differentDeploymentGas
+            ),
+            linkedTransactionsByExpenseId = mapOf("exp-air" to linkedTx)
+        )
+
+        assertEquals(setOf("exp-gas", "exp-air", "exp-laundry"), result.map { it.id }.toSet())
+        assertTrue(result.none { it.id == "exp-gas-no-receipt" })
+        assertTrue(result.none { it.id == "exp-hotel" })
+        assertTrue(result.none { it.id == "exp-other-trip" })
     }
 }

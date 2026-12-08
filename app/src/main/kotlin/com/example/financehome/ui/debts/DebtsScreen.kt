@@ -253,234 +253,99 @@ fun DebtsScreen(
                     }
                 }
 
-                when (activeFilter) {
-                    ObligationFilter.ALL -> {
-                        if (allObligations.isEmpty()) {
-                            item { EmptyAllObligationsCard(onAddObligation = { showAddObligationChoiceDialog = true }) }
-                        } else {
-                            val activeItems = allObligations.filter { !it.isPaidOrSettled }
-                            val settledItems = allObligations.filter { it.isPaidOrSettled }
-
-                            items(activeItems, key = { it.id }) { item ->
-                                when (item) {
-                                    is UnifiedObligation.BillObligation -> BillCardItem(
-                                        status = item.status,
-                                        currencyFormat = currencyFormat,
-                                        onClick = { selectedBillIdForSheet = item.status.bill.id },
-                                        onTogglePaid = {
-                                            viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.status.bill, item.status.actionTargetDate))
-                                        },
-                                        onPayBill = { billStatusToPay = item.status },
-                                        onEdit = { billToEdit = item.status.bill },
-                                        onDelete = { billToDelete = item.status.bill }
-                                    )
-                                    is UnifiedObligation.DebtObligation -> DebtCardItem(
-                                        status = item.status,
-                                        activeStrategy = uiState.selectedPayoffStrategy,
-                                        currencyFormat = currencyFormat,
-                                        onClick = { onDebtSelected(item.status.debt) },
-                                        onEdit = { debtToEdit = item.status.debt },
-                                        onPay = { debtToPay = item.status.debt },
-                                        onTogglePaid = {
-                                            viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.status.debt, item.status.actionTargetDate))
-                                        },
-                                        onDelete = { debtToDelete = item.status.debt }
-                                    )
-                                }
-                            }
-
-                            if (settledItems.isNotEmpty()) {
-                                item(key = "settled_header_all") {
-                                    SettledGroupHeader(
-                                        count = settledItems.size,
-                                        expanded = showSettledSection,
-                                        onToggle = { showSettledSection = !showSettledSection }
-                                    )
-                                }
-                                if (showSettledSection) {
-                                    items(settledItems, key = { it.id }) { item ->
-                                        when (item) {
-                                            is UnifiedObligation.BillObligation -> BillCardItem(
-                                                status = item.status,
-                                                currencyFormat = currencyFormat,
-                                                onClick = { selectedBillIdForSheet = item.status.bill.id },
-                                                onTogglePaid = {
-                                                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.status.bill, item.status.actionTargetDate))
-                                                },
-                                                onPayBill = { billStatusToPay = item.status },
-                                                onEdit = { billToEdit = item.status.bill },
-                                                onDelete = { billToDelete = item.status.bill }
-                                            )
-                                            is UnifiedObligation.DebtObligation -> DebtCardItem(
-                                                status = item.status,
-                                                activeStrategy = uiState.selectedPayoffStrategy,
-                                                currencyFormat = currencyFormat,
-                                                onClick = { onDebtSelected(item.status.debt) },
-                                                onEdit = { debtToEdit = item.status.debt },
-                                                onPay = { debtToPay = item.status.debt },
-                                                onTogglePaid = {
-                                                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.status.debt, item.status.actionTargetDate))
-                                                },
-                                                onDelete = { debtToDelete = item.status.debt }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                @Composable
+                fun ObligationRow(item: UnifiedObligation) {
+                    when (item) {
+                        is UnifiedObligation.BillObligation -> BillCardItem(
+                            status = item.status,
+                            currencyFormat = currencyFormat,
+                            onClick = { selectedBillIdForSheet = item.status.bill.id },
+                            onTogglePaid = {
+                                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.status.bill, item.status.actionTargetDate))
+                            },
+                            onPayBill = { billStatusToPay = item.status },
+                            onEdit = { billToEdit = item.status.bill },
+                            onDelete = { billToDelete = item.status.bill }
+                        )
+                        is UnifiedObligation.DebtObligation -> DebtCardItem(
+                            status = item.status,
+                            activeStrategy = uiState.selectedPayoffStrategy,
+                            currencyFormat = currencyFormat,
+                            onClick = { onDebtSelected(item.status.debt) },
+                            onEdit = { debtToEdit = item.status.debt },
+                            onPay = { debtToPay = item.status.debt },
+                            onTogglePaid = {
+                                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.status.debt, item.status.actionTargetDate))
+                            },
+                            onDelete = { debtToDelete = item.status.debt }
+                        )
                     }
+                }
 
-                    ObligationFilter.BEFORE_PAYDAY -> {
-                        if (allObligations.isEmpty()) {
-                            item { EmptyAllObligationsCard(onAddObligation = { showAddObligationChoiceDialog = true }) }
-                        } else if (beforePaydayItems.isEmpty()) {
-                            val payDateStr = summary.nextPaydayDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
-                            item {
-                                EmptyObligationPlaceholder(
-                                    icon = Icons.Default.CheckCircle,
-                                    title = "All caught up before $payDateStr!",
-                                    body = "You have no unpaid bills or debt minimums due before your next paycheck.",
-                                    ctaLabel = "View All Obligations",
-                                    onClick = { activeFilter = ObligationFilter.ALL }
-                                )
-                            }
-                        } else {
-                            items(beforePaydayItems, key = { "bp_${it.id}" }) { item ->
-                                when (item) {
-                                    is UnifiedObligation.BillObligation -> BillCardItem(
-                                        status = item.status,
-                                        currencyFormat = currencyFormat,
-                                        onClick = { selectedBillIdForSheet = item.status.bill.id },
-                                        onTogglePaid = {
-                                            viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.status.bill, item.status.actionTargetDate))
-                                        },
-                                        onPayBill = { billStatusToPay = item.status },
-                                        onEdit = { billToEdit = item.status.bill },
-                                        onDelete = { billToDelete = item.status.bill }
-                                    )
-                                    is UnifiedObligation.DebtObligation -> DebtCardItem(
-                                        status = item.status,
-                                        activeStrategy = uiState.selectedPayoffStrategy,
-                                        currencyFormat = currencyFormat,
-                                        onClick = { onDebtSelected(item.status.debt) },
-                                        onEdit = { debtToEdit = item.status.debt },
-                                        onPay = { debtToPay = item.status.debt },
-                                        onTogglePaid = {
-                                            viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.status.debt, item.status.actionTargetDate))
-                                        },
-                                        onDelete = { debtToDelete = item.status.debt }
+                val filteredItems = when (activeFilter) {
+                    ObligationFilter.ALL -> allObligations
+                    ObligationFilter.BEFORE_PAYDAY -> beforePaydayItems
+                    ObligationFilter.BILLS -> uiState.billStatuses.map { UnifiedObligation.BillObligation(it) }
+                    ObligationFilter.DEBTS -> uiState.debtStatuses.map { UnifiedObligation.DebtObligation(it) }
+                }
+
+                if (filteredItems.isEmpty()) {
+                    when (activeFilter) {
+                        ObligationFilter.ALL -> item { EmptyAllObligationsCard(onAddObligation = { showAddObligationChoiceDialog = true }) }
+                        ObligationFilter.BILLS -> item { EmptyBillsCard(onAddBill = { showAddBillDialog = true }) }
+                        ObligationFilter.DEBTS -> item { EmptyDebtsCard(onAddDebt = { showAddDebtDialog = true }) }
+                        ObligationFilter.BEFORE_PAYDAY -> {
+                            if (allObligations.isEmpty()) {
+                                item { EmptyAllObligationsCard(onAddObligation = { showAddObligationChoiceDialog = true }) }
+                            } else {
+                                val payDateStr = summary.nextPaydayDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
+                                item {
+                                    EmptyObligationPlaceholder(
+                                        icon = Icons.Default.CheckCircle,
+                                        title = "All caught up before $payDateStr!",
+                                        body = "You have no unpaid bills or debt minimums due before your next paycheck.",
+                                        ctaLabel = "View All Obligations",
+                                        onClick = { activeFilter = ObligationFilter.ALL }
                                     )
                                 }
                             }
                         }
                     }
-
-                    ObligationFilter.BILLS -> {
-                        if (uiState.billStatuses.isEmpty()) {
-                            item { EmptyBillsCard(onAddBill = { showAddBillDialog = true }) }
-                        } else {
-                            val activeBills = uiState.billStatuses.filter { !it.isPaidThisCycle }
-                            val settledBills = uiState.billStatuses.filter { it.isPaidThisCycle }
-
-                            items(activeBills, key = { it.bill.id }) { status ->
-                                BillCardItem(
-                                    status = status,
-                                    currencyFormat = currencyFormat,
-                                    onClick = { selectedBillIdForSheet = status.bill.id },
-                                    onTogglePaid = {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(status.bill, status.actionTargetDate))
-                                    },
-                                    onPayBill = { billStatusToPay = status },
-                                    onEdit = { billToEdit = status.bill },
-                                    onDelete = { billToDelete = status.bill }
-                                )
-                            }
-
-                            if (settledBills.isNotEmpty()) {
-                                item(key = "settled_header_bills") {
-                                    SettledGroupHeader(
-                                        count = settledBills.size,
-                                        expanded = showSettledSection,
-                                        onToggle = { showSettledSection = !showSettledSection }
-                                    )
-                                }
-                                if (showSettledSection) {
-                                    items(settledBills, key = { it.bill.id }) { status ->
-                                        BillCardItem(
-                                            status = status,
-                                            currencyFormat = currencyFormat,
-                                            onClick = { selectedBillIdForSheet = status.bill.id },
-                                            onTogglePaid = {
-                                                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(status.bill, status.actionTargetDate))
-                                            },
-                                            onPayBill = { billStatusToPay = status },
-                                            onEdit = { billToEdit = status.bill },
-                                            onDelete = { billToDelete = status.bill }
-                                        )
-                                    }
-                                }
-                            }
+                } else {
+                    if (activeFilter == ObligationFilter.DEBTS) {
+                        item {
+                            DebtPayoffOptimizerCard(
+                                comparison = uiState.multiDebtComparison,
+                                selectedStrategy = uiState.selectedPayoffStrategy,
+                                priorityDebtStatus = uiState.debtStatuses.firstOrNull { it.isPriorityTarget },
+                                currentExtra = uiState.extraMonthlyPayoffBudget,
+                                availableFreeCashHint = maxOf(0.0, uiState.safeToSpendStatus.remainingSafeToSpend),
+                                currencyFormat = currencyFormat,
+                                onExtraChanged = { viewModel.onEvent(DebtsCashFlowUiEvent.SetExtraMonthlyPayoffBudget(it)) },
+                                onStrategySelected = { viewModel.onEvent(DebtsCashFlowUiEvent.SetPayoffStrategy(it)) }
+                            )
                         }
                     }
 
-                    ObligationFilter.DEBTS -> {
-                        if (uiState.debtStatuses.isEmpty()) {
-                            item { EmptyDebtsCard(onAddDebt = { showAddDebtDialog = true }) }
-                        } else {
-                            item {
-                                DebtPayoffOptimizerCard(
-                                    comparison = uiState.multiDebtComparison,
-                                    selectedStrategy = uiState.selectedPayoffStrategy,
-                                    priorityDebtStatus = uiState.debtStatuses.firstOrNull { it.isPriorityTarget },
-                                    currentExtra = uiState.extraMonthlyPayoffBudget,
-                                    availableFreeCashHint = maxOf(0.0, uiState.safeToSpendStatus.remainingSafeToSpend),
-                                    currencyFormat = currencyFormat,
-                                    onExtraChanged = { viewModel.onEvent(DebtsCashFlowUiEvent.SetExtraMonthlyPayoffBudget(it)) },
-                                    onStrategySelected = { viewModel.onEvent(DebtsCashFlowUiEvent.SetPayoffStrategy(it)) }
-                                )
-                            }
-                            val activeDebts = uiState.debtStatuses.filter { !it.isPaidThisCycle && !it.isSettledInFull }
-                            val settledDebts = uiState.debtStatuses.filter { it.isPaidThisCycle || it.isSettledInFull }
+                    val keyPrefix = activeFilter.name.lowercase(Locale.US)
+                    val activeItems = filteredItems.filter { !it.isPaidOrSettled }
+                    val settledItems = filteredItems.filter { it.isPaidOrSettled }
 
-                            items(activeDebts, key = { it.debt.id }) { status ->
-                                DebtCardItem(
-                                    status = status,
-                                    activeStrategy = uiState.selectedPayoffStrategy,
-                                    currencyFormat = currencyFormat,
-                                    onClick = { onDebtSelected(status.debt) },
-                                    onEdit = { debtToEdit = status.debt },
-                                    onPay = { debtToPay = status.debt },
-                                    onTogglePaid = {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(status.debt, status.actionTargetDate))
-                                    },
-                                    onDelete = { debtToDelete = status.debt }
-                                )
-                            }
+                    items(activeItems, key = { "${keyPrefix}_${it.id}" }) { item ->
+                        ObligationRow(item)
+                    }
 
-                            if (settledDebts.isNotEmpty()) {
-                                item(key = "settled_header_debts") {
-                                    SettledGroupHeader(
-                                        count = settledDebts.size,
-                                        expanded = showSettledSection,
-                                        onToggle = { showSettledSection = !showSettledSection }
-                                    )
-                                }
-                                if (showSettledSection) {
-                                    items(settledDebts, key = { it.debt.id }) { status ->
-                                        DebtCardItem(
-                                            status = status,
-                                            activeStrategy = uiState.selectedPayoffStrategy,
-                                            currencyFormat = currencyFormat,
-                                            onClick = { onDebtSelected(status.debt) },
-                                            onEdit = { debtToEdit = status.debt },
-                                            onPay = { debtToPay = status.debt },
-                                            onTogglePaid = {
-                                                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(status.debt, status.actionTargetDate))
-                                            },
-                                            onDelete = { debtToDelete = status.debt }
-                                        )
-                                    }
-                                }
+                    if (settledItems.isNotEmpty()) {
+                        item(key = "settled_header_$keyPrefix") {
+                            SettledGroupHeader(
+                                count = settledItems.size,
+                                expanded = showSettledSection,
+                                onToggle = { showSettledSection = !showSettledSection }
+                            )
+                        }
+                        if (showSettledSection) {
+                            items(settledItems, key = { "${keyPrefix}_settled_${it.id}" }) { item ->
+                                ObligationRow(item)
                             }
                         }
                     }
@@ -742,6 +607,7 @@ fun DebtsScreen(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ObligationsHeroCard(
     summary: ObligationsSummaryInsights,
@@ -772,7 +638,11 @@ private fun ObligationsHeroCard(
                 Text(
                     text = "Monthly Fixed Obligations",
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(end = 8.dp)
                 )
                 Surface(
                     shape = RoundedCornerShape(8.dp),
@@ -803,32 +673,40 @@ private fun ObligationsHeroCard(
                                 else -> "Next Pay $nextPayStr"
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, fontWeight = FontWeight.Bold),
-                            color = pillColor
+                            color = pillColor,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.Bottom
-            ) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
                     text = currencyFormat.format(summary.totalMonthlyFixedNut) + "/mo",
                     style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold),
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    softWrap = false
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-                Text(
-                    text = "Bills ${currencyFormat.format(summary.totalMonthlyBillsNormalized)} • Mins ${currencyFormat.format(summary.totalMonthlyDebtMinimums)}",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.padding(start = 8.dp, bottom = 3.dp)
-                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    Text(
+                        text = "Bills ${currencyFormat.format(summary.totalMonthlyBillsNormalized)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "•",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = "Debt Mins ${currencyFormat.format(summary.totalMonthlyDebtMinimums)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
 
             if (summary.totalCountThisMonth > 0) {
@@ -841,7 +719,11 @@ private fun ObligationsHeroCard(
                         Text(
                             text = "This Month: ${summary.paidCountThisMonth}/${summary.totalCountThisMonth} settled (${currencyFormat.format(summary.thisMonthPaidTotal)})",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 2,
+                            modifier = Modifier
+                                .weight(1f)
+                                .padding(end = 8.dp)
                         )
                         Text(
                             text = if (summary.thisMonthRemainingTotal <= 0.01) {
@@ -852,7 +734,9 @@ private fun ObligationsHeroCard(
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
                                 color = if (summary.thisMonthRemainingTotal <= 0.01) ColorIncome else MaterialTheme.colorScheme.onSurface
-                            )
+                            ),
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                     LinearProgressIndicator(
@@ -885,8 +769,7 @@ private fun ObligationsHeroCard(
                         Text(
                             text = currencyFormat.format(summary.perPaycheckReserve),
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                            maxLines = 1,
-                            softWrap = false
+                            maxLines = 2
                         )
                         Text(
                             text = if (summary.dueBeforeNextPaycheckCount > 0) {
@@ -896,7 +779,7 @@ private fun ObligationsHeroCard(
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = if (summary.dueBeforeNextPaycheckCount > 0) ColorWarning else ColorIncome,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }
@@ -919,8 +802,7 @@ private fun ObligationsHeroCard(
                                 fontWeight = FontWeight.Bold,
                                 color = if (summary.totalCurrentDebt <= 0.01) ColorIncome else MaterialTheme.colorScheme.onSurface
                             ),
-                            maxLines = 1,
-                            softWrap = false
+                            maxLines = 2
                         )
                         val paidPct = (summary.overallDebtPayoffFraction * 100f).roundToInt()
                         Text(
@@ -933,7 +815,7 @@ private fun ObligationsHeroCard(
                             },
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 1,
+                            maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
                     }

@@ -137,7 +137,9 @@ class UiStateEventsTest {
                     ticketNumber = "00699887766",
                     travelDateText = "Dec 7",
                     secondaryDetails = "Seat 14A",
-                    isPinned = true
+                    isPinned = true,
+                    tripName = "Chicago Client",
+                    yardNumber = "412"
                 )
             )
 
@@ -157,6 +159,7 @@ class UiStateEventsTest {
                 vm.uiState.first { it.infoSearchQuery == "no-match-query" && it.filteredInfoRecords.isEmpty() }
             }
             assertTrue(filteredOut.filteredInfoRecords.isEmpty())
+            vm.onEvent(TravelUiEvent.UpdateInfoSearchQuery(""))
 
             vm.onEvent(TravelUiEvent.DeleteTravelWeek(populated.weekBreakdowns.first().week))
             val afterDelete = withTimeout(15000) {
@@ -169,19 +172,29 @@ class UiStateEventsTest {
                 TravelUiEvent.AddRefundableExpense(
                     merchant = "United Airlines",
                     amount = 420.0,
-                    category = "Flight",
+                    category = "Airfare",
                     tripName = "Chicago Client",
                     notes = "Confirmation UA123",
-                    alsoLogBankTransaction = true
+                    alsoLogBankTransaction = true,
+                    receiptImageUri = "file:///ua_receipt.jpg",
+                    yardNumber = "412"
                 )
             )
             val withExpense = withTimeout(15000) {
-                vm.uiState.first { it.refundableExpenses.size == 1 && it.linkedTransactionsByExpenseId.size == 1 }
+                vm.uiState.first {
+                    it.refundableExpenses.size == 1 &&
+                        it.linkedTransactionsByExpenseId.size == 1 &&
+                        it.filteredInfoRecords.isNotEmpty()
+                }
             }
             val createdExpense = withExpense.refundableExpenses.first()
             val linkedTx = withExpense.linkedTransactionsByExpenseId[createdExpense.id]!!
             assertEquals("PENDING", linkedTx.reimbursementStatus)
             assertEquals(createdExpense.id, linkedTx.linkedTravelExpenseId)
+            assertEquals("412", createdExpense.yardNumber)
+            assertEquals("412", linkedTx.yardNumber)
+            val vaultRecordId = withExpense.filteredInfoRecords.first().id
+            assertEquals(1, withExpense.vaultExpensesByRecordId[vaultRecordId]?.size)
 
             vm.onEvent(TravelUiEvent.UpdateRefundableStatus(createdExpense, "SUBMITTED"))
             val afterSubmit = withTimeout(15000) {

@@ -115,10 +115,11 @@ class DataBackupDataTest {
                     id = "re-1",
                     merchant = "Delta",
                     amount = 350.0,
-                    category = "Flight",
+                    category = "Airfare",
                     tripName = "Chicago",
                     expenseDateMillis = 1700000000000L,
-                    status = RefundableStatus.SUBMITTED
+                    status = RefundableStatus.SUBMITTED,
+                    yardNumber = "412"
                 )
             ),
             travelInfoRecords = listOf(
@@ -131,7 +132,9 @@ class DataBackupDataTest {
                     ticketNumber = "0062345678901",
                     travelDateText = "Nov 12",
                     secondaryDetails = "Seat 14A",
-                    isPinned = true
+                    isPinned = true,
+                    tripName = "Chicago",
+                    yardNumber = "412"
                 )
             )
         )
@@ -162,6 +165,9 @@ class DataBackupDataTest {
         assertEquals(75.0, restored.travelPayConfig?.dailyPerDiemRate ?: 0.0, 0.001)
         assertEquals(1, restored.travelWeeks.size)
         assertEquals(1, restored.refundableExpenses.size)
+        assertEquals("412", restored.refundableExpenses.firstOrNull()?.yardNumber)
         assertEquals("0062345678901", restored.travelInfoRecords.firstOrNull()?.ticketNumber)
+        assertEquals("Chicago", restored.travelInfoRecords.firstOrNull()?.tripName)
+        assertEquals("412", restored.travelInfoRecords.firstOrNull()?.yardNumber)
     }
 }

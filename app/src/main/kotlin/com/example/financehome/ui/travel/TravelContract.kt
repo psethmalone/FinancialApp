@@ -6,10 +6,12 @@ import com.example.financehome.data.model.RefundableExpenseEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.data.model.TravelWeekEntity
+import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.TravelBonusMode
 import com.example.financehome.domain.TravelDashboardSummary
 import com.example.financehome.domain.TravelInfoType
 import com.example.financehome.domain.TravelPayConfig
+import com.example.financehome.domain.TravelSchedulePartition
 import com.example.financehome.domain.TravelWeekBreakdown
 import com.example.financehome.service.ParsedReceipt
 import java.time.LocalDate
@@ -17,13 +19,16 @@ import java.time.LocalDate
 @Immutable
 data class TravelUiState(
     val travelPayConfig: TravelPayConfig = TravelPayConfig(),
+    val paycheckConfig: PaycheckConfig = PaycheckConfig(),
     val summary: TravelDashboardSummary = TravelDashboardSummary(),
     val weekBreakdowns: List<TravelWeekBreakdown> = emptyList(),
+    val schedulePartition: TravelSchedulePartition = TravelSchedulePartition(),
     val refundableExpenses: List<RefundableExpenseEntity> = emptyList(),
     val reimbursableTransactions: List<Transaction> = emptyList(),
     val unlinkedReimbursableTransactions: List<Transaction> = emptyList(),
     val candidateTransactionsForLinking: List<Transaction> = emptyList(),
     val linkedTransactionsByExpenseId: Map<String, Transaction> = emptyMap(),
+    val vaultExpensesByRecordId: Map<String, List<RefundableExpenseEntity>> = emptyMap(),
     val isScanningReceipt: Boolean = false,
     val infoSearchQuery: String = "",
     val selectedInfoType: TravelInfoType? = null,
@@ -64,7 +69,14 @@ sealed interface TravelUiEvent {
         val tripName: String,
         val notes: String?,
         val alsoLogBankTransaction: Boolean,
-        val receiptImageUri: String? = null
+        val receiptImageUri: String? = null,
+        val yardNumber: String? = null
+    ) : TravelUiEvent
+    data class UpdateRefundableExpenseDetails(
+        val expense: RefundableExpenseEntity,
+        val tripName: String,
+        val yardNumber: String?,
+        val notes: String?
     ) : TravelUiEvent
     data class UpdateRefundableStatus(
         val expense: RefundableExpenseEntity,
@@ -103,7 +115,9 @@ sealed interface TravelUiEvent {
         val travelDateText: String,
         val secondaryDetails: String,
         val notes: String? = null,
-        val isPinned: Boolean = false
+        val isPinned: Boolean = false,
+        val tripName: String? = null,
+        val yardNumber: String? = null
     ) : TravelUiEvent
     data class ToggleTravelInfoPinned(val record: TravelInfoRecordEntity) : TravelUiEvent
     data class DeleteTravelInfo(val record: TravelInfoRecordEntity) : TravelUiEvent

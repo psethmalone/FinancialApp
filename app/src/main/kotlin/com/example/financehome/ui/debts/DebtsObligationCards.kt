@@ -13,6 +13,7 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -21,6 +22,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.financehome.data.model.BillRecurrence
+import com.example.financehome.data.model.DebtType
 import com.example.financehome.domain.BillCycleStatus
 import com.example.financehome.domain.DebtCycleStatus
 import com.example.financehome.domain.DueUrgency
@@ -42,6 +44,15 @@ fun categoryIconForBill(category: String): ImageVector {
         "phone/internet" -> Icons.Default.Wifi
         "subscriptions" -> Icons.Default.Subscriptions
         else -> Icons.Default.Receipt
+    }
+}
+
+fun iconForDebtType(type: DebtType): ImageVector {
+    return when (type) {
+        DebtType.CREDIT_CARD -> Icons.Default.CreditCard
+        DebtType.MORTGAGE -> Icons.Default.Home
+        DebtType.LOAN -> Icons.Default.AccountBalance
+        DebtType.OTHER -> Icons.Default.Payments
     }
 }
 
@@ -101,42 +112,44 @@ fun UrgencyStatusChip(
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun BillCardItem(
-    status: BillCycleStatus,
-    currencyFormat: NumberFormat,
-    onClick: () -> Unit,
-    onTogglePaid: () -> Unit,
-    onPayBill: () -> Unit,
-    onEdit: () -> Unit,
-    onDelete: () -> Unit
+private fun ObligationCardShell(
+    title: String,
+    isCompletedVisual: Boolean,
+    strikeThroughTitle: Boolean,
+    isUrgent: Boolean,
+    isPriorityHighlight: Boolean = false,
+    checkEnabled: Boolean = true,
+    checkContentDescription: String,
+    optionsContentDescription: String,
+    rightPrimaryText: String,
+    rightPrimaryColor: Color,
+    rightPrimarySuffix: String? = null,
+    rightSecondaryText: String? = null,
+    onCardClick: () -> Unit,
+    onCheckClick: () -> Unit,
+    titleBadges: @Composable RowScope.() -> Unit = {},
+    chipRowContent: @Composable FlowRowScope.() -> Unit,
+    bodyExtraContent: @Composable ColumnScope.() -> Unit = {},
+    menuItemsContent: @Composable ColumnScope.(closeMenu: () -> Unit) -> Unit
 ) {
-    val bill = status.bill
-    val isPaid = status.isPaidThisCycle
     var showMenu by remember { mutableStateOf(false) }
 
-    val urgentBorder = if (!isPaid && (status.urgency == DueUrgency.OVERDUE || status.urgency == DueUrgency.DUE_TODAY)) {
-        BorderStroke(1.dp, ColorExpense.copy(alpha = 0.45f))
-    } else null
-
-    val cadenceShort = when (bill.recurrence) {
-        BillRecurrence.MONTHLY -> null
-        BillRecurrence.BI_WEEKLY -> "/2wk"
-        BillRecurrence.WEEKLY -> "/wk"
-        BillRecurrence.YEARLY -> "/yr"
+    val border = when {
+        isPriorityHighlight -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
+        isUrgent -> BorderStroke(1.dp, ColorExpense.copy(alpha = 0.45f))
+        else -> null
     }
-
-    val shortFormatter = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
 
     Card(
         modifier = Modifier
             .fillMaxWidth()
-            .clickable(onClick = onClick),
+            .clickable(onClick = onCardClick),
         shape = RoundedCornerShape(16.dp),
-        border = urgentBorder,
+        border = border,
         colors = CardDefaults.cardColors(
-            containerColor = if (isPaid) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f) else MaterialTheme.colorScheme.surface
+            containerColor = if (isCompletedVisual) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f) else MaterialTheme.colorScheme.surface
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isPaid) 0.dp else 1.5.dp)
+        elevation = CardDefaults.cardElevation(defaultElevation = if (isCompletedVisual) 0.dp else 1.5.dp)
     ) {
         Row(
             modifier = Modifier
@@ -145,13 +158,14 @@ fun BillCardItem(
             verticalAlignment = Alignment.CenterVertically
         ) {
             IconButton(
-                onClick = { if (isPaid) onTogglePaid() else onPayBill() },
+                onClick = onCheckClick,
+                enabled = checkEnabled,
                 modifier = Modifier.size(40.dp)
             ) {
                 Icon(
-                    imageVector = if (isPaid) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                    contentDescription = if (isPaid) "Mark Unpaid" else "Pay Bill",
-                    tint = if (isPaid) ColorIncome else MaterialTheme.colorScheme.outline
+                    imageVector = if (isCompletedVisual) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
+                    contentDescription = checkContentDescription,
+                    tint = if (isCompletedVisual) ColorIncome else MaterialTheme.colorScheme.outline
                 )
             }
 
@@ -166,95 +180,26 @@ fun BillCardItem(
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = bill.name,
+                        text = title,
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.Bold,
-                            textDecoration = if (isPaid) TextDecoration.LineThrough else TextDecoration.None
+                            textDecoration = if (strikeThroughTitle) TextDecoration.LineThrough else TextDecoration.None
                         ),
-                        color = if (isPaid) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        color = if (isCompletedVisual) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (bill.isAutoPay) {
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
-                        ) {
-                            Text(
-                                text = "Auto",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
-                    if (bill.recurrence != BillRecurrence.MONTHLY) {
-                        Surface(
-                            shape = RoundedCornerShape(5.dp),
-                            color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f)
-                        ) {
-                            Text(
-                                text = bill.recurrence.displayName,
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSecondaryContainer,
-                                modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
-                            )
-                        }
-                    }
+                    titleBadges()
                 }
 
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    UrgencyStatusChip(
-                        urgency = status.urgency,
-                        displayDueDate = status.displayDueDate,
-                        daysUntilDue = status.daysUntilDue
-                    )
-                    if (status.isDueBeforeNextPaycheck) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
-                        ) {
-                            Text(
-                                text = "Before Payday",
-                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
-                    Text(
-                        text = bill.category,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.align(Alignment.CenterVertically)
-                    )
-                }
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    content = chipRowContent
+                )
 
-                val subline = buildString {
-                    if ((bill.recurrence == BillRecurrence.WEEKLY || bill.recurrence == BillRecurrence.BI_WEEKLY) && status.lastSettledDate != null) {
-                        append("Last paid ")
-                        append(status.lastSettledDate.format(shortFormatter))
-                    }
-                    if (!bill.notes.isNullOrBlank()) {
-                        if (isNotEmpty()) append(" • ")
-                        append(bill.notes)
-                    }
-                }
-                if (subline.isNotEmpty()) {
-                    Text(
-                        text = subline,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
+                bodyExtraContent()
             }
 
             Row(
@@ -264,29 +209,31 @@ fun BillCardItem(
                 Column(horizontalAlignment = Alignment.End) {
                     Row(verticalAlignment = Alignment.Bottom) {
                         Text(
-                            text = currencyFormat.format(bill.amount),
+                            text = rightPrimaryText,
                             style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = if (isPaid) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface
+                                color = rightPrimaryColor
                             ),
                             maxLines = 1,
                             softWrap = false,
                             textAlign = TextAlign.End
                         )
-                        if (cadenceShort != null) {
+                        if (rightPrimarySuffix != null) {
                             Text(
-                                text = cadenceShort,
+                                text = rightPrimarySuffix,
                                 style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 modifier = Modifier.padding(start = 1.dp, bottom = 1.dp)
                             )
                         }
                     }
-                    if (bill.recurrence != BillRecurrence.MONTHLY) {
+                    if (rightSecondaryText != null) {
                         Text(
-                            text = "~${currencyFormat.format(status.monthlyEquivalentAmount)}/mo",
+                            text = rightSecondaryText,
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            softWrap = false
                         )
                     }
                 }
@@ -298,7 +245,7 @@ fun BillCardItem(
                     ) {
                         Icon(
                             imageVector = Icons.Default.MoreVert,
-                            contentDescription = "Bill Options",
+                            contentDescription = optionsContentDescription,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(18.dp)
                         )
@@ -307,54 +254,162 @@ fun BillCardItem(
                         expanded = showMenu,
                         onDismissRequest = { showMenu = false }
                     ) {
-                        DropdownMenuItem(
-                            text = { Text(if (isPaid) "Mark Unpaid" else "Pay / Adjust Amount") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = if (isPaid) Icons.AutoMirrored.Filled.Undo else Icons.Default.Payment,
-                                    contentDescription = null
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                if (isPaid) onTogglePaid() else onPayBill()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Details & History") },
-                            leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
-                            onClick = {
-                                showMenu = false
-                                onClick()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Edit Bill") },
-                            leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
-                            onClick = {
-                                showMenu = false
-                                onEdit()
-                            }
-                        )
-                        DropdownMenuItem(
-                            text = { Text("Delete Bill", color = MaterialTheme.colorScheme.error) },
-                            leadingIcon = {
-                                Icon(
-                                    Icons.Default.DeleteOutline,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.error
-                                )
-                            },
-                            onClick = {
-                                showMenu = false
-                                onDelete()
-                            }
-                        )
+                        menuItemsContent { showMenu = false }
                     }
                 }
             }
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun BillCardItem(
+    status: BillCycleStatus,
+    currencyFormat: NumberFormat,
+    onClick: () -> Unit,
+    onTogglePaid: () -> Unit,
+    onPayBill: () -> Unit,
+    onEdit: () -> Unit,
+    onDelete: () -> Unit
+) {
+    val bill = status.bill
+    val isPaid = status.isPaidThisCycle
+    val isUrgent = !isPaid && (status.urgency == DueUrgency.OVERDUE || status.urgency == DueUrgency.DUE_TODAY)
+    val cadenceShort = when (bill.recurrence) {
+        BillRecurrence.MONTHLY -> null
+        BillRecurrence.BI_WEEKLY -> "/2wk"
+        BillRecurrence.WEEKLY -> "/wk"
+        BillRecurrence.YEARLY -> "/yr"
+    }
+    val shortFormatter = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+
+    val subline = buildString {
+        if ((bill.recurrence == BillRecurrence.WEEKLY || bill.recurrence == BillRecurrence.BI_WEEKLY) && status.lastSettledDate != null) {
+            append("Last paid ")
+            append(status.lastSettledDate.format(shortFormatter))
+        }
+        if (!bill.notes.isNullOrBlank()) {
+            if (isNotEmpty()) append(" • ")
+            append(bill.notes)
+        }
+    }
+
+    ObligationCardShell(
+        title = bill.name,
+        isCompletedVisual = isPaid,
+        strikeThroughTitle = isPaid,
+        isUrgent = isUrgent,
+        checkContentDescription = if (isPaid) "Mark Unpaid" else "Pay Bill",
+        optionsContentDescription = "Options for ${bill.name}",
+        rightPrimaryText = currencyFormat.format(bill.amount),
+        rightPrimaryColor = if (isPaid) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
+        rightPrimarySuffix = cadenceShort,
+        rightSecondaryText = if (bill.recurrence != BillRecurrence.MONTHLY) "~${currencyFormat.format(status.monthlyEquivalentAmount)}/mo" else null,
+        onCardClick = onClick,
+        onCheckClick = { if (isPaid) onTogglePaid() else onPayBill() },
+        titleBadges = {
+            if (bill.isAutoPay) {
+                BadgePill(
+                    text = "Auto",
+                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f),
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+            if (bill.recurrence != BillRecurrence.MONTHLY) {
+                BadgePill(
+                    text = bill.recurrence.displayName,
+                    containerColor = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.7f),
+                    contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                )
+            }
+        },
+        chipRowContent = {
+            UrgencyStatusChip(
+                urgency = status.urgency,
+                displayDueDate = status.displayDueDate,
+                daysUntilDue = status.daysUntilDue
+            )
+            if (status.isDueBeforeNextPaycheck) {
+                BadgePill(
+                    text = "Before Payday",
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    cornerRadius = 6.dp
+                )
+            }
+            Text(
+                text = bill.category,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.CenterVertically)
+            )
+        },
+        bodyExtraContent = {
+            if (subline.isNotEmpty()) {
+                Text(
+                    text = subline,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.85f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        menuItemsContent = { closeMenu ->
+            DropdownMenuItem(
+                text = { Text(if (isPaid) "Mark Unpaid" else "Pay / Adjust Amount") },
+                leadingIcon = {
+                    Icon(
+                        imageVector = if (isPaid) Icons.AutoMirrored.Filled.Undo else Icons.Default.Payment,
+                        contentDescription = null
+                    )
+                },
+                onClick = {
+                    closeMenu()
+                    if (isPaid) onTogglePaid() else onPayBill()
+                }
+            )
+            if (!isPaid) {
+                DropdownMenuItem(
+                    text = { Text("Mark Paid (Quick)") },
+                    leadingIcon = { Icon(Icons.Default.CheckCircleOutline, contentDescription = null) },
+                    onClick = {
+                        closeMenu()
+                        onTogglePaid()
+                    }
+                )
+            }
+            DropdownMenuItem(
+                text = { Text("Details & History") },
+                leadingIcon = { Icon(Icons.Default.History, contentDescription = null) },
+                onClick = {
+                    closeMenu()
+                    onClick()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Edit Bill") },
+                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                onClick = {
+                    closeMenu()
+                    onEdit()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Delete Bill", color = MaterialTheme.colorScheme.error) },
+                leadingIcon = {
+                    Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                },
+                onClick = {
+                    closeMenu()
+                    onDelete()
+                }
+            )
+        }
+    )
 }
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -377,150 +432,119 @@ fun DebtCardItem(
         else -> ColorIncome
     }
     val isPaid = status.isPaidThisCycle
-    val cardBorder = when {
-        status.isPriorityTarget && !status.isSettledInFull -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
-        !isPaid && (status.urgency == DueUrgency.OVERDUE || status.urgency == DueUrgency.DUE_TODAY) -> BorderStroke(1.dp, ColorExpense.copy(alpha = 0.45f))
-        else -> null
+    val isUrgent = !isPaid && !status.isSettledInFull &&
+        (status.urgency == DueUrgency.OVERDUE || status.urgency == DueUrgency.DUE_TODAY)
+    val debtTypeLabel = remember(debt.type) {
+        debt.type.name.replace("_", " ").lowercase().replaceFirstChar { it.uppercase() }
     }
 
-    Card(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clickable(onClick = onClick),
-        shape = RoundedCornerShape(16.dp),
-        border = cardBorder,
-        colors = CardDefaults.cardColors(
-            containerColor = if (isPaid) MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.42f) else MaterialTheme.colorScheme.surface
-        ),
-        elevation = CardDefaults.cardElevation(defaultElevation = if (isPaid) 0.dp else 1.5.dp)
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+    ObligationCardShell(
+        title = debt.name,
+        isCompletedVisual = isPaid,
+        strikeThroughTitle = status.isSettledInFull,
+        isUrgent = isUrgent,
+        isPriorityHighlight = status.isPriorityTarget && !status.isSettledInFull,
+        checkEnabled = !status.isSettledInFull,
+        checkContentDescription = if (isPaid) "Mark Unpaid" else "Pay Debt",
+        optionsContentDescription = "Options for ${debt.name}",
+        rightPrimaryText = currencyFormat.format(debt.currentBalance),
+        rightPrimaryColor = when {
+            status.isSettledInFull -> ColorIncome
+            isPaid -> MaterialTheme.colorScheme.outline
+            else -> ColorExpense
+        },
+        rightSecondaryText = if (status.isSettledInFull) {
+            "Balance $0.00"
+        } else {
+            "Min ${currencyFormat.format(debt.minimumPayment)}/mo"
+        },
+        onCardClick = onClick,
+        onCheckClick = {
+            if (!status.isSettledInFull) {
+                if (isPaid) onTogglePaid() else onPay()
+            }
+        },
+        titleBadges = {
+            if (status.isPriorityTarget && !status.isSettledInFull) {
+                BadgePill(
+                    text = if (activeStrategy == PayoffStrategy.AVALANCHE) "#1 Avalanche" else "#1 Snowball",
+                    containerColor = MaterialTheme.colorScheme.primaryContainer,
+                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                )
+            }
+        },
+        chipRowContent = {
+            if (status.isSettledInFull) {
+                BadgePill(
+                    text = "Paid Off",
+                    containerColor = ColorIncome.copy(alpha = 0.16f),
+                    contentColor = ColorIncome,
+                    cornerRadius = 6.dp
+                )
+            } else {
+                UrgencyStatusChip(
+                    urgency = status.urgency,
+                    displayDueDate = status.displayDueDate,
+                    daysUntilDue = status.daysUntilDue
+                )
+            }
+            if (status.isDueBeforeNextPaycheck) {
+                BadgePill(
+                    text = "Before Payday",
+                    containerColor = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                    contentColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                    cornerRadius = 6.dp
+                )
+            }
+            Text(
+                text = debtTypeLabel,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.align(Alignment.CenterVertically)
+            )
+        },
+        bodyExtraContent = {
+            // APR + monthly interest burn (wraps cleanly on compact screens)
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
             ) {
-                Row(
-                    modifier = Modifier.weight(1f),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    IconButton(onClick = onTogglePaid, modifier = Modifier.size(38.dp)) {
-                        Icon(
-                            imageVector = if (isPaid) Icons.Default.CheckCircle else Icons.Default.RadioButtonUnchecked,
-                            contentDescription = if (isPaid) "Mark Unpaid" else "Mark Paid",
-                            tint = if (isPaid) ColorIncome else MaterialTheme.colorScheme.outline
-                        )
-                    }
-
-                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = debt.name,
-                            style = MaterialTheme.typography.titleMedium.copy(
-                                fontWeight = FontWeight.Bold,
-                                textDecoration = if (status.isSettledInFull) TextDecoration.LineThrough else TextDecoration.None
-                            ),
-                            color = if (isPaid) MaterialTheme.colorScheme.outline else MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-
-                        FlowRow(
-                            horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            if (status.isSettledInFull) {
-                                Surface(shape = RoundedCornerShape(6.dp), color = ColorIncome.copy(alpha = 0.16f)) {
-                                    Text(
-                                        text = "Paid Off",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                        color = ColorIncome,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            } else {
-                                UrgencyStatusChip(
-                                    urgency = status.urgency,
-                                    displayDueDate = status.displayDueDate,
-                                    daysUntilDue = status.daysUntilDue
-                                )
-                            }
-
-                            if (status.isPriorityTarget && !status.isSettledInFull) {
-                                val strategyTag = if (activeStrategy == PayoffStrategy.AVALANCHE) "#1 Avalanche" else "#1 Snowball"
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer
-                                ) {
-                                    Text(
-                                        text = strategyTag,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-
-                            if (status.isDueBeforeNextPaycheck) {
-                                Surface(
-                                    shape = RoundedCornerShape(6.dp),
-                                    color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f)
-                                ) {
-                                    Text(
-                                        text = "Before Payday",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                Column(
-                    horizontalAlignment = Alignment.End,
-                    modifier = Modifier.padding(start = 8.dp)
-                ) {
+                Text(
+                    text = String.format(Locale.US, "%.2f%% APR", aprPercent),
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, color = aprColor),
+                    maxLines = 1,
+                    softWrap = false
+                )
+                if (status.estimatedMonthlyInterest >= 0.01 && !status.isSettledInFull) {
                     Text(
-                        text = currencyFormat.format(debt.currentBalance),
-                        style = MaterialTheme.typography.titleLarge.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = if (status.isSettledInFull) ColorIncome else ColorExpense
-                        ),
+                        text = "• ~${currencyFormat.format(status.estimatedMonthlyInterest)}/mo interest",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         softWrap = false
-                    )
-                    Text(
-                        text = debt.type.name.replace("_", " ").lowercase().replaceFirstChar { it.uppercase() },
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // Paydown Progress Bar (shown once principal paydown has started)
+            // Sleek paydown bar once principal reduction starts
             if (debt.originalBalance > 0.01 && status.payoffProgressFraction > 0.005f) {
                 val paidPercent = (status.payoffProgressFraction * 100f).roundToInt()
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Text(
-                            text = "Paydown: $paidPercent%",
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            text = "Paid off $paidPercent%",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                             color = ColorIncome
                         )
                         Text(
                             text = "of ${currencyFormat.format(debt.originalBalance)}",
-                            style = MaterialTheme.typography.labelSmall,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -528,90 +552,89 @@ fun DebtCardItem(
                         progress = { status.payoffProgressFraction },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(6.dp)
+                            .height(5.dp)
                             .clip(RoundedCornerShape(3.dp)),
                         color = ColorIncome,
                         trackColor = MaterialTheme.colorScheme.surfaceVariant
                     )
                 }
             }
-
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("APR:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        text = String.format(Locale.US, "%.2f%%", aprPercent),
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, color = aprColor),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                    if (status.estimatedMonthlyInterest >= 0.50 && !status.isSettledInFull) {
-                        Text(
-                            text = "(~${currencyFormat.format(status.estimatedMonthlyInterest)}/mo)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
+        },
+        menuItemsContent = { closeMenu ->
+            if (!status.isSettledInFull) {
+                DropdownMenuItem(
+                    text = { Text("Pay Debt") },
+                    leadingIcon = { Icon(Icons.Default.Payment, contentDescription = null) },
+                    onClick = {
+                        closeMenu()
+                        onPay()
+                    }
+                )
+                DropdownMenuItem(
+                    text = { Text(if (isPaid) "Mark Unpaid" else "Mark Paid (Quick)") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (isPaid) Icons.AutoMirrored.Filled.Undo else Icons.Default.CheckCircleOutline,
+                            contentDescription = null
                         )
+                    },
+                    onClick = {
+                        closeMenu()
+                        onTogglePaid()
                     }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("Min:", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(
-                        text = currencyFormat.format(debt.minimumPayment) + "/mo",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        maxLines = 1,
-                        softWrap = false
-                    )
-                }
+                )
             }
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedButton(
-                        onClick = onEdit,
-                        shape = RoundedCornerShape(8.dp),
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
-                    ) {
-                        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Edit", style = MaterialTheme.typography.labelSmall)
-                    }
-
-                    if (onDelete != null) {
-                        IconButton(onClick = onDelete, modifier = Modifier.size(34.dp)) {
-                            Icon(
-                                imageVector = Icons.Default.DeleteOutline,
-                                contentDescription = "Delete ${debt.name}",
-                                tint = MaterialTheme.colorScheme.error,
-                                modifier = Modifier.size(18.dp)
-                            )
-                        }
-                    }
+            DropdownMenuItem(
+                text = { Text("Amortization & Details") },
+                leadingIcon = { Icon(Icons.Default.Analytics, contentDescription = null) },
+                onClick = {
+                    closeMenu()
+                    onClick()
                 }
-
-                Button(
-                    onClick = onPay,
-                    enabled = !status.isSettledInFull,
-                    shape = RoundedCornerShape(8.dp),
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 4.dp),
-                    modifier = Modifier.height(34.dp)
-                ) {
-                    Icon(Icons.Default.Payment, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(4.dp))
-                    Text(if (status.isSettledInFull) "Paid Off" else "Pay Debt", style = MaterialTheme.typography.labelSmall)
+            )
+            DropdownMenuItem(
+                text = { Text("Edit Debt") },
+                leadingIcon = { Icon(Icons.Default.Edit, contentDescription = null) },
+                onClick = {
+                    closeMenu()
+                    onEdit()
                 }
+            )
+            if (onDelete != null) {
+                DropdownMenuItem(
+                    text = { Text("Delete Debt", color = MaterialTheme.colorScheme.error) },
+                    leadingIcon = {
+                        Icon(Icons.Default.DeleteOutline, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                    },
+                    onClick = {
+                        closeMenu()
+                        onDelete()
+                    }
+                )
             }
         }
+    )
+}
+
+@Composable
+private fun BadgePill(
+    text: String,
+    containerColor: Color,
+    contentColor: Color,
+    cornerRadius: androidx.compose.ui.unit.Dp = 5.dp
+) {
+    Surface(
+        shape = RoundedCornerShape(cornerRadius),
+        color = containerColor
+    ) {
+        Text(
+            text = text,
+            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+            color = contentColor,
+            maxLines = 1,
+            softWrap = false,
+            modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+        )
     }
 }
 

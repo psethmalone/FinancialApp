@@ -30,7 +30,7 @@ import com.example.financehome.data.model.Transaction
         com.example.financehome.data.model.TimePunchEntity::class,
         com.example.financehome.data.model.PayPeriodWageEntity::class
     ],
-    version = 16,
+    version = 17,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
@@ -415,6 +415,15 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        val MIGRATION_16_17 = object : androidx.room.migration.Migration(16, 17) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE transactions ADD COLUMN yardNumber TEXT")
+                db.execSQL("ALTER TABLE refundable_expenses ADD COLUMN yardNumber TEXT")
+                db.execSQL("ALTER TABLE travel_info_records ADD COLUMN tripName TEXT")
+                db.execSQL("ALTER TABLE travel_info_records ADD COLUMN yardNumber TEXT")
+            }
+        }
+
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
@@ -441,7 +450,8 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_11_13,
                         MIGRATION_13_14,
                         MIGRATION_14_15,
-                        MIGRATION_15_16
+                        MIGRATION_15_16,
+                        MIGRATION_16_17
                     )
                     .fallbackToDestructiveMigrationOnDowngrade(true)
                     .build()

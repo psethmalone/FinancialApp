@@ -16,6 +16,7 @@ import com.example.financehome.domain.CycleFinancialSummary
 import com.example.financehome.domain.DebtCalculator
 import com.example.financehome.domain.DebtCycleStatus
 import com.example.financehome.domain.MultiDebtComparison
+import com.example.financehome.domain.ObligationPaymentRecord
 import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.ObligationsSummaryInsights
 import com.example.financehome.domain.PayFrequency
@@ -45,6 +46,7 @@ data class DebtsCashFlowUiState(
     val debtStatuses: List<DebtCycleStatus> = emptyList(),
     val obligationsSummary: ObligationsSummaryInsights = ObligationsSummaryInsights(),
     val billPaymentHistory: Map<String, List<BillPaymentRecord>> = emptyMap(),
+    val debtPaymentHistory: Map<String, List<ObligationPaymentRecord>> = emptyMap(),
     val totalMonthlyBills: Double = 0.0,
     val totalMonthlyDebtMinimums: Double = 0.0,
     val totalMonthlyFixedNut: Double = 0.0,

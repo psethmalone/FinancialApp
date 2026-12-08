@@ -66,6 +66,12 @@ data class WorkPayPeriod(
         if (week2Start != null && week2End != null && !date.isBefore(week2Start) && date.isBefore(week2End)) return 2
         return null
     }
+
+    fun containsDate(date: LocalDate): Boolean =
+        !date.isBefore(startDate) && date.isBefore(endDate)
+
+    fun weekStartFor(date: LocalDate): LocalDate =
+        if (weekNumberFor(date) == 2 && week2Start != null) week2Start else week1Start
 }
 
 enum class ObligationType { BILL, DEBT }

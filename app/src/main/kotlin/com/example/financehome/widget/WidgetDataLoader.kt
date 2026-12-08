@@ -109,9 +109,10 @@ object WidgetDataLoader {
             frequency = paycheckConfig.frequency,
             currentDate = currentDate
         )
+        val workPeriod = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, currentDate)
         val travelComp = travelRepo.getActivePayPeriodCompensationSync(
-            cycleStartDate = payPeriodRange.startDate,
-            cycleEndDate = payPeriodRange.endDate
+            cycleStartDate = workPeriod.startDate,
+            cycleEndDate = workPeriod.endDate
         )
 
         val wageEst = WageCalculator.calculateEstimate(wageConfig, paycheckConfig.frequency)

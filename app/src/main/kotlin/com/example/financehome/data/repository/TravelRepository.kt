@@ -11,6 +11,8 @@ import com.example.financehome.data.model.TransactionType
 import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.data.model.TravelWeekEntity
 import com.example.financehome.domain.PayPeriodTravelCompensation
+import com.example.financehome.domain.PaycheckCalculator
+import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.RefundableStatus
 import com.example.financehome.domain.TravelBonusMode
 import com.example.financehome.domain.TravelCalculator
@@ -64,6 +66,11 @@ class TravelRepository @Inject constructor(
     val summary: Flow<TravelDashboardSummary> =
         combine(travelWeeks, refundableExpenses) { weeks, expenses ->
             TravelCalculator.summarize(weeks, expenses)
+        }
+
+    fun observeSummary(paycheckConfigFlow: Flow<PaycheckConfig>): Flow<TravelDashboardSummary> =
+        combine(travelWeeks, refundableExpenses, paycheckConfigFlow) { weeks, expenses, payConfig ->
+            TravelCalculator.summarize(weeks, expenses, payConfig)
         }
 
     val activeIncludedTravelCompensation: Flow<PayPeriodTravelCompensation> =
@@ -134,7 +141,7 @@ class TravelRepository @Inject constructor(
 
     suspend fun saveTravelWeek(
         id: String? = null,
-        weekStartDate: LocalDate = LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.MONDAY)),
+        weekStartDate: LocalDate? = null,
         daysOut: Int,
         perDiemDailyRate: Double = _travelPayConfig.value.dailyPerDiemRate,
         weeklyBonusRate: Double = _travelPayConfig.value.weeklyBonusRate,
@@ -143,15 +150,22 @@ class TravelRepository @Inject constructor(
         bonusOverrideAmount: Double? = null,
         isIncludedInPaycheck: Boolean = true,
         isPaidOut: Boolean = false,
-        notes: String? = null
+        notes: String? = null,
+        paycheckConfig: PaycheckConfig? = null
     ) {
+        val resolvedStartDate = weekStartDate ?: paycheckConfig?.let {
+            PaycheckCalculator.defaultTravelWeekStart(it)
+        } ?: LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
+        val resolvedPeriodStartEpoch = paycheckConfig?.let {
+            PaycheckCalculator.getActiveWorkPeriod(it, resolvedStartDate).startDate.toEpochDay()
+        }
         val dtf = DateTimeFormatter.ofPattern("MMM d", Locale.US)
-        val endOfWeek = weekStartDate.plusDays(6)
-        val label = "${weekStartDate.format(dtf)} – ${endOfWeek.format(dtf)}"
+        val endOfWeek = resolvedStartDate.plusDays(6)
+        val label = "${resolvedStartDate.format(dtf)} – ${endOfWeek.format(dtf)}"
 
         val entity = TravelWeekEntity(
             id = id ?: UUID.randomUUID().toString(),
-            weekStartEpochDay = weekStartDate.toEpochDay(),
+            weekStartEpochDay = resolvedStartDate.toEpochDay(),
             weekLabel = label,
             daysOut = daysOut.coerceIn(0, 7),
             perDiemDailyRate = maxOf(0.0, perDiemDailyRate),
@@ -161,7 +175,8 @@ class TravelRepository @Inject constructor(
             bonusOverrideAmount = bonusOverrideAmount?.let { maxOf(0.0, it) },
             isIncludedInPaycheck = isIncludedInPaycheck,
             isPaidOut = isPaidOut,
-            notes = notes?.takeIf { it.isNotBlank() }
+            notes = notes?.takeIf { it.isNotBlank() },
+            payPeriodStartEpochDay = resolvedPeriodStartEpoch
         )
         travelDao.upsertTravelWeek(entity)
     }
@@ -190,8 +205,10 @@ class TravelRepository @Inject constructor(
         expenseDateMillis: Long = System.currentTimeMillis(),
         notes: String? = null,
         alsoLogBankTransaction: Boolean = true,
-        receiptImageUri: String? = null
+        receiptImageUri: String? = null,
+        yardNumber: String? = null
     ): RefundableExpenseEntity {
+        val cleanYard = yardNumber?.trim()?.ifEmpty { null }
         val expenseId = UUID.randomUUID().toString()
         val txId = if (alsoLogBankTransaction) UUID.randomUUID().toString() else null
         if (txId != null) {
@@ -205,14 +222,19 @@ class TravelRepository @Inject constructor(
                     source = TransactionSource.MANUAL,
                     timestampMillis = expenseDateMillis,
                     rawNotificationText = null,
-                    notes = listOfNotNull("Work Expense ($tripName)", notes?.takeIf { it.isNotBlank() }).joinToString(" • "),
+                    notes = listOfNotNull(
+                        "Work Expense ($tripName)",
+                        cleanYard?.let { "Yard #$it" },
+                        notes?.takeIf { it.isNotBlank() }
+                    ).joinToString(" • "),
                     isDiscretionary = false,
                     isSynced = false,
                     receiptImageUri = receiptImageUri,
                     noReceiptNeeded = false,
                     isReimbursable = true,
                     reimbursementStatus = RefundableStatus.PENDING,
-                    linkedTravelExpenseId = expenseId
+                    linkedTravelExpenseId = expenseId,
+                    yardNumber = cleanYard
                 )
             )
         }
@@ -226,7 +248,8 @@ class TravelRepository @Inject constructor(
             status = RefundableStatus.PENDING,
             linkedTransactionId = txId,
             notes = notes?.takeIf { it.isNotBlank() },
-            receiptImageUri = receiptImageUri
+            receiptImageUri = receiptImageUri,
+            yardNumber = cleanYard
         )
         travelDao.upsertRefundableExpense(entity)
         return entity
@@ -242,7 +265,8 @@ class TravelRepository @Inject constructor(
             transaction.reimbursementStatus.takeIf { it != RefundableStatus.NONE } ?: RefundableStatus.PENDING
         } else {
             RefundableStatus.NONE
-        }
+        },
+        yardNumber: String? = null
     ) {
         val existing = transaction.linkedTravelExpenseId?.let { travelDao.getRefundableById(it) }
             ?: travelDao.getRefundableByTransactionId(transaction.id)
@@ -251,12 +275,16 @@ class TravelRepository @Inject constructor(
             val expenseId = existing?.id ?: UUID.randomUUID().toString()
             val resolvedStatus = existing?.status ?: targetStatus.takeIf { it != RefundableStatus.NONE } ?: RefundableStatus.PENDING
             val mergedReceiptUri = existing?.receiptImageUri ?: transaction.receiptImageUri
+            val mergedYard = yardNumber?.trim()?.ifEmpty { null }
+                ?: existing?.yardNumber
+                ?: transaction.yardNumber
             val updatedTx = transaction.copy(
                 isReimbursable = true,
                 reimbursementStatus = resolvedStatus,
                 linkedTravelExpenseId = expenseId,
                 isDiscretionary = false,
-                receiptImageUri = mergedReceiptUri
+                receiptImageUri = mergedReceiptUri,
+                yardNumber = mergedYard
             )
             transactionDao.updateTransaction(updatedTx)
 
@@ -264,7 +292,8 @@ class TravelRepository @Inject constructor(
                 existing?.copy(
                     status = resolvedStatus,
                     linkedTransactionId = transaction.id,
-                    receiptImageUri = mergedReceiptUri
+                    receiptImageUri = mergedReceiptUri,
+                    yardNumber = mergedYard
                 ) ?: RefundableExpenseEntity(
                     id = expenseId,
                     merchant = transaction.merchant,
@@ -275,7 +304,8 @@ class TravelRepository @Inject constructor(
                     status = resolvedStatus,
                     linkedTransactionId = transaction.id,
                     notes = transaction.notes,
-                    receiptImageUri = mergedReceiptUri
+                    receiptImageUri = mergedReceiptUri,
+                    yardNumber = mergedYard
                 )
             )
         } else {
@@ -319,7 +349,8 @@ class TravelRepository @Inject constructor(
                 reimbursedDateMillis = if (newStatus == RefundableStatus.REIMBURSED) now else null,
                 linkedTransactionId = transaction.id,
                 notes = transaction.notes,
-                receiptImageUri = transaction.receiptImageUri
+                receiptImageUri = transaction.receiptImageUri,
+                yardNumber = transaction.yardNumber
             )
             travelDao.upsertRefundableExpense(newExpense)
             transactionDao.updateTransaction(
@@ -347,10 +378,12 @@ class TravelRepository @Inject constructor(
         val expense = travelDao.getRefundableById(expenseId) ?: return
         val mergedReceipt = transaction.receiptImageUri ?: expense.receiptImageUri
         val syncedStatus = expense.status
+        val mergedYard = expense.yardNumber ?: transaction.yardNumber
         travelDao.upsertRefundableExpense(
             expense.copy(
                 linkedTransactionId = transaction.id,
-                receiptImageUri = mergedReceipt
+                receiptImageUri = mergedReceipt,
+                yardNumber = mergedYard
             )
         )
         transactionDao.updateTransaction(
@@ -359,7 +392,8 @@ class TravelRepository @Inject constructor(
                 reimbursementStatus = syncedStatus,
                 linkedTravelExpenseId = expense.id,
                 isDiscretionary = false,
-                receiptImageUri = mergedReceipt
+                receiptImageUri = mergedReceipt,
+                yardNumber = mergedYard
             )
         )
     }
@@ -375,18 +409,46 @@ class TravelRepository @Inject constructor(
             source = TransactionSource.MANUAL,
             timestampMillis = expense.expenseDateMillis,
             rawNotificationText = null,
-            notes = listOfNotNull("Work Expense (${expense.tripName})", expense.notes?.takeIf { it.isNotBlank() }).joinToString(" • "),
+            notes = listOfNotNull(
+                "Work Expense (${expense.tripName})",
+                expense.yardNumber?.let { "Yard #$it" },
+                expense.notes?.takeIf { it.isNotBlank() }
+            ).joinToString(" • "),
             isDiscretionary = false,
             isSynced = false,
             receiptImageUri = expense.receiptImageUri,
             noReceiptNeeded = false,
             isReimbursable = true,
             reimbursementStatus = expense.status,
-            linkedTravelExpenseId = expense.id
+            linkedTravelExpenseId = expense.id,
+            yardNumber = expense.yardNumber
         )
         transactionDao.insertTransaction(tx)
         travelDao.upsertRefundableExpense(expense.copy(linkedTransactionId = txId))
         return tx
+    }
+
+    suspend fun updateRefundableExpenseDetails(
+        expense: RefundableExpenseEntity,
+        tripName: String,
+        yardNumber: String?,
+        notes: String?
+    ) {
+        val cleanTrip = tripName.trim().ifBlank { "Work Trip" }
+        val cleanYard = yardNumber?.trim()?.ifEmpty { null }
+        val cleanNotes = notes?.trim()?.ifEmpty { null }
+        travelDao.upsertRefundableExpense(
+            expense.copy(
+                tripName = cleanTrip,
+                yardNumber = cleanYard,
+                notes = cleanNotes
+            )
+        )
+        expense.linkedTransactionId?.let { linkedTxId ->
+            transactionDao.getTransactionById(linkedTxId)?.let { tx ->
+                transactionDao.updateTransaction(tx.copy(yardNumber = cleanYard))
+            }
+        }
     }
 
     suspend fun updateExpenseReceiptUri(
@@ -486,7 +548,8 @@ class TravelRepository @Inject constructor(
                 noReceiptNeeded = true,
                 isReimbursable = false,
                 reimbursementStatus = RefundableStatus.REIMBURSED,
-                linkedTravelExpenseId = expense.id
+                linkedTravelExpenseId = expense.id,
+                yardNumber = expense.yardNumber
             )
         )
     }
@@ -517,7 +580,9 @@ class TravelRepository @Inject constructor(
         travelDateText: String,
         secondaryDetails: String,
         notes: String? = null,
-        isPinned: Boolean = false
+        isPinned: Boolean = false,
+        tripName: String? = null,
+        yardNumber: String? = null
     ) {
         travelDao.upsertTravelInfo(
             TravelInfoRecordEntity(
@@ -530,7 +595,9 @@ class TravelRepository @Inject constructor(
                 travelDateText = travelDateText.trim(),
                 secondaryDetails = secondaryDetails.trim(),
                 notes = notes?.takeIf { it.isNotBlank() },
-                isPinned = isPinned
+                isPinned = isPinned,
+                tripName = tripName?.trim()?.ifEmpty { null },
+                yardNumber = yardNumber?.trim()?.ifEmpty { null }
             )
         )
     }

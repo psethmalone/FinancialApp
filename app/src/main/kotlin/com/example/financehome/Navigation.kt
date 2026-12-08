@@ -96,9 +96,15 @@ fun AppNavigation(
     val transactionsUiState by transactionsViewModel.uiState.collectAsState()
     val allTransactions = transactionsUiState.transactions
     val travelUiState by travelViewModel.uiState.collectAsState()
-    val availableTripNames = remember(travelUiState.refundableExpenses) {
-        travelUiState.refundableExpenses
-            .map { it.tripName.trim() }
+    val availableTripNames = remember(travelUiState.refundableExpenses, travelUiState.filteredInfoRecords) {
+        (travelUiState.refundableExpenses.map { it.tripName.trim() } +
+            travelUiState.filteredInfoRecords.mapNotNull { it.tripName?.trim() })
+            .filter { it.isNotBlank() }
+            .distinct()
+    }
+    val availableYardNumbers = remember(travelUiState.refundableExpenses, travelUiState.filteredInfoRecords) {
+        (travelUiState.refundableExpenses.mapNotNull { it.yardNumber?.trim() } +
+            travelUiState.filteredInfoRecords.mapNotNull { it.yardNumber?.trim() })
             .filter { it.isNotBlank() }
             .distinct()
     }
@@ -190,7 +196,7 @@ fun AppNavigation(
                     showAddTransactionScreen = false
                     addTransactionAsTravel = false
                 },
-                onSaveTransaction = { amount, merchant, category, type, notes, isDiscretionary, receiptUri, receiptItems, noReceiptNeeded, linkedBillId, linkedDebtId, isReimbursable, tripName ->
+                onSaveTransaction = { amount, merchant, category, type, notes, isDiscretionary, receiptUri, receiptItems, noReceiptNeeded, linkedBillId, linkedDebtId, isReimbursable, tripName, yardNumber ->
                     transactionsViewModel.onEvent(
                         TransactionsUiEvent.AddTransactionWithReceipt(
                             amount = amount,
@@ -205,7 +211,8 @@ fun AppNavigation(
                             linkedBillId = linkedBillId,
                             linkedDebtId = linkedDebtId,
                             isReimbursable = isReimbursable,
-                            tripName = tripName
+                            tripName = tripName,
+                            yardNumber = yardNumber
                         )
                     )
                     addTransactionAsTravel = false
@@ -215,6 +222,8 @@ fun AppNavigation(
                 initialIsReimbursable = addTransactionAsTravel,
                 initialTripName = if (addTransactionAsTravel) availableTripNames.firstOrNull().orEmpty() else "",
                 availableTripNames = availableTripNames,
+                initialYardNumber = if (addTransactionAsTravel) availableYardNumbers.firstOrNull().orEmpty() else "",
+                availableYardNumbers = availableYardNumbers,
                 onCreateCaptureUri = { transactionsViewModel.createReceiptCaptureFile() },
                 onSavePickedUri = { uri -> transactionsViewModel.savePickedImageToInternalStorage(uri) },
                 onScanReceipt = { uriStr -> transactionsViewModel.scanReceiptOnly(uriStr) }

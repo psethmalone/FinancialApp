@@ -5,6 +5,7 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
@@ -19,8 +20,10 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.financehome.data.model.Debt
 import com.example.financehome.domain.AmortizationRow
+import com.example.financehome.domain.PayoffStrategy
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
+import com.example.financehome.ui.theme.ColorWarning
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.ZoneId
@@ -43,6 +46,14 @@ fun DebtDetailScreen(
     val liveDebt = remember(uiState.debts, debt) {
         uiState.debts.firstOrNull { it.id == debt.id } ?: debt
     }
+    val liveDebtStatus = remember(uiState.debtStatuses, liveDebt.id) {
+        uiState.debtStatuses.firstOrNull { it.debt.id == liveDebt.id }
+    }
+    val paymentHistory = remember(uiState.debtPaymentHistory, liveDebt.id) {
+        uiState.debtPaymentHistory[liveDebt.id].orEmpty()
+    }
+    val shortDateFormatter = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+    val fullDateFormatter = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
 
     var extraMonthlyPayment by remember { mutableStateOf(50.0) }
     var showAllAmortization by remember { mutableStateOf(false) }
@@ -56,6 +67,12 @@ fun DebtDetailScreen(
     }
 
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
+    val aprPercent = liveDebt.apr * 100.0
+    val aprColor = when {
+        aprPercent >= 20.0 -> ColorExpense
+        aprPercent >= 10.0 -> ColorWarning
+        else -> ColorIncome
+    }
     val monthlyInterestBurn = if (liveDebt.currentBalance > 0.0) liveDebt.currentBalance * liveDebt.apr / 12.0 else 0.0
     val progressFraction = if (liveDebt.originalBalance > 0.01) {
         ((liveDebt.originalBalance - liveDebt.currentBalance) / liveDebt.originalBalance).coerceIn(0.0, 1.0).toFloat()
@@ -97,7 +114,7 @@ fun DebtDetailScreen(
         ) {
             item {
                 Spacer(modifier = Modifier.height(4.dp))
-                // Debt Overview Card
+                // Unified Overview Card matching BillDetailBottomSheet language
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(18.dp),
@@ -105,25 +122,87 @@ fun DebtDetailScreen(
                 ) {
                     Column(
                         modifier = Modifier.padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Text("Current Balance", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                            Text(
-                                text = currencyFormat.format(liveDebt.currentBalance),
-                                style = MaterialTheme.typography.headlineSmall.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (liveDebt.currentBalance <= 0.01) ColorIncome else ColorExpense
-                                ),
-                                maxLines = 1,
-                                softWrap = false,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.padding(start = 8.dp)
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(40.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primaryContainer),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = iconForDebtType(liveDebt.type),
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                                Column {
+                                    Text(
+                                        text = "Current Balance",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = currencyFormat.format(liveDebt.currentBalance),
+                                        style = MaterialTheme.typography.headlineSmall.copy(
+                                            fontWeight = FontWeight.ExtraBold,
+                                            color = if (liveDebt.currentBalance <= 0.01) ColorIncome else ColorExpense
+                                        ),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+
+                            Column(
+                                horizontalAlignment = Alignment.End,
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                liveDebtStatus?.let { st ->
+                                    if (st.isSettledInFull) {
+                                        Surface(shape = RoundedCornerShape(6.dp), color = ColorIncome.copy(alpha = 0.16f)) {
+                                            Text(
+                                                text = "Paid Off",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = ColorIncome,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    } else {
+                                        UrgencyStatusChip(
+                                            urgency = st.urgency,
+                                            displayDueDate = st.displayDueDate,
+                                            daysUntilDue = st.daysUntilDue
+                                        )
+                                    }
+                                    if (st.isPriorityTarget && !st.isSettledInFull) {
+                                        val tag = if (uiState.selectedPayoffStrategy == PayoffStrategy.AVALANCHE) "#1 Avalanche" else "#1 Snowball"
+                                        Surface(
+                                            shape = RoundedCornerShape(6.dp),
+                                            color = MaterialTheme.colorScheme.primaryContainer
+                                        ) {
+                                            Text(
+                                                text = tag,
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
                         }
 
                         if (liveDebt.originalBalance > 0.01) {
@@ -147,75 +226,69 @@ fun DebtDetailScreen(
                                     progress = { progressFraction },
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .height(7.dp)
-                                        .clip(RoundedCornerShape(4.dp)),
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(3.dp)),
                                     color = ColorIncome,
                                     trackColor = MaterialTheme.colorScheme.surface
                                 )
                             }
                         }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Annual APR", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                            Text(
-                                text = String.format(Locale.US, "%.2f%%", liveDebt.apr * 100.0),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                maxLines = 1,
-                                softWrap = false,
-                                textAlign = TextAlign.End
-                            )
-                        }
-                        if (monthlyInterestBurn >= 0.01) {
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text("Est. Monthly Interest", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                                Text(
-                                    text = "~${currencyFormat.format(monthlyInterestBurn)}/mo",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold, color = ColorExpense),
-                                    maxLines = 1,
-                                    softWrap = false,
-                                    textAlign = TextAlign.End
-                                )
-                            }
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
-                        ) {
-                            Text("Minimum Payment (Due Day ${liveDebt.dueDayOfMonth})", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-                            Text(
-                                text = currencyFormat.format(liveDebt.minimumPayment),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                maxLines = 1,
-                                softWrap = false,
-                                textAlign = TextAlign.End,
-                                modifier = Modifier.padding(start = 8.dp)
-                            )
-                        }
-
-                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            OutlinedButton(
-                                onClick = { showEditDialog = true },
-                                modifier = Modifier.weight(1f),
-                                shape = RoundedCornerShape(10.dp)
+                            DetailStatTile(
+                                label = "APR",
+                                value = String.format(Locale.US, "%.2f%%", aprPercent),
+                                valueColor = aprColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                            DetailStatTile(
+                                label = "Interest / Mo",
+                                value = if (liveDebt.currentBalance <= 0.01) "$0.00" else "~${currencyFormat.format(monthlyInterestBurn)}",
+                                valueColor = if (monthlyInterestBurn >= 0.01 && liveDebt.currentBalance > 0.01) ColorExpense else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f)
+                            )
+                            DetailStatTile(
+                                label = "Min • Day ${liveDebt.dueDayOfMonth}",
+                                value = currencyFormat.format(liveDebt.minimumPayment),
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        if (liveDebtStatus?.isDueBeforeNextPaycheck == true) {
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.65f),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
-                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(6.dp))
-                                Text("Edit Account")
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Schedule,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Minimum due before your ${uiState.obligationsSummary.nextPaydayDate.format(shortDateFormatter)} payday",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onTertiaryContainer
+                                    )
+                                }
                             }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
                             Button(
                                 onClick = { showPayDialog = true },
                                 enabled = liveDebt.currentBalance > 0.01,
@@ -225,6 +298,15 @@ fun DebtDetailScreen(
                                 Icon(Icons.Default.Payment, contentDescription = null, modifier = Modifier.size(16.dp))
                                 Spacer(modifier = Modifier.width(6.dp))
                                 Text(if (liveDebt.currentBalance <= 0.01) "Paid Off" else "Pay Debt")
+                            }
+                            OutlinedButton(
+                                onClick = { showEditDialog = true },
+                                modifier = Modifier.weight(0.75f),
+                                shape = RoundedCornerShape(10.dp)
+                            ) {
+                                Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text("Edit")
                             }
                         }
                     }
@@ -371,6 +453,53 @@ fun DebtDetailScreen(
                             }
                         }
                     }
+                }
+            }
+
+            // Payment History Section (shared with BillDetailBottomSheet)
+            item {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Payment History (${paymentHistory.size})",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    if (paymentHistory.isNotEmpty()) {
+                        Text(
+                            text = "Total ${currencyFormat.format(paymentHistory.sumOf { it.amount })}",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = ColorIncome
+                        )
+                    }
+                }
+            }
+
+            if (paymentHistory.isEmpty()) {
+                item {
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = "No logged payments yet. Tapping Pay Debt records a linked Cash Flow transaction here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(14.dp)
+                        )
+                    }
+                }
+            } else {
+                items(paymentHistory.take(6), key = { it.id }) { record ->
+                    ObligationPaymentHistoryRow(
+                        record = record,
+                        referenceAmount = liveDebt.minimumPayment,
+                        currencyFormat = currencyFormat,
+                        dateFormatter = fullDateFormatter
+                    )
                 }
             }
 

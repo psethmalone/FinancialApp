@@ -60,13 +60,16 @@ fun AddTransactionScreen(
         linkedBillId: String?,
         linkedDebtId: String?,
         isReimbursable: Boolean,
-        tripName: String
+        tripName: String,
+        yardNumber: String?
     ) -> Unit,
     bills: List<Bill> = emptyList(),
     debts: List<Debt> = emptyList(),
     initialIsReimbursable: Boolean = false,
     initialTripName: String = "",
     availableTripNames: List<String> = emptyList(),
+    initialYardNumber: String = "",
+    availableYardNumbers: List<String> = emptyList(),
     onCreateCaptureUri: (() -> Pair<File, Uri>)? = null,
     onSavePickedUri: (suspend (Uri) -> String)? = null,
     onScanReceipt: (suspend (String) -> ParsedReceipt)? = null,
@@ -89,6 +92,7 @@ fun AddTransactionScreen(
     var isDiscretionary by remember(initialIsReimbursable) { mutableStateOf(!initialIsReimbursable) }
     var isReimbursable by remember(initialIsReimbursable) { mutableStateOf(initialIsReimbursable) }
     var tripNameText by remember(initialTripName) { mutableStateOf(initialTripName) }
+    var yardNumberText by remember(initialYardNumber) { mutableStateOf(initialYardNumber) }
     var noReceiptNeeded by remember { mutableStateOf(false) }
 
     // Linked Obligation State
@@ -190,6 +194,27 @@ fun AddTransactionScreen(
             (amountText.toDoubleOrNull() ?: 0.0) > 0.0 &&
             merchantText.isNotBlank()
 
+    fun submitTransaction() {
+        val amount = amountText.toDoubleOrNull() ?: return
+        onSaveTransaction(
+            amount,
+            merchantText,
+            selectedCategory,
+            selectedType,
+            notesText,
+            isDiscretionary && !isReimbursable,
+            pendingReceiptUri,
+            pendingReceiptItems,
+            noReceiptNeeded,
+            selectedLinkedBill?.id,
+            selectedLinkedDebt?.id,
+            isReimbursable && selectedType == TransactionType.DEBIT,
+            tripNameText.trim().ifBlank { "Work Trip" },
+            yardNumberText.trim().ifBlank { null }
+        )
+        onDismiss()
+    }
+
     Scaffold(
         topBar = {
             TopAppBar(
@@ -206,25 +231,7 @@ fun AddTransactionScreen(
                 },
                 actions = {
                     IconButton(
-                        onClick = {
-                            val amount = amountText.toDoubleOrNull() ?: return@IconButton
-                            onSaveTransaction(
-                                amount,
-                                merchantText,
-                                selectedCategory,
-                                selectedType,
-                                notesText,
-                                isDiscretionary && !isReimbursable,
-                                pendingReceiptUri,
-                                pendingReceiptItems,
-                                noReceiptNeeded,
-                                selectedLinkedBill?.id,
-                                selectedLinkedDebt?.id,
-                                isReimbursable && selectedType == TransactionType.DEBIT,
-                                tripNameText.trim().ifBlank { "Work Trip" }
-                            )
-                            onDismiss()
-                        },
+                        onClick = { submitTransaction() },
                         enabled = isValid && !isScanning
                     ) {
                         Icon(Icons.Default.Check, contentDescription = "Save")
@@ -758,10 +765,25 @@ fun AddTransactionScreen(
                         }
 
                         if (isReimbursable) {
+                            Text(
+                                text = "Travel Expense Category",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(listOf("Gas", "Airfare", "Laundry", "Hotel", "Meals", "Work Travel")) { travelCat ->
+                                    FilterChip(
+                                        selected = selectedCategory.equals(travelCat, ignoreCase = true) ||
+                                            (travelCat == "Gas" && selectedCategory.equals("Gas & Fuel", ignoreCase = true)),
+                                        onClick = { selectedCategory = travelCat },
+                                        label = { Text(travelCat, maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
                             OutlinedTextField(
                                 value = tripNameText,
                                 onValueChange = { tripNameText = it },
-                                label = { Text("Trip / Client Name") },
+                                label = { Text("Deployment / Trip Name") },
                                 placeholder = { Text("e.g. Chicago Conf (defaults to Work Trip)") },
                                 singleLine = true,
                                 shape = RoundedCornerShape(10.dp),
@@ -774,6 +796,26 @@ fun AddTransactionScreen(
                                             selected = tripNameText.trim().equals(trip, ignoreCase = true),
                                             onClick = { tripNameText = trip },
                                             label = { Text(trip, maxLines = 1, softWrap = false) }
+                                        )
+                                    }
+                                }
+                            }
+                            OutlinedTextField(
+                                value = yardNumberText,
+                                onValueChange = { yardNumberText = it },
+                                label = { Text("Yard Number") },
+                                placeholder = { Text("Required to expense, e.g. 412") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            if (availableYardNumbers.isNotEmpty()) {
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(availableYardNumbers) { yard ->
+                                        FilterChip(
+                                            selected = yardNumberText.trim().equals(yard, ignoreCase = true),
+                                            onClick = { yardNumberText = yard },
+                                            label = { Text("Yard #$yard", maxLines = 1, softWrap = false) }
                                         )
                                     }
                                 }
@@ -798,25 +840,7 @@ fun AddTransactionScreen(
 
             // Save Button
             Button(
-                onClick = {
-                    val amount = amountText.toDoubleOrNull() ?: return@Button
-                    onSaveTransaction(
-                        amount,
-                        merchantText,
-                        selectedCategory,
-                        selectedType,
-                        notesText,
-                        isDiscretionary && !isReimbursable,
-                        pendingReceiptUri,
-                        pendingReceiptItems,
-                        noReceiptNeeded,
-                        selectedLinkedBill?.id,
-                        selectedLinkedDebt?.id,
-                        isReimbursable && selectedType == TransactionType.DEBIT,
-                        tripNameText.trim().ifBlank { "Work Trip" }
-                    )
-                    onDismiss()
-                },
+                onClick = { submitTransaction() },
                 enabled = isValid && !isScanning,
                 shape = RoundedCornerShape(12.dp),
                 modifier = Modifier

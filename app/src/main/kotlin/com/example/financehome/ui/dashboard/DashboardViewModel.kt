@@ -113,15 +113,12 @@ class DashboardViewModel @Inject constructor(
         combine(travelRepo.travelWeeks, travelRepo.travelPayConfig) { weeks, cfg -> weeks to cfg }
     ) { pConfig, wagePair, alertCfg, cashBal, travelPair ->
         val (wConfig, punches) = wagePair
-        val cycle = PaycheckCalculator.getActivePayCycle(
-            anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay),
-            frequency = pConfig.frequency
-        )
+        val workPeriod = PaycheckCalculator.getActiveWorkPeriod(pConfig)
         val travelComp = TravelCalculator.calculatePayPeriodCompensation(
             weeks = travelPair.first,
             config = travelPair.second,
-            cycleStartDate = cycle.startDate,
-            cycleEndDate = cycle.endDate
+            cycleStartDate = workPeriod.startDate,
+            cycleEndDate = workPeriod.endDate
         )
         PayCoreSnapshot(pConfig, wConfig, alertCfg, cashBal, travelComp, punches)
     }
@@ -197,7 +194,7 @@ class DashboardViewModel @Inject constructor(
     private val travelAndMetaFlow = combine(
         billRepo.cashBufferState,
         homeModulesRepo.activeModules,
-        travelRepo.summary,
+        travelRepo.observeSummary(billRepo.paycheckConfig),
         travelRepo.travelInfoRecords,
         transactionRepo.getUncategorizedTransactions(),
         transactionRepo.getSpendingTotalByCategory(),
