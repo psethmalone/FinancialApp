@@ -440,4 +440,33 @@ class TravelModelsTest {
         assertEquals(500.0 / 7.0, catResult.weeklyBonusTotal, 0.01)
         assertEquals(250.0, catResult.weeklyBonusMaxForWeek, 0.001)
     }
+
+    @Test
+    fun filterReceiptedVaultExpenses_matchesHotelOnHotelVaultRecordAndKeepsFlightStrict() {
+        val hotelRecord = TravelInfoRecordEntity(
+            id = "vault-hotel",
+            recordType = TravelInfoType.HOTEL.name,
+            title = "Marriott Downtown",
+            providerName = "Marriott",
+            confirmationCode = "MAR88",
+            ticketNumber = "",
+            travelDateText = "Dec 7-10",
+            secondaryDetails = "King Room",
+            tripName = "Chicago Conf",
+            yardNumber = "901"
+        )
+        val receiptedHotel = RefundableExpenseEntity(
+            id = "e-hotel",
+            merchant = "Marriott",
+            amount = 420.0,
+            category = "Hotel",
+            tripName = "Chicago Conf",
+            expenseDateMillis = 1000L,
+            status = RefundableStatus.PENDING,
+            receiptImageUri = "file:///hotel.jpg",
+            yardNumber = "901"
+        )
+        val matched = TravelCalculator.filterReceiptedVaultExpenses(hotelRecord, listOf(receiptedHotel))
+        assertEquals(listOf("e-hotel"), matched.map { it.id })
+    }
 }

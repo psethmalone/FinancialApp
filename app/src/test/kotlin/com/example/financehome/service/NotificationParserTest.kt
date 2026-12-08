@@ -300,4 +300,11 @@ class NotificationParserTest {
         assertEquals("TARGET", parser.cleanMerchant("TARGET.COM*123"))
         assertEquals("BESTBUY", parser.cleanMerchant("BESTBUY.ORG"))
     }
+
+    @Test
+    fun testCleanMerchant_preservesSquareAndToastMerchants() {
+        assertEquals("JOES COFFEE", parser.cleanMerchant("SQ *JOES COFFEE"))
+        assertEquals("TACOS EL REY", parser.cleanMerchant("TST* TACOS EL REY"))
+        assertEquals("NETFLIX", parser.cleanMerchant("PAYPAL *NETFLIX.COM"))
+    }
 }

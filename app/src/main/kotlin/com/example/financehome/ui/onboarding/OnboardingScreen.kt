@@ -512,7 +512,7 @@ private fun BillsStep(
                 ) {
                     Column {
                         Text(bill.name, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold))
-                        Text("Due on the ${bill.dueDayOfMonth}th • ${bill.category}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Due on the ${ordinalDay(bill.dueDayOfMonth)} • ${bill.category}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text(
@@ -946,4 +946,16 @@ fun PaydayDatePickerDialog(
     ) {
         DatePicker(state = datePickerState)
     }
+}
+
+private fun ordinalDay(day: Int): String {
+    val safeDay = day.coerceIn(1, 31)
+    if (safeDay in 11..13) return "${safeDay}th"
+    val suffix = when (safeDay % 10) {
+        1 -> "st"
+        2 -> "nd"
+        3 -> "rd"
+        else -> "th"
+    }
+    return "$safeDay$suffix"
 }

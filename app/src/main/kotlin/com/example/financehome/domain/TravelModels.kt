@@ -189,14 +189,23 @@ object TravelCalculator {
         )
     }
 
-    fun isVaultEligibleExpenseCategory(category: String): Boolean {
+    fun isVaultEligibleExpenseCategory(
+        category: String,
+        recordType: TravelInfoType = TravelInfoType.OTHER
+    ): Boolean {
         val norm = category.trim().lowercase(Locale.US)
         if (norm.isEmpty()) return false
-        return norm.contains("gas") ||
+        val coreMatch = norm.contains("gas") ||
             norm.contains("fuel") ||
             norm.contains("airfare") ||
             norm.contains("flight") ||
             norm.contains("laundry")
+        if (coreMatch) return true
+        return when (recordType) {
+            TravelInfoType.HOTEL -> norm.contains("hotel") || norm.contains("lodg")
+            TravelInfoType.CAR_RENTAL -> norm.contains("rental") || norm.contains("car")
+            else -> false
+        }
     }
 
     fun hasReceiptAttached(
@@ -215,6 +224,7 @@ object TravelCalculator {
         val targetTrip = record.tripName?.trim()?.takeIf { it.isNotEmpty() }
         val targetYard = record.yardNumber?.trim()?.takeIf { it.isNotEmpty() }
         val fallbackTitle = record.title.trim().takeIf { it.isNotEmpty() }
+        val recordType = TravelInfoType.fromString(record.recordType)
 
         return expenses.filter { expense ->
             val matchesTrip = targetTrip != null &&
@@ -228,7 +238,7 @@ object TravelCalculator {
                 expense.tripName.trim().equals(fallbackTitle, ignoreCase = true)
             val tiedToDeployment = matchesTrip || matchesYard || matchesFallbackTitle
             if (!tiedToDeployment) return@filter false
-            if (!isVaultEligibleExpenseCategory(expense.category)) return@filter false
+            if (!isVaultEligibleExpenseCategory(expense.category, recordType)) return@filter false
             hasReceiptAttached(expense, linkedTransactionsByExpenseId[expense.id])
         }.sortedByDescending { it.expenseDateMillis }
     }

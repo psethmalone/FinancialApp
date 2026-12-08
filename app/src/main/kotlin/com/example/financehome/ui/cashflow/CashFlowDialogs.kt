@@ -537,6 +537,9 @@ fun CashFlowEditShiftDialog(
     var lunchInText by remember { mutableStateOf(formatMillis(initialPunch?.lunchInTime)) }
     var clockOutText by remember { mutableStateOf(formatMillis(initialPunch?.clockOutTime)) }
     var quickHoursText by remember { mutableStateOf("") }
+    var holidayHoursText by remember { mutableStateOf(formatPositiveDecimal(initialPunch?.holidayHours)) }
+    var sickHoursText by remember { mutableStateOf(formatPositiveDecimal(initialPunch?.sickHours)) }
+    var notesText by remember { mutableStateOf(initialPunch?.notes.orEmpty()) }
 
     fun loadPunchIntoFields(punch: TimePunchEntity?) {
         selectedPunch = punch
@@ -546,6 +549,9 @@ fun CashFlowEditShiftDialog(
         lunchInText = formatMillis(punch?.lunchInTime)
         clockOutText = formatMillis(punch?.clockOutTime)
         quickHoursText = ""
+        holidayHoursText = formatPositiveDecimal(punch?.holidayHours)
+        sickHoursText = formatPositiveDecimal(punch?.sickHours)
+        notesText = punch?.notes.orEmpty()
     }
 
     val clockInMillis = parseShiftTime(clockInText)?.let { shiftDate.atTime(it).atZone(zone).toInstant().toEpochMilli() }
@@ -728,6 +734,35 @@ fun CashFlowEditShiftDialog(
                     )
                 }
 
+                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = holidayHoursText,
+                        onValueChange = { holidayHoursText = it },
+                        label = { Text("Holiday Hrs") },
+                        placeholder = { Text("0") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = sickHoursText,
+                        onValueChange = { sickHoursText = it },
+                        label = { Text("Sick Hrs") },
+                        placeholder = { Text("0") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+
+                OutlinedTextField(
+                    value = notesText,
+                    onValueChange = { notesText = it },
+                    label = { Text("Shift Note (Optional)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
                 Text(
                     text = if (clockInMillis != null && clockOutMillis != null) {
                         String.format(Locale.US, "Calculated net hours: %.2fh (unpaid lunch subtracted)", previewHours)
@@ -777,6 +812,9 @@ fun CashFlowEditShiftDialog(
                             clockOutTime = clockOutMillis,
                             status = status,
                             netWorkedMillis = previewNetMillis,
+                            holidayHours = holidayHoursText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                            sickHours = sickHoursText.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0,
+                            notes = notesText.trim().ifBlank { null },
                             updatedAtMillis = System.currentTimeMillis()
                         )
                     )

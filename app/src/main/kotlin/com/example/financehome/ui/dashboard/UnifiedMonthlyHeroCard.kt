@@ -79,6 +79,7 @@ fun UnifiedMonthlyHeroCard(
                 .fillMaxWidth()
                 .padding(18.dp)
         ) {
+            val monthFormatter = remember { DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US) }
             // Tier A: Top Header with Month Switcher
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -103,7 +104,6 @@ fun UnifiedMonthlyHeroCard(
                         )
                     }
 
-                    val monthFormatter = remember { DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US) }
                     Text(
                         text = outlook.selectedYearMonth.format(monthFormatter),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
@@ -153,7 +153,7 @@ fun UnifiedMonthlyHeroCard(
                 text = if (outlook.monthOffset == 0) {
                     "Projected End-of-Month Buffer"
                 } else {
-                    "Projected End Buffer (${outlook.selectedYearMonth.month.name.lowercase().replaceFirstChar { it.uppercase() }})"
+                    "Projected End Buffer (${outlook.selectedYearMonth.format(monthFormatter)})"
                 },
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -678,6 +678,13 @@ fun MonthlyScheduleSheet(
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val monthFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
 
+    val upcomingEvents = remember(outlook.chronologicalEvents) {
+        outlook.chronologicalEvents.filter { !it.isPaid }
+    }
+    val settledEvents = remember(outlook.chronologicalEvents) {
+        outlook.chronologicalEvents.filter { it.isPaid }
+    }
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState
@@ -700,7 +707,7 @@ fun MonthlyScheduleSheet(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "${outlook.chronologicalEvents.size} remaining inflows & obligations",
+                        text = "${upcomingEvents.size} upcoming • ${settledEvents.size} settled",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -716,93 +723,135 @@ fun MonthlyScheduleSheet(
                     .heightIn(max = 460.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                items(outlook.chronologicalEvents) { event ->
-                    Surface(
-                        shape = RoundedCornerShape(12.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 12.dp, vertical = 10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Row(
-                                modifier = Modifier.weight(1f),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(10.dp)
-                            ) {
-                                ChronologicalEventIcon(event = event, sizeDp = 32)
-                                Column {
-                                    Text(
-                                        text = event.title,
-                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                                        color = MaterialTheme.colorScheme.onSurface,
-                                        maxLines = 1,
-                                        overflow = TextOverflow.Ellipsis
-                                    )
-                                    Text(
-                                        text = "${event.date.format(DateTimeFormatter.ofPattern("EEE, MMM d"))} • ${currencyFormat.format(event.amount)}",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                                    )
-                                }
-                            }
+                if (upcomingEvents.isNotEmpty()) {
+                    item(key = "header_upcoming") {
+                        Text(
+                            text = "Upcoming (${upcomingEvents.size})",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                    items(upcomingEvents) { event ->
+                        ScheduleEventRow(
+                            event = event,
+                            currencyFormat = currencyFormat,
+                            onToggleBillPaid = onToggleBillPaid,
+                            onToggleDebtPaid = onToggleDebtPaid
+                        )
+                    }
+                }
+                if (settledEvents.isNotEmpty()) {
+                    item(key = "header_settled") {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = "Settled (${settledEvents.size})",
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    items(settledEvents) { event ->
+                        ScheduleEventRow(
+                            event = event,
+                            currencyFormat = currencyFormat,
+                            onToggleBillPaid = onToggleBillPaid,
+                            onToggleDebtPaid = onToggleDebtPaid
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
 
-                            when {
-                                event.originalBill != null -> {
-                                    if (event.isPaid) {
-                                        PaidBadge(
-                                            onClick = { onToggleBillPaid(event.originalBill, event.date) },
-                                            horizontalPadDp = 8,
-                                            verticalPadDp = 4
-                                        )
-                                    } else {
-                                        OutlinedButton(
-                                            onClick = { onToggleBillPaid(event.originalBill, event.date) },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier.height(30.dp)
-                                        ) {
-                                            Text("Mark Paid", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
-                                }
-                                event.originalDebt != null -> {
-                                    if (event.isPaid) {
-                                        PaidBadge(
-                                            onClick = { onToggleDebtPaid(event.originalDebt, event.date) },
-                                            horizontalPadDp = 8,
-                                            verticalPadDp = 4
-                                        )
-                                    } else {
-                                        OutlinedButton(
-                                            onClick = { onToggleDebtPaid(event.originalDebt, event.date) },
-                                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                                            shape = RoundedCornerShape(8.dp),
-                                            modifier = Modifier.height(30.dp)
-                                        ) {
-                                            Text("Mark Paid", style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
-                                }
-                                event.isIncome -> {
-                                    Surface(
-                                        color = ColorIncome.copy(alpha = 0.12f),
-                                        shape = RoundedCornerShape(6.dp)
-                                    ) {
-                                        Text(
-                                            text = "INFLOW",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                            color = ColorIncome,
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                                        )
-                                    }
-                                }
-                            }
+@Composable
+private fun ScheduleEventRow(
+    event: MonthlyEventItem,
+    currencyFormat: NumberFormat,
+    onToggleBillPaid: (Bill, LocalDate) -> Unit,
+    onToggleDebtPaid: (Debt, LocalDate) -> Unit
+) {
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                modifier = Modifier.weight(1f),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                ChronologicalEventIcon(event = event, sizeDp = 32)
+                Column {
+                    Text(
+                        text = event.title,
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = "${event.date.format(DateTimeFormatter.ofPattern("EEE, MMM d"))} • ${currencyFormat.format(event.amount)}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            when {
+                event.originalBill != null -> {
+                    if (event.isPaid) {
+                        PaidBadge(
+                            onClick = { onToggleBillPaid(event.originalBill, event.date) },
+                            horizontalPadDp = 8,
+                            verticalPadDp = 4
+                        )
+                    } else {
+                        OutlinedButton(
+                            onClick = { onToggleBillPaid(event.originalBill, event.date) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text("Mark Paid", style = MaterialTheme.typography.labelSmall)
                         }
+                    }
+                }
+                event.originalDebt != null -> {
+                    if (event.isPaid) {
+                        PaidBadge(
+                            onClick = { onToggleDebtPaid(event.originalDebt, event.date) },
+                            horizontalPadDp = 8,
+                            verticalPadDp = 4
+                        )
+                    } else {
+                        OutlinedButton(
+                            onClick = { onToggleDebtPaid(event.originalDebt, event.date) },
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            shape = RoundedCornerShape(8.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text("Pay", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                }
+                event.isIncome -> {
+                    Surface(
+                        color = ColorIncome.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(6.dp)
+                    ) {
+                        Text(
+                            text = "INFLOW",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = ColorIncome,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                        )
                     }
                 }
             }

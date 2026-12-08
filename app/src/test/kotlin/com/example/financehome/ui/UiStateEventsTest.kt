@@ -715,9 +715,91 @@ class UiStateEventsTest {
                 }
             }
             assertEquals("Fixed airfare amount", afterTxEdit.refundableExpenses.first().notes)
+
+            // 3. Deleting refundable expense keeps linked bank transaction receipt & items intact!
+            val linkedTxId = afterTxEdit.refundableExpenses.first().linkedTransactionId!!
+            txVm.onEvent(
+                TransactionsUiEvent.AddReceiptItem(
+                    com.example.financehome.data.model.ReceiptItem(
+                        id = "ri-keep",
+                        transactionId = linkedTxId,
+                        name = "Checked Bag Fee",
+                        price = 35.0
+                    )
+                )
+            )
+            travelVm.onEvent(TravelUiEvent.DeleteRefundableExpense(afterTxEdit.refundableExpenses.first()))
+            withTimeout(20000) {
+                travelVm.uiState.first { it.refundableExpenses.isEmpty() }
+            }
+            val survivingItems = withTimeout(20000) {
+                txVm.getReceiptItems(linkedTxId).first { it.any { item -> item.id == "ri-keep" } }
+            }
+            assertEquals(1, survivingItems.size)
         } finally {
             txCollector.cancel()
             travelCollector.cancel()
+            store.clear()
+        }
+    }
+
+    @Test
+    fun transactionsViewModel_deleteDebtPaymentTransaction_revertsDebtBalance() = runBlocking {
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val receiptRepo = ReceiptRepository(context, db.receiptDao(), db.transactionDao())
+        val billRepo = BillRepository(
+            db.billDao(),
+            db.billOccurrenceDao(),
+            db.merchantBillRuleDao(),
+            db.transactionDao(),
+            context
+        )
+        val debtRepo = DebtRepository(db.debtDao())
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val wageRepo = WageRepository(context, db.wageDao())
+        val alertRepo = SpendingAlertRepository(context)
+        val alertManager = SpendingAlertManager(context, alertRepo, billRepo, db.billDao(), db.debtDao(), db.transactionDao(), wageRepo)
+        val unrecRepo = UnrecognizedNotificationRepository(db.unrecognizedNotificationDao())
+
+        val store = ViewModelStore()
+        val txVm = store.obtain(TransactionsViewModel::class.java) {
+            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo)
+        }
+        val debtsVm = store.obtain(DebtsViewModel::class.java) {
+            DebtsViewModel(debtRepo, billRepo, wageRepo, txRepo, alertRepo, alertManager, unrecRepo, travelRepo)
+        }
+        val txCollector = launch(mainDispatcher) { txVm.uiState.collect {} }
+        val debtsCollector = launch(mainDispatcher) { debtsVm.uiState.collect {} }
+
+        try {
+            debtRepo.addDebt("Visa", 1000.0, 0.18, 50.0, DebtType.CREDIT_CARD, 15)
+            val debt = withTimeout(20000) {
+                debtsVm.uiState.first { state ->
+                    state.debts.any { it.name == "Visa" }
+                }.debts.first { it.name == "Visa" }
+            }
+            debtsVm.onEvent(DebtsCashFlowUiEvent.PayDebt(debt, 200.0, LocalDate.of(2026, 12, 15)))
+            val paidTxState = withTimeout(20000) {
+                txVm.uiState.first { state ->
+                    state.transactions.any { it.linkedDebtId == debt.id && it.amount == 200.0 }
+                }
+            }
+            withTimeout(20000) {
+                debtsVm.uiState.first { state ->
+                    state.debts.firstOrNull { it.id == debt.id }?.currentBalance == 800.0
+                }
+            }
+            val paymentTx = paidTxState.transactions.first { it.linkedDebtId == debt.id }
+            txVm.onEvent(TransactionsUiEvent.DeleteTransaction(paymentTx))
+            val revertedDebtState = withTimeout(20000) {
+                debtsVm.uiState.first { state ->
+                    state.debts.firstOrNull { it.id == debt.id }?.currentBalance == 1000.0
+                }
+            }
+            assertEquals(1000.0, revertedDebtState.debts.first { it.id == debt.id }.currentBalance, 0.01)
+        } finally {
+            txCollector.cancel()
+            debtsCollector.cancel()
             store.clear()
         }
     }

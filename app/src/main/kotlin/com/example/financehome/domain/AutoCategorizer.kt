@@ -187,7 +187,7 @@ object AutoCategorizer {
         for (kw in DEFAULT_MEDICAL_KEYWORDS) {
             if (cleanMerchant.contains(kw)) {
                 return CategorizationResult(
-                    category = "Bills & Utilities",
+                    category = "Health & Care",
                     isDiscretionary = false,
                     isRecurringRent = false,
                     matchedKeyword = kw

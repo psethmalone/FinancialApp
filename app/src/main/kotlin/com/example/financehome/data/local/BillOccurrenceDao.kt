@@ -28,6 +28,12 @@ interface BillOccurrenceDao {
     @Query("SELECT * FROM bill_occurrences WHERE billId = :billId AND isPaid = 0")
     suspend fun getUnpaidOccurrencesForBill(billId: String): List<BillOccurrenceEntity>
 
+    @Query("SELECT * FROM bill_occurrences WHERE billId = :billId AND isPaid = 1")
+    suspend fun getPaidOccurrencesForBill(billId: String): List<BillOccurrenceEntity>
+
+    @Query("SELECT * FROM bill_occurrences WHERE matchedTransactionId = :txId")
+    suspend fun getOccurrencesByTransactionId(txId: String): List<BillOccurrenceEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertOccurrence(occurrence: BillOccurrenceEntity)
 

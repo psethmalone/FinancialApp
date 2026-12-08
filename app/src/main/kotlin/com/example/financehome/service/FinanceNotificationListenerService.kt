@@ -66,28 +66,37 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
         /**
-         * Rebinds the notification listener service if the OS disconnected it.
+         * Requests a listener rebind only when OS listener permission is granted and the
+         * service is not already actively connected, avoiding disruptive PackageManager toggles.
          */
         fun rebindService(context: Context) {
+            if (_isConnected.value) return
             val enabledPackages = NotificationManagerCompat.getEnabledListenerPackages(context)
-            if (enabledPackages.contains(context.packageName)) {
+            if (!enabledPackages.contains(context.packageName)) return
+            val componentName = ComponentName(context, FinanceNotificationListenerService::class.java)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 try {
-                    val componentName = ComponentName(context, FinanceNotificationListenerService::class.java)
-                    val pm = context.packageManager
-                    pm.setComponentEnabledSetting(
-                        componentName,
-                        PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
-                        PackageManager.DONT_KILL_APP
-                    )
-                    pm.setComponentEnabledSetting(
-                        componentName,
-                        PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
-                        PackageManager.DONT_KILL_APP
-                    )
-                    Log.i(TAG, "Toggled listener component to trigger system rebind")
+                    requestRebind(componentName)
+                    Log.i(TAG, "Requested NotificationListenerService rebind")
+                    return
                 } catch (e: Exception) {
-                    Log.e(TAG, "Failed to toggle listener component", e)
+                    Log.w(TAG, "requestRebind failed, falling back to component toggle", e)
                 }
+            }
+            try {
+                val pm = context.packageManager
+                pm.setComponentEnabledSetting(
+                    componentName,
+                    PackageManager.COMPONENT_ENABLED_STATE_DISABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+                pm.setComponentEnabledSetting(
+                    componentName,
+                    PackageManager.COMPONENT_ENABLED_STATE_ENABLED,
+                    PackageManager.DONT_KILL_APP
+                )
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to toggle listener component", e)
             }
         }
     }
@@ -143,9 +152,11 @@ class FinanceNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
+        val notification = sbn.notification ?: return
+        if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         val packageName = sbn.packageName ?: return
-        val extras = sbn.notification?.extras ?: return
+        val extras = notification.extras ?: return
 
         // Extract using CharSequence to prevent nulls from styled SpannableStrings
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()

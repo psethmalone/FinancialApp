@@ -34,7 +34,6 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
-enum class ObligationTab { ALL, BILLS, DEBTS, PROJECTED }
 private enum class ObligationFilter { ALL, BEFORE_PAYDAY, BILLS, DEBTS }
 
 sealed class UnifiedObligation {
@@ -265,7 +264,14 @@ fun DebtsScreen(
                             },
                             onPayBill = { billStatusToPay = item.status },
                             onEdit = { billToEdit = item.status.bill },
-                            onDelete = { billToDelete = item.status.bill }
+                            onDelete = { billToDelete = item.status.bill },
+                            onUndoLastPaid = item.status.lastSettledDate?.let { settledDate ->
+                                {
+                                    viewModel.onEvent(
+                                        DebtsCashFlowUiEvent.ToggleBillPaid(item.status.bill, settledDate)
+                                    )
+                                }
+                            }
                         )
                         is UnifiedObligation.DebtObligation -> DebtCardItem(
                             status = item.status,
@@ -440,6 +446,11 @@ fun DebtsScreen(
             onDeleteBill = {
                 selectedBillIdForSheet = null
                 billToDelete = status.bill
+            },
+            onUndoLastPaid = status.lastSettledDate?.let { settledDate ->
+                {
+                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(status.bill, settledDate))
+                }
             }
         )
     }

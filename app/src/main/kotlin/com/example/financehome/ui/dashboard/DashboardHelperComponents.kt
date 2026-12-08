@@ -26,7 +26,6 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.financehome.data.local.CategoryTotal
 import com.example.financehome.data.model.AppUpdateInfo
-import com.example.financehome.data.model.ShiftStatus
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.domain.LiveCashBufferState
@@ -195,92 +194,6 @@ fun DashboardCompactAlertStrip(
                     }
                 )
             }
-        }
-    }
-}
-
-/**
- * Compact 3-action strip replacing floating-button clutter and bulky always-on clock/receipt buttons.
- */
-@Composable
-fun DashboardQuickActionsStrip(
-    timeClockState: HomeTimeClockState,
-    onAddTransaction: () -> Unit,
-    onSnapReceipt: () -> Unit,
-    onPunchShift: () -> Unit
-) {
-    val shiftStatus = ShiftStatus.fromString(timeClockState.activeShift?.status)
-    val clockLabel = when (shiftStatus) {
-        ShiftStatus.CLOCKED_OUT -> if (timeClockState.todayWorkedHours > 0.0) {
-            String.format(Locale.US, "In (%.1fh)", timeClockState.todayWorkedHours)
-        } else {
-            "Clock In"
-        }
-        ShiftStatus.WORKING -> String.format(Locale.US, "Lunch · %.1fh", timeClockState.todayWorkedHours)
-        ShiftStatus.ON_LUNCH -> "End Lunch"
-        ShiftStatus.POST_LUNCH -> String.format(Locale.US, "Out · %.1fh", timeClockState.todayWorkedHours)
-    }
-    val clockTint = when (shiftStatus) {
-        ShiftStatus.CLOCKED_OUT -> ColorIncome
-        ShiftStatus.WORKING -> ColorWarning
-        ShiftStatus.ON_LUNCH -> ColorIncome
-        ShiftStatus.POST_LUNCH -> ColorExpense
-    }
-
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        FilledTonalButton(
-            onClick = onAddTransaction,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "Expense",
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        FilledTonalButton(
-            onClick = onSnapReceipt,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = "Receipt",
-                style = MaterialTheme.typography.labelMedium,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
-        }
-        OutlinedButton(
-            onClick = onPunchShift,
-            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
-            shape = RoundedCornerShape(12.dp),
-            modifier = Modifier.weight(1f)
-        ) {
-            Icon(
-                Icons.Default.AccessTime,
-                contentDescription = null,
-                tint = clockTint,
-                modifier = Modifier.size(16.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-                text = clockLabel,
-                style = MaterialTheme.typography.labelMedium,
-                color = clockTint,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis
-            )
         }
     }
 }
@@ -753,7 +666,9 @@ fun RecentActivityModuleCard(
     recentTransactions: List<Transaction>,
     currencyFormat: NumberFormat,
     onViewAll: () -> Unit,
-    onSelectTransaction: (Transaction) -> Unit
+    onSelectTransaction: (Transaction) -> Unit,
+    selectedCategory: String? = null,
+    onClearCategoryFilter: (() -> Unit)? = null
 ) {
     Card(
         modifier = Modifier.fillMaxWidth(),
@@ -773,10 +688,27 @@ fun RecentActivityModuleCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Recent Activity",
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text(
+                        text = if (selectedCategory != null) "Recent: $selectedCategory" else "Recent Activity",
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    if (selectedCategory != null && onClearCategoryFilter != null) {
+                        AssistChip(
+                            onClick = onClearCategoryFilter,
+                            label = { Text("Clear", style = MaterialTheme.typography.labelSmall) },
+                            trailingIcon = {
+                                Icon(Icons.Default.Close, contentDescription = "Clear filter", modifier = Modifier.size(14.dp))
+                            }
+                        )
+                    }
+                }
                 TextButton(onClick = onViewAll) {
                     Text("View All in Cash Flow →")
                 }
@@ -784,7 +716,7 @@ fun RecentActivityModuleCard(
 
             if (recentTransactions.isEmpty()) {
                 Text(
-                    text = "No recent transactions yet.",
+                    text = if (selectedCategory != null) "No transactions in $selectedCategory." else "No recent transactions yet.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.outline
                 )

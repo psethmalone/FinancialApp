@@ -39,6 +39,9 @@ interface PortfolioDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertTrade(trade: PortfolioTrade)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertTrades(trades: List<PortfolioTrade>)
+
     @Delete
     suspend fun deleteTrade(trade: PortfolioTrade)
 }

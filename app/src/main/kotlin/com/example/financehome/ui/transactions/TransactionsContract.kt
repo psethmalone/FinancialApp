@@ -8,6 +8,19 @@ import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.service.ParsedReceipt
 
+enum class TransactionDateFilter(val label: String) {
+    ALL("All Dates"),
+    THIS_CYCLE("This Cycle"),
+    THIS_MONTH("This Month")
+}
+
+enum class TransactionTypeFilter(val label: String) {
+    ALL("All Types"),
+    DEBIT("Debits"),
+    CREDIT("Credits"),
+    REIMBURSABLE("Work/Reimbursable")
+}
+
 @Immutable
 data class TransactionsUiState(
     val transactions: List<Transaction> = emptyList(),
@@ -16,6 +29,8 @@ data class TransactionsUiState(
     val debts: List<Debt> = emptyList(),
     val searchQuery: String = "",
     val selectedCategory: String? = null,
+    val selectedDateFilter: TransactionDateFilter = TransactionDateFilter.ALL,
+    val selectedTypeFilter: TransactionTypeFilter = TransactionTypeFilter.ALL,
     val qualifiedSpendingTotal: Double = 0.0,
     val isScanningReceipt: Boolean = false
 )
@@ -23,6 +38,8 @@ data class TransactionsUiState(
 sealed interface TransactionsUiEvent {
     data class UpdateSearchQuery(val query: String) : TransactionsUiEvent
     data class SelectCategory(val category: String?) : TransactionsUiEvent
+    data class SelectDateFilter(val filter: TransactionDateFilter) : TransactionsUiEvent
+    data class SelectTypeFilter(val filter: TransactionTypeFilter) : TransactionsUiEvent
     data class UpdateTransactionCategory(val transaction: Transaction, val newCategory: String) : TransactionsUiEvent
     data class UpdateTransactionDetails(val transaction: Transaction) : TransactionsUiEvent
     data class ToggleDiscretionary(val transaction: Transaction, val isDiscretionary: Boolean) : TransactionsUiEvent

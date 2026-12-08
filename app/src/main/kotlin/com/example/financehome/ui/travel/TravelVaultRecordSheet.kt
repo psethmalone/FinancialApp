@@ -175,7 +175,11 @@ fun TravelVaultRecordDetailSheet(
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "Gas, Airfare & Laundry with attached receipts",
+                        text = when (type) {
+                            TravelInfoType.HOTEL -> "Gas, Airfare, Laundry & Hotel with attached receipts"
+                            TravelInfoType.CAR_RENTAL -> "Gas, Airfare, Laundry & Rental Car with attached receipts"
+                            else -> "Gas, Airfare & Laundry with attached receipts"
+                        },
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

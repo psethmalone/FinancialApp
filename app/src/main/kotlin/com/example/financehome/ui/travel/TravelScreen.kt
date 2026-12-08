@@ -3,6 +3,7 @@ package com.example.financehome.ui.travel
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -53,6 +54,7 @@ import com.example.financehome.domain.TravelInfoType
 import com.example.financehome.domain.TravelPayConfig
 import com.example.financehome.domain.TravelSchedulePartition
 import com.example.financehome.domain.TravelWeekBreakdown
+import com.example.financehome.service.ParsedReceipt
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
@@ -114,6 +116,7 @@ fun TravelScreen(
     var inspectingVaultRecordId by remember { mutableStateOf<String?>(null) }
     var reimbursingExpense by remember { mutableStateOf<RefundableExpenseEntity?>(null) }
     var batchReimbursingTarget by remember { mutableStateOf<Triple<String?, Int, Double>?>(null) }
+    var trackingUnlinkedTx by remember { mutableStateOf<Transaction?>(null) }
     var refundableFilter by remember { mutableStateOf<String?>(null) }
     var editingInfoRecord by remember { mutableStateOf<TravelInfoRecordEntity?>(null) }
     var showNewInfoDialog by remember { mutableStateOf(false) }
@@ -298,12 +301,7 @@ fun TravelScreen(
                             inspectingExpenseId = expense.id
                         },
                         onTrackUnlinkedTransaction = { tx ->
-                            viewModel.onEvent(
-                                TravelUiEvent.SetTransactionReimbursementStatus(
-                                    transaction = tx,
-                                    newStatus = tx.reimbursementStatus.takeIf { it != RefundableStatus.NONE } ?: RefundableStatus.PENDING
-                                )
-                            )
+                            trackingUnlinkedTx = tx
                         },
                         onMarkSubmitted = { expense ->
                             viewModel.onEvent(
@@ -323,6 +321,45 @@ fun TravelScreen(
                         },
                         onBatchMarkReimbursedClick = { tripName, count, totalAmount ->
                             batchReimbursingTarget = Triple(tripName, count, totalAmount)
+                        },
+                        onExportTripSummary = { selectedTrip ->
+                            val exportList = refundableExpenses.filter { exp ->
+                                selectedTrip == null || exp.tripName.trim().ifBlank { "Work Trip" }.equals(selectedTrip, ignoreCase = true)
+                            }.sortedBy { it.expenseDateMillis }
+                            if (exportList.isEmpty()) {
+                                Toast.makeText(context, "No expenses to export for this trip", Toast.LENGTH_SHORT).show()
+                            } else {
+                                val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
+                                val title = selectedTrip ?: "All Work Travel"
+                                val totalAmt = exportList.sumOf { it.amount }
+                                val csv = buildString {
+                                    appendLine("Expense Summary: $title (Total: ${currencyFormat.format(totalAmt)})")
+                                    appendLine("Date,Merchant,Category,Amount,Trip,Yard #,Status,ReceiptAttached,Conf #,Ticket #")
+                                    exportList.forEach { e ->
+                                        val hasRec = if (!e.receiptImageUri.isNullOrBlank()) "Yes" else "No"
+                                        appendLine(
+                                            listOf(
+                                                fmt.format(Date(e.expenseDateMillis)),
+                                                "\"${e.merchant.replace("\"", "'")}\"",
+                                                e.category,
+                                                String.format(Locale.US, "%.2f", e.amount),
+                                                "\"${e.tripName.replace("\"", "'")}\"",
+                                                e.yardNumber.orEmpty(),
+                                                e.status,
+                                                hasRec,
+                                                e.confirmationCode.orEmpty(),
+                                                e.ticketNumber.orEmpty()
+                                            ).joinToString(",")
+                                        )
+                                    }
+                                }
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/plain"
+                                    putExtra(Intent.EXTRA_SUBJECT, "Expense Report - $title")
+                                    putExtra(Intent.EXTRA_TEXT, csv)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Export Expense Report"))
+                            }
                         },
                         onDeleteExpense = { expense ->
                             viewModel.onEvent(TravelUiEvent.DeleteRefundableExpense(expense))
@@ -419,6 +456,7 @@ fun TravelScreen(
             onDismiss = { showAddRefundableDialog = false },
             onCreateCaptureUri = { viewModel.createReceiptCaptureFile() },
             onSavePickedUri = { uri -> viewModel.savePickedImageToInternalStorage(uri) },
+            onScanReceipt = { uriStr -> viewModel.scanReceiptOnly(uriStr) },
             onSave = { merchant, amount, category, tripName, yardNumber, confirmationCode, ticketNumber, notes, logBankTx, receiptUri ->
                 viewModel.onEvent(
                     TravelUiEvent.AddRefundableExpense(
@@ -507,6 +545,27 @@ fun TravelScreen(
             onDeleteExpense = {
                 viewModel.onEvent(TravelUiEvent.DeleteRefundableExpense(inspectingExpense))
                 inspectingExpenseId = null
+            }
+        )
+    }
+
+    trackingUnlinkedTx?.let { tx ->
+        TrackUnlinkedExpenseDialog(
+            transaction = tx,
+            availableTripNames = availableTripNames,
+            availableYardNumbers = availableYardNumbers,
+            currencyFormat = currencyFormat,
+            onDismiss = { trackingUnlinkedTx = null },
+            onConfirm = { tripName, yardNumber ->
+                viewModel.onEvent(
+                    TravelUiEvent.SetTransactionReimbursementStatus(
+                        transaction = tx,
+                        newStatus = tx.reimbursementStatus.takeIf { it != RefundableStatus.NONE } ?: RefundableStatus.PENDING,
+                        tripName = tripName,
+                        yardNumber = yardNumber
+                    )
+                )
+                trackingUnlinkedTx = null
             }
         )
     }
@@ -1118,6 +1177,7 @@ private fun RefundableExpensesTab(
     onMarkReimbursedClick: (RefundableExpenseEntity) -> Unit,
     onBatchMarkSubmitted: (String?) -> Unit,
     onBatchMarkReimbursedClick: (String?, Int, Double) -> Unit,
+    onExportTripSummary: (String?) -> Unit,
     onDeleteExpense: (RefundableExpenseEntity) -> Unit
 ) {
     val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.US) }
@@ -1342,7 +1402,7 @@ private fun RefundableExpensesTab(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text(
-                                        "Submit Pending ($batchPendingCount)",
+                                        "Submit ($batchPendingCount)",
                                         style = MaterialTheme.typography.labelMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
@@ -1358,12 +1418,23 @@ private fun RefundableExpensesTab(
                                     modifier = Modifier.weight(1f)
                                 ) {
                                     Text(
-                                        "Reimburse Open ($batchOpenCount)",
+                                        "Reimburse ($batchOpenCount)",
                                         style = MaterialTheme.typography.labelMedium,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 }
+                            }
+                            IconButton(
+                                onClick = { onExportTripSummary(selectedBatchTrip) },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.IosShare,
+                                    contentDescription = "Export Trip CSV",
+                                    modifier = Modifier.size(18.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
                             }
                         }
                     }
@@ -3012,6 +3083,7 @@ private fun AddRefundableExpenseDialog(
     onDismiss: () -> Unit,
     onCreateCaptureUri: () -> Pair<File, Uri>,
     onSavePickedUri: suspend (Uri) -> String,
+    onScanReceipt: (suspend (String) -> ParsedReceipt)? = null,
     onSave: (String, Double, String, String, String?, String?, String?, String?, Boolean, String?) -> Unit
 ) {
     var merchant by remember { mutableStateOf("") }
@@ -3025,19 +3097,48 @@ private fun AddRefundableExpenseDialog(
     var logBankTx by remember { mutableStateOf(true) }
     var receiptUri by remember { mutableStateOf<String?>(null) }
     var tempCameraUri by remember { mutableStateOf<String?>(null) }
+    var isScanningLocal by remember { mutableStateOf(false) }
     val coroutineScope = rememberCoroutineScope()
+
+    fun runOcrPrefill(uriStr: String) {
+        if (onScanReceipt == null) return
+        coroutineScope.launch {
+            isScanningLocal = true
+            try {
+                val parsed = onScanReceipt(uriStr)
+                if (merchant.isBlank() && !parsed.merchant.isNullOrBlank()) {
+                    merchant = parsed.merchant
+                }
+                if (amountText.isBlank() && parsed.totalAmount != null && parsed.totalAmount > 0.0) {
+                    amountText = String.format(Locale.US, "%.2f", parsed.totalAmount)
+                }
+                if (parsed.fuelInfo != null) {
+                    category = "Gas"
+                }
+                if (notes.isBlank() && parsed.items.isNotEmpty()) {
+                    notes = "Scanned ${parsed.items.size} receipt item(s)"
+                }
+            } catch (_: Exception) {
+            } finally {
+                isScanningLocal = false
+            }
+        }
+    }
 
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         val uri = tempCameraUri
         if (success && uri != null) {
             receiptUri = uri
+            runOcrPrefill(uri)
         }
         tempCameraUri = null
     }
     val galleryLauncher = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri ->
         if (uri != null) {
             coroutineScope.launch {
-                receiptUri = onSavePickedUri(uri)
+                val savedUri = onSavePickedUri(uri)
+                receiptUri = savedUri
+                runOcrPrefill(savedUri)
             }
         }
     }
@@ -3172,6 +3273,9 @@ private fun AddRefundableExpenseDialog(
                         Spacer(modifier = Modifier.width(4.dp))
                         Text("Gallery")
                     }
+                }
+                if (isScanningLocal) {
+                    LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                 }
                 if (receiptUri != null) {
                     Surface(
@@ -3308,7 +3412,9 @@ private fun TravelInfoEditorDialog(
                 OutlinedTextField(
                     value = travelDateText,
                     onValueChange = { travelDateText = it },
-                    label = { Text("Dates / Time") },
+                    label = {
+                        Text(if (recordType == TravelInfoType.LOYALTY_ID) "Expiry / Issued Date (Optional)" else "Dates / Time")
+                    },
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -3409,6 +3515,92 @@ internal fun copyToClipboard(context: Context, label: String, value: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
     Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
+}
+
+@Composable
+private fun TrackUnlinkedExpenseDialog(
+    transaction: Transaction,
+    availableTripNames: List<String>,
+    availableYardNumbers: List<String>,
+    currencyFormat: NumberFormat,
+    onDismiss: () -> Unit,
+    onConfirm: (tripName: String, yardNumber: String?) -> Unit
+) {
+    var tripName by remember { mutableStateOf(availableTripNames.firstOrNull().orEmpty()) }
+    var yardNumber by remember {
+        mutableStateOf(transaction.yardNumber ?: availableYardNumbers.firstOrNull().orEmpty())
+    }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Assign to Work Trip") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Text(
+                    text = "${transaction.merchant} • ${currencyFormat.format(transaction.amount)}",
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                )
+                OutlinedTextField(
+                    value = tripName,
+                    onValueChange = { tripName = it },
+                    label = { Text("Deployment / Trip Name") },
+                    placeholder = { Text("Work Trip") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (availableTripNames.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        availableTripNames.forEach { t ->
+                            FilterChip(
+                                selected = tripName.trim().equals(t, ignoreCase = true),
+                                onClick = { tripName = t },
+                                label = { Text(t) }
+                            )
+                        }
+                    }
+                }
+                OutlinedTextField(
+                    value = yardNumber,
+                    onValueChange = { yardNumber = it },
+                    label = { Text("Yard Number (Optional)") },
+                    placeholder = { Text("e.g. 412") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                if (availableYardNumbers.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        availableYardNumbers.forEach { y ->
+                            FilterChip(
+                                selected = yardNumber.trim().equals(y, ignoreCase = true),
+                                onClick = { yardNumber = y },
+                                label = { Text("Yard #$y") }
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onConfirm(
+                        tripName.trim().ifBlank { "Work Trip" },
+                        yardNumber.trim().ifBlank { null }
+                    )
+                }
+            ) {
+                Text("Track Expense")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        }
+    )
 }
 
 private fun formatCompactCurrency(amount: Double): String {

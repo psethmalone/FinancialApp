@@ -19,8 +19,14 @@ interface UnrecognizedNotificationDao {
     @Query("SELECT * FROM unrecognized_notifications ORDER BY timestampMillis DESC LIMIT :limit")
     fun getAllRecent(limit: Int = 50): Flow<List<UnrecognizedNotification>>
 
+    @Query("SELECT * FROM unrecognized_notifications ORDER BY timestampMillis DESC")
+    suspend fun getAllList(): List<UnrecognizedNotification>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insert(notification: UnrecognizedNotification)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAll(notifications: List<UnrecognizedNotification>)
 
     @Query("UPDATE unrecognized_notifications SET isResolved = 1 WHERE id = :id")
     suspend fun markResolved(id: String)

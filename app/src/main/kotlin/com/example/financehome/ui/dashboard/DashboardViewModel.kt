@@ -13,7 +13,13 @@ import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.ShiftStatus
 import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.Transaction
+import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import java.util.Locale
+import java.util.UUID
 import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.data.model.isBillPaidForDate
 import com.example.financehome.data.repository.AppUpdateRepository
@@ -21,6 +27,7 @@ import com.example.financehome.data.repository.BillRepository
 import com.example.financehome.data.repository.DebtRepository
 import com.example.financehome.data.repository.HomeModulesRepository
 import com.example.financehome.data.repository.MarketDataRepository
+import com.example.financehome.data.repository.ObligationTransactionSyncHelper
 import com.example.financehome.data.repository.PortfolioRepository
 import com.example.financehome.data.repository.ReceiptRepository
 import com.example.financehome.data.repository.SpendingAlertRepository
@@ -97,6 +104,7 @@ class DashboardViewModel @Inject constructor(
     private val searchQuery = MutableStateFlow("")
     private val selectedCategory = MutableStateFlow<String?>(null)
     private val showMissingReceiptsBanner = MutableStateFlow(true)
+    private val isAnalyticsActive = MutableStateFlow(false)
     private var dismissedUpdateVersion: String? = null
     private var isCheckingUpdates: Boolean = false
     private var lastUpdateAttemptMillis: Long = 0L
@@ -172,14 +180,22 @@ class DashboardViewModel @Inject constructor(
         )
     }
 
-    private val controlsFlow = combine(
+    private val controlsFlow = combine<Any?, ControlsSnapshot>(
         selectedMonthOffset,
         selectedPeriod,
         searchQuery,
         selectedCategory,
-        showMissingReceiptsBanner
-    ) { monthOffset, period, query, cat, showReceipts ->
-        ControlsSnapshot(monthOffset, period, query, cat, showReceipts)
+        showMissingReceiptsBanner,
+        isAnalyticsActive
+    ) { args ->
+        ControlsSnapshot(
+            monthOffset = args[0] as Int,
+            selectedPeriod = args[1] as AnalyticsPeriod,
+            searchQuery = args[2] as String,
+            selectedCategory = args[3] as String?,
+            showMissingReceiptsBanner = args[4] as Boolean,
+            isAnalyticsActive = args[5] as Boolean
+        )
     }
 
     private val updatesFlow = combine(
@@ -193,7 +209,7 @@ class DashboardViewModel @Inject constructor(
 
     private val travelAndMetaFlow = combine(
         billRepo.cashBufferState,
-        combine(homeModulesRepo.activeModules, homeModulesRepo.viewMode) { modules, mode -> modules to mode },
+        homeModulesRepo.activeModules,
         travelRepo.observeSummary(billRepo.paycheckConfig),
         travelRepo.travelInfoRecords,
         transactionRepo.getUncategorizedTransactions(),
@@ -202,7 +218,7 @@ class DashboardViewModel @Inject constructor(
     ) { args ->
         val buffer = args[0] as com.example.financehome.domain.LiveCashBufferState
         @Suppress("UNCHECKED_CAST")
-        val modulePair = args[1] as Pair<List<HomeModuleType>, com.example.financehome.domain.HomeViewMode>
+        val modules = args[1] as List<HomeModuleType>
         val travelSum = args[2] as TravelDashboardSummary
         @Suppress("UNCHECKED_CAST")
         val infoRecords = args[3] as List<TravelInfoRecordEntity>
@@ -215,8 +231,7 @@ class DashboardViewModel @Inject constructor(
 
         TravelMetaSnapshot(
             cashBufferState = buffer,
-            homeModules = modulePair.first,
-            homeViewMode = modulePair.second,
+            homeModules = modules,
             travelSummary = travelSum,
             pinnedTravelInfos = infoRecords.filter { it.isPinned }.ifEmpty { infoRecords.take(3) },
             uncategorizedCount = uncategorized.size,
@@ -275,7 +290,7 @@ class DashboardViewModel @Inject constructor(
                 currentDate = currentDate
             )
             val cycleStartMs = payPeriodRange.startDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            val cycleEndMs = payPeriodRange.endDate.atTime(23, 59, 59).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val cycleEndMs = payPeriodRange.endDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
             val paidOccurrenceTxIds = obTx.occurrences.mapNotNull { it.matchedTransactionId }.toSet()
             val cycleTxs = obTx.transactions.filter { it.timestampMillis in cycleStartMs until cycleEndMs }
             val discretionaryTxs = cycleTxs.filter { tx ->
@@ -301,12 +316,13 @@ class DashboardViewModel @Inject constructor(
                 bills = obTx.bills,
                 debts = obTx.debts,
                 config = pConfig,
-                takeHomePay = baseCurrentTakeHome,
+                takeHomePay = currentTakeHome,
                 targetMonthOffset = ctrl.monthOffset,
                 currentDate = currentDate,
                 occurrences = obTx.occurrences,
                 paidOccurrenceEpochDays = paidEpochDays,
-                lowBufferThreshold = payCore.spendingAlertConfig.lowCushionThreshold
+                lowBufferThreshold = payCore.spendingAlertConfig.lowCushionThreshold,
+                futureTakeHomePay = baselineTakeHome
             )
             val anchorDate = if (pConfig.anchorPayDateEpochDay > 0L) {
                 LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay)
@@ -320,7 +336,7 @@ class DashboardViewModel @Inject constructor(
                 debts = obTx.debts,
                 config = pConfig,
                 anchorPayDate = anchorDate,
-                currentTakeHomePay = baseCurrentTakeHome,
+                currentTakeHomePay = currentTakeHome,
                 currentDate = currentDate,
                 occurrences = obTx.occurrences
             )
@@ -382,8 +398,10 @@ class DashboardViewModel @Inject constructor(
 
             val startYm = YearMonth.of(currentDate.year, currentDate.monthValue)
             val startMs = startYm.atDay(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            val endMs = startYm.atEndOfMonth().atTime(23, 59, 59).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            val monthTxs = obTx.transactions.filter { it.type == TransactionType.DEBIT && it.timestampMillis in startMs..endMs }
+            val nextMonthStartMs = startYm.plusMonths(1).atDay(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val monthTxs = obTx.transactions.filter {
+                it.isQualifiedSpending() && it.timestampMillis in startMs until nextMonthStartMs
+            }
             val txIds = monthTxs.map { it.id }.toSet()
             val linkedBillIds = monthTxs.mapNotNull { it.linkedBillId }.toSet()
             val billsMap = obTx.bills.associateBy { it.id }
@@ -399,11 +417,12 @@ class DashboardViewModel @Inject constructor(
                 if (occ.amount > 0.0) occ.amount else (billsMap[occ.billId]?.amount ?: 0.0)
             }
             val monthlySpendTotal = monthTxs.sumOf { it.amount } + unlinkedPaidBillSpend
+            val qualifiedCategoryTotals = monthTxs
+                .groupBy { it.category }
+                .map { (category, list) -> CategoryTotal(category = category, total = list.sumOf { it.amount }) }
+                .sortedByDescending { it.total }
 
             val totalDebt = obTx.debts.sumOf { it.currentBalance }
-            val totalIncome = obTx.transactions.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
-            val totalExpense = obTx.transactions.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
-            val netPosition = (totalIncome - totalExpense) - totalDebt
 
             val filteredTxs = obTx.transactions.filter { item ->
                 val matchesQuery = ctrl.searchQuery.isBlank() ||
@@ -453,7 +472,6 @@ class DashboardViewModel @Inject constructor(
                 currentCashBalance = payCore.currentCashBalance,
                 cashBufferState = updatedCashBuffer,
                 homeModules = meta.homeModules,
-                homeViewMode = meta.homeViewMode,
                 safeToSpendStatus = safeToSpend,
                 monthlyOutlook = monthlyOutlook,
                 billsThisCheck = billsThisCheck,
@@ -471,14 +489,17 @@ class DashboardViewModel @Inject constructor(
                 filteredTransactions = filteredTxs,
                 uncategorizedCount = meta.uncategorizedCount,
                 recentTransactions = obTx.transactions.take(5),
-                categoryTotals = meta.categoryTotals,
+                categoryTotals = qualifiedCategoryTotals,
                 monthlySpendTotal = monthlySpendTotal,
                 totalDebt = totalDebt,
                 showMissingReceiptsBanner = ctrl.showMissingReceiptsBanner,
                 transactionsMissingReceipts = meta.transactionsMissingReceipts,
-                netPosition = netPosition,
                 selectedPeriod = ctrl.selectedPeriod,
-                analyticsReport = AnalyticsEngine.generateReport(obTx.transactions, ctrl.selectedPeriod),
+                analyticsReport = if (ctrl.isAnalyticsActive) {
+                    AnalyticsEngine.generateReport(obTx.transactions, ctrl.selectedPeriod)
+                } else {
+                    AnalyticsEngine.generateReport(emptyList(), ctrl.selectedPeriod)
+                },
                 isScanningReceipt = upd.isScanningReceipt,
                 availableUpdate = upd.availableUpdate,
                 downloadState = upd.downloadState,
@@ -500,7 +521,6 @@ class DashboardViewModel @Inject constructor(
             is DashboardUiEvent.MoveHomeModuleDown -> homeModulesRepo.moveModuleDown(event.type)
             is DashboardUiEvent.MoveHomeModule -> homeModulesRepo.moveModule(event.fromIndex, event.toIndex)
             DashboardUiEvent.ResetHomeModules -> homeModulesRepo.resetToDefaults()
-            is DashboardUiEvent.SetHomeViewMode -> homeModulesRepo.setViewMode(event.mode)
             is DashboardUiEvent.UpdateCurrentCashBalance -> billRepo.updateCurrentCashBalance(event.balance)
             is DashboardUiEvent.SelectMonthOffset -> selectedMonthOffset.value = event.offset.coerceAtLeast(0)
             is DashboardUiEvent.ToggleBillPaid -> viewModelScope.launch {
@@ -509,6 +529,33 @@ class DashboardViewModel @Inject constructor(
             is DashboardUiEvent.ToggleDebtPaid -> viewModelScope.launch {
                 debtRepo.toggleDebtPaid(event.debt, event.targetDate)
             }
+            is DashboardUiEvent.PayDebt -> viewModelScope.launch {
+                val cleanAmt = event.paymentAmount.coerceAtLeast(0.0)
+                if (cleanAmt > 0.0) {
+                    debtRepo.payDebt(event.debt.id, cleanAmt, targetDate = event.targetDate)
+                    val isExtra = cleanAmt > event.debt.minimumPayment
+                    val extraStr = String.format(Locale.US, "%.2f", cleanAmt - event.debt.minimumPayment)
+                    val note = if (isExtra) "Debt Payment (\$$extraStr extra)" else "Debt Minimum Payment"
+                    transactionRepo.insertTransaction(
+                        Transaction(
+                            id = UUID.randomUUID().toString(),
+                            amount = cleanAmt,
+                            merchant = "${event.debt.name} Payment",
+                            category = "Debts",
+                            type = TransactionType.DEBIT,
+                            source = TransactionSource.MANUAL,
+                            timestampMillis = System.currentTimeMillis(),
+                            rawNotificationText = null,
+                            notes = note,
+                            isDiscretionary = false,
+                            isSynced = false,
+                            noReceiptNeeded = true,
+                            linkedDebtId = event.debt.id
+                        )
+                    )
+                }
+            }
+            is DashboardUiEvent.SetAnalyticsActive -> isAnalyticsActive.value = event.active
             is DashboardUiEvent.UpdateSpendingAlertConfig -> spendingAlertRepo.updateConfig(event.config)
             DashboardUiEvent.SendTestSpendingAlert -> spendingAlertManager.sendTestAlert()
             is DashboardUiEvent.SetAnalyticsPeriod -> selectedPeriod.value = event.period
@@ -568,7 +615,12 @@ class DashboardViewModel @Inject constructor(
                 travelRepo.setTransactionReimbursementStatus(event.transaction, event.newStatus)
             }
             is DashboardUiEvent.DeleteTransaction -> viewModelScope.launch {
-                transactionRepo.deleteTransaction(event.transaction)
+                ObligationTransactionSyncHelper.deleteTransactionAndRollback(
+                    transaction = event.transaction,
+                    transactionRepo = transactionRepo,
+                    billRepo = billRepo,
+                    debtRepo = debtRepo
+                )
             }
             is DashboardUiEvent.DismissMissingReceiptsBanner -> {
                 showMissingReceiptsBanner.value = false
@@ -609,60 +661,30 @@ class DashboardViewModel @Inject constructor(
                 }
             }
             is DashboardUiEvent.LinkTransactionToBill -> viewModelScope.launch {
-                val tx = transactionRepo.getTransactionById(event.transactionId)
-                transactionRepo.updateTransactionLinks(event.transactionId, event.billId, null, false, true)
-                if (tx != null) {
-                    val normalized = com.example.financehome.domain.MerchantNormalizer.normalize(tx.merchant)
-                    if (normalized.isNotEmpty()) {
-                        billRepo.saveMerchantRule(normalized, event.billId, isDebt = false)
-                    }
-                    val txDate = java.time.Instant.ofEpochMilli(tx.timestampMillis).atZone(ZoneId.systemDefault()).toLocalDate()
-                    val bill = (billRepo.getAllBills().firstOrNull() ?: emptyList()).find { it.id == event.billId }
-                    if (bill != null) {
-                        val nearestDue = bill.findNearestDueDate(txDate) ?: bill.getEffectiveNextDueDate(txDate)
-                        billRepo.markOccurrencePaid(
-                            bill = bill,
-                            targetDate = nearestDue,
-                            matchedTxId = event.transactionId,
-                            currentDate = txDate,
-                            paymentAmount = tx.amount
-                        )
-                    } else {
-                        billRepo.markBillPaid(event.billId, true)
-                    }
-                } else {
-                    billRepo.markBillPaid(event.billId, true)
-                }
+                ObligationTransactionSyncHelper.linkTransactionToBill(
+                    transactionId = event.transactionId,
+                    billId = event.billId,
+                    transactionRepo = transactionRepo,
+                    billRepo = billRepo
+                )
             }
             is DashboardUiEvent.LinkTransactionToDebt -> viewModelScope.launch {
-                val tx = transactionRepo.getTransactionById(event.transactionId)
-                transactionRepo.updateTransactionLinks(event.transactionId, null, event.debtId, false, true)
-                if (tx != null) {
-                    val normalized = com.example.financehome.domain.MerchantNormalizer.normalize(tx.merchant)
-                    if (normalized.isNotEmpty()) {
-                        billRepo.saveMerchantRule(normalized, event.debtId, isDebt = true)
-                    }
-                    val txDate = java.time.Instant.ofEpochMilli(tx.timestampMillis).atZone(ZoneId.systemDefault()).toLocalDate()
-                    val debt = debtRepo.getDebtById(event.debtId)
-                    if (debt != null) {
-                        val candidateMonths = listOf(
-                            YearMonth.from(txDate).minusMonths(1),
-                            YearMonth.from(txDate),
-                            YearMonth.from(txDate).plusMonths(1)
-                        )
-                        val nearestDue = candidateMonths.map { ym ->
-                            ym.atDay(minOf(debt.dueDayOfMonth, ym.lengthOfMonth()))
-                        }.minByOrNull { kotlin.math.abs(java.time.temporal.ChronoUnit.DAYS.between(txDate, it)) } ?: txDate
-                        debtRepo.payDebt(event.debtId, event.amount, targetDate = nearestDue, currentDate = txDate)
-                    } else {
-                        debtRepo.payDebt(event.debtId, event.amount)
-                    }
-                } else {
-                    debtRepo.payDebt(event.debtId, event.amount)
-                }
+                ObligationTransactionSyncHelper.linkTransactionToDebt(
+                    transactionId = event.transactionId,
+                    debtId = event.debtId,
+                    amount = event.amount,
+                    transactionRepo = transactionRepo,
+                    billRepo = billRepo,
+                    debtRepo = debtRepo
+                )
             }
             is DashboardUiEvent.UnlinkTransactionObligation -> viewModelScope.launch {
-                transactionRepo.updateTransactionLinks(event.transactionId, null, null, true, false)
+                ObligationTransactionSyncHelper.unlinkTransactionObligation(
+                    transactionId = event.transactionId,
+                    transactionRepo = transactionRepo,
+                    billRepo = billRepo,
+                    debtRepo = debtRepo
+                )
             }
             DashboardUiEvent.AdvanceShiftPunch -> viewModelScope.launch {
                 wageRepo.advanceShiftPunch(billRepo.paycheckConfig.value)
@@ -702,12 +724,19 @@ class DashboardViewModel @Inject constructor(
                 }
 
                 val updated = withContext(Dispatchers.IO) {
-                    val map = mutableMapOf<String, Double>()
-                    for (t in tickers.distinct()) {
-                        val p = marketDataRepo.getCurrentPrice(t, forceRefresh = forceRefresh)
-                        if (p != null && p > 0.0) map[t] = p
+                    coroutineScope {
+                        tickers.distinct()
+                            .map { t ->
+                                async {
+                                    t to marketDataRepo.getCurrentPrice(t, forceRefresh = forceRefresh)
+                                }
+                            }
+                            .awaitAll()
+                            .mapNotNull { (ticker, price) ->
+                                price?.takeIf { it > 0.0 }?.let { ticker to it }
+                            }
+                            .toMap()
                     }
-                    map
                 }
                 if (updated.isNotEmpty()) {
                     livePrices.value = livePrices.value + updated
@@ -803,7 +832,8 @@ class DashboardViewModel @Inject constructor(
         val selectedPeriod: AnalyticsPeriod,
         val searchQuery: String,
         val selectedCategory: String?,
-        val showMissingReceiptsBanner: Boolean
+        val showMissingReceiptsBanner: Boolean,
+        val isAnalyticsActive: Boolean
     )
 
     private data class UpdateBannerSnapshot(
@@ -816,7 +846,6 @@ class DashboardViewModel @Inject constructor(
     private data class TravelMetaSnapshot(
         val cashBufferState: com.example.financehome.domain.LiveCashBufferState,
         val homeModules: List<HomeModuleType>,
-        val homeViewMode: com.example.financehome.domain.HomeViewMode,
         val travelSummary: TravelDashboardSummary,
         val pinnedTravelInfos: List<TravelInfoRecordEntity>,
         val uncategorizedCount: Int,

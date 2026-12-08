@@ -1364,7 +1364,8 @@ object PaycheckCalculator {
         currentDate: LocalDate = LocalDate.now(),
         occurrences: List<BillOccurrenceEntity> = emptyList(),
         paidOccurrenceEpochDays: Set<Long> = emptySet(),
-        lowBufferThreshold: Double = 250.0
+        lowBufferThreshold: Double = 250.0,
+        futureTakeHomePay: Double = takeHomePay
     ): MultiMonthOutlookResult {
         var runningBuffer = currentBalance
         val startYm = YearMonth.from(currentDate)
@@ -1377,6 +1378,7 @@ object PaycheckCalculator {
             val month = ym.monthValue
             val daysInMonth = ym.lengthOfMonth()
             val isCurrentMonth = (offset == 0)
+            val eventTakeHomePay = if (isCurrentMonth) takeHomePay else futureTakeHomePay
 
             // 1. Paychecks for this month with bank holiday adjustment
             val anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay)
@@ -1393,7 +1395,7 @@ object PaycheckCalculator {
                     title = "Paycheck",
                     subtitle = "Scheduled Income",
                     date = date,
-                    amount = takeHomePay,
+                    amount = eventTakeHomePay,
                     isIncome = true,
                     isPaid = false,
                     originalBill = null,
@@ -1490,7 +1492,7 @@ object PaycheckCalculator {
                             title = "Paycheck",
                             subtitle = "Scheduled Income",
                             date = date,
-                            amount = takeHomePay,
+                            amount = futureTakeHomePay,
                             isIncome = true,
                             isPaid = false,
                             originalBill = null,
@@ -1590,7 +1592,9 @@ object PaycheckCalculator {
         transactions: List<Transaction>,
         paidOccurrenceTxIds: Set<String>,
         currentDate: LocalDate = LocalDate.now(),
-        wageEstimate: WageEstimate? = null
+        wageEstimate: WageEstimate? = null,
+        occurrences: List<BillOccurrenceEntity> = emptyList(),
+        availableBufferCushion: Double = 0.0
     ): CycleFinancialSummary = try {
         val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
         val dateRange = when (filterState.mode) {
@@ -1645,21 +1649,35 @@ object PaycheckCalculator {
 
         // Upcoming obligations due within the window
         val obligationsEndDate = if (filterState.mode == CycleFilterMode.PAY_PERIOD) windowEnd else windowEnd.plusDays(1)
-        val upcomingInWindow = getScheduledObligationsInWindow(bills, debts, windowStart, obligationsEndDate, currentDate)
+        val upcomingInWindow = getScheduledObligationsInWindow(
+            bills = bills,
+            debts = debts,
+            startDate = windowStart,
+            endDate = obligationsEndDate,
+            currentDate = currentDate,
+            occurrences = occurrences
+        )
 
         val effectiveTakeHome = if (breakdown.currentTakeHomePay > 0.0) breakdown.currentTakeHomePay else paycheckConfig.typicalTakeHomePay
         val annualTakeHome = effectiveTakeHome * paycheckConfig.frequency.paychecksPerYear
+        val safeCushion = availableBufferCushion.coerceAtLeast(0.0)
 
         // Calculate Cushion, Expected Deposit, and Fixed Obligations Reserve for window
         val (initialCushion, expectedDeposit, fixedObligationsTotal) = when (filterState.mode) {
             CycleFilterMode.PAY_PERIOD -> {
                 val reserve = breakdown.perPaycheckReserve
-                Triple(0.0, effectiveTakeHome, reserve)
+                Triple(safeCushion, effectiveTakeHome, reserve)
             }
             CycleFilterMode.CALENDAR_MONTH -> {
-                val monthlyTakeHome = annualTakeHome / 12.0
+                val monthPayCount = getEffectivePayDatesForMonth(
+                    year = currentDate.year,
+                    month = currentDate.monthValue,
+                    anchorPayDate = anchorPayDate,
+                    frequency = paycheckConfig.frequency
+                ).size
+                val monthlyTakeHome = if (monthPayCount > 0) monthPayCount * effectiveTakeHome else annualTakeHome / 12.0
                 val monthlyFixedNut = breakdown.totalMonthlyFixedNut
-                Triple(0.0, monthlyTakeHome, monthlyFixedNut)
+                Triple(safeCushion, monthlyTakeHome, monthlyFixedNut)
             }
             CycleFilterMode.CUSTOM_RANGE -> {
                 val daysInWindow = maxOf(1L, ChronoUnit.DAYS.between(windowStart, windowEnd) + 1L)

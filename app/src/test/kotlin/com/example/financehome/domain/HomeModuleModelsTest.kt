@@ -7,10 +7,11 @@ import org.junit.Test
 class HomeModuleModelsTest {
 
     @Test
-    fun defaultOrderContainsCleanDailyEssentialsAndRetainsOverviewModules() {
+    fun defaultOrderContainsCleanOverviewEssentialsAndRetainsOptionalModules() {
         val defaults = HomeModuleType.defaultOrder()
         assertEquals(
             listOf(
+                HomeModuleType.MONTHLY_OUTLOOK_HERO,
                 HomeModuleType.SAFE_TO_SPEND,
                 HomeModuleType.BILLS_THIS_CHECK,
                 HomeModuleType.WORK_TRAVEL,
@@ -19,7 +20,6 @@ class HomeModuleModelsTest {
             defaults
         )
         assertTrue(defaults.size == defaults.distinct().size)
-        assertTrue(HomeModuleType.entries.contains(HomeModuleType.MONTHLY_OUTLOOK_HERO))
         assertTrue(HomeModuleType.entries.contains(HomeModuleType.STOCK_PRICES_PORTFOLIO))
         assertTrue(HomeModuleType.entries.contains(HomeModuleType.PROJECTED_VALUES))
         assertTrue(HomeModuleType.entries.contains(HomeModuleType.WORK_TIME_CLOCK))

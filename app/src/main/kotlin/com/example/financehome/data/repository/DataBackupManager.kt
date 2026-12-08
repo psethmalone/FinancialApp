@@ -1,18 +1,26 @@
 package com.example.financehome.data.repository
 
 import android.content.Context
+import android.util.Base64
+import androidx.room.withTransaction
 import com.example.financehome.data.local.AppDatabase
 import com.example.financehome.data.model.Bill
+import com.example.financehome.data.model.BillOccurrenceEntity
 import com.example.financehome.data.model.CategoryRule
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.MerchantBillRuleEntity
+import com.example.financehome.data.model.PayPeriodWageEntity
 import com.example.financehome.data.model.PortfolioHolding
+import com.example.financehome.data.model.PortfolioTrade
+import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.RefundableExpenseEntity
 import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.data.model.TravelWeekEntity
+import com.example.financehome.data.model.UnrecognizedNotification
 import com.example.financehome.domain.PaycheckConfig
+import com.example.financehome.domain.PayoffStrategy
 import com.example.financehome.domain.SpendingAlertConfig
 import com.example.financehome.domain.TravelPayConfig
 import com.example.financehome.domain.WageConfig
@@ -52,7 +60,17 @@ data class AppBackupData(
     val travelWeeks: List<TravelWeekEntity> = emptyList(),
     val refundableExpenses: List<RefundableExpenseEntity> = emptyList(),
     val travelInfoRecords: List<TravelInfoRecordEntity> = emptyList(),
-    val timePunches: List<TimePunchEntity> = emptyList()
+    val timePunches: List<TimePunchEntity> = emptyList(),
+    val receiptItems: List<ReceiptItem> = emptyList(),
+    val billOccurrences: List<BillOccurrenceEntity> = emptyList(),
+    val portfolioTrades: List<PortfolioTrade> = emptyList(),
+    val payPeriodWages: List<PayPeriodWageEntity> = emptyList(),
+    val unrecognizedNotifications: List<UnrecognizedNotification> = emptyList(),
+    val payoffStrategy: String? = null,
+    val extraPayoffBudget: Double? = null,
+    val emergencyFundGoal: Double? = null,
+    val requireDollarSignForSms: Boolean = true,
+    val receiptFilesBase64: Map<String, String> = emptyMap()
 )
 
 @Singleton
@@ -79,6 +97,23 @@ class DataBackupManager @Inject constructor(
         val refundableExpenses = db.travelDao().getAllRefundableExpensesList()
         val travelInfoRecords = db.travelDao().getAllTravelInfoRecordsList()
         val timePunches = db.wageDao().getAllTimePunchesList()
+        val receiptItems = db.receiptDao().getAllReceiptItemsList()
+        val billOccurrences = db.billOccurrenceDao().getAllOccurrencesList()
+        val portfolioTrades = db.portfolioDao().getAllTrades().first()
+        val payPeriodWages = db.wageDao().getAllWagePeriodsList()
+        val unrecognizedNotifications = db.unrecognizedNotificationDao().getAllList()
+
+        val receiptsDir = File(context.filesDir, "receipts")
+        val encodedReceiptFiles = if (receiptsDir.exists() && receiptsDir.isDirectory) {
+            receiptsDir.listFiles()
+                ?.filter { it.isFile && it.length() in 1L..1_500_000L }
+                ?.associate { file ->
+                    file.name to Base64.encodeToString(file.readBytes(), Base64.NO_WRAP)
+                }
+                .orEmpty()
+        } else {
+            emptyMap()
+        }
 
         val paycheck = billRepo.paycheckConfig.value
         val cashBalance = billRepo.currentCashBalance.value
@@ -91,7 +126,7 @@ class DataBackupManager @Inject constructor(
         val hasCompletedOnboarding = onboardingPrefs.getBoolean("has_completed_onboarding", true)
 
         AppBackupData(
-            version = 1,
+            version = 2,
             timestampMillis = System.currentTimeMillis(),
             transactions = txs,
             bills = bills,
@@ -112,7 +147,17 @@ class DataBackupManager @Inject constructor(
             travelWeeks = travelWeeks,
             refundableExpenses = refundableExpenses,
             travelInfoRecords = travelInfoRecords,
-            timePunches = timePunches
+            timePunches = timePunches,
+            receiptItems = receiptItems,
+            billOccurrences = billOccurrences,
+            portfolioTrades = portfolioTrades,
+            payPeriodWages = payPeriodWages,
+            unrecognizedNotifications = unrecognizedNotifications,
+            payoffStrategy = billRepo.preferredPayoffStrategy.value.name,
+            extraPayoffBudget = billRepo.extraPayoffBudget.value,
+            emergencyFundGoal = billRepo.emergencyFundGoal.value,
+            requireDollarSignForSms = filterConfig.requireDollarSignForSms,
+            receiptFilesBase64 = encodedReceiptFiles
         )
     }
 
@@ -137,48 +182,111 @@ class DataBackupManager @Inject constructor(
             val backup = gson.fromJson(jsonString, AppBackupData::class.java)
                 ?: return@withContext Result.failure(IllegalArgumentException("Invalid or empty backup JSON"))
 
-            // Wipe existing database tables
-            db.clearAllTables()
-
-            // Restore database entities
-            if (backup.transactions.isNotEmpty()) {
-                val sanitizedTxs = backup.transactions.map { tx ->
-                    val status: String? = tx.reimbursementStatus
-                    if (status == null) {
-                        tx.copy(reimbursementStatus = if (tx.isReimbursable) "PENDING" else "NONE")
-                    } else {
-                        tx
+            val receiptsDir = File(context.filesDir, "receipts")
+            val restoredFilesMap: Map<String, String>? = backup.receiptFilesBase64
+            if (!restoredFilesMap.isNullOrEmpty()) {
+                if (!receiptsDir.exists()) receiptsDir.mkdirs()
+                restoredFilesMap.forEach { (rawName, base64Data) ->
+                    val safeName = File(rawName).name
+                    if (safeName.isNotBlank()) {
+                        runCatching {
+                            val bytes = Base64.decode(base64Data, Base64.DEFAULT)
+                            File(receiptsDir, safeName).writeBytes(bytes)
+                        }
                     }
                 }
-                db.transactionDao().insertTransactions(sanitizedTxs)
             }
-            if (backup.bills.isNotEmpty()) {
-                db.billDao().insertBills(backup.bills)
+
+            fun remapReceiptUri(rawUri: String?): String? {
+                if (rawUri.isNullOrBlank()) return rawUri
+                val marker = "/receipts/"
+                val idx = rawUri.indexOf(marker)
+                if (idx >= 0) {
+                    val fileName = rawUri.substring(idx + marker.length).substringBefore("?")
+                    val restoredFile = File(receiptsDir, fileName)
+                    if (restoredFile.exists()) return restoredFile.toURI().toString()
+                }
+                return rawUri
             }
-            if (backup.debts.isNotEmpty()) {
-                db.debtDao().insertDebts(backup.debts)
-            }
-            if (backup.categoryRules.isNotEmpty()) {
-                db.categoryRuleDao().insertRules(backup.categoryRules)
-            }
-            if (backup.merchantBillRules.isNotEmpty()) {
-                backup.merchantBillRules.forEach { db.merchantBillRuleDao().upsertRule(it) }
-            }
-            if (backup.portfolioHoldings.isNotEmpty()) {
-                db.portfolioDao().insertHoldings(backup.portfolioHoldings)
-            }
-            if (backup.travelWeeks.isNotEmpty()) {
-                db.travelDao().insertTravelWeeks(backup.travelWeeks)
-            }
-            if (backup.refundableExpenses.isNotEmpty()) {
-                db.travelDao().insertRefundableExpenses(backup.refundableExpenses)
-            }
-            if (backup.travelInfoRecords.isNotEmpty()) {
-                db.travelDao().insertTravelInfoRecords(backup.travelInfoRecords)
-            }
-            val restoredPunches: List<TimePunchEntity>? = backup.timePunches
-            if (!restoredPunches.isNullOrEmpty()) {
-                db.wageDao().insertTimePunches(restoredPunches)
+
+            // Atomically replace database tables so a failed restore rolls back safely
+            db.withTransaction {
+                db.clearAllTables()
+
+                val rawTxs: List<Transaction>? = backup.transactions
+                if (!rawTxs.isNullOrEmpty()) {
+                    val sanitizedTxs = rawTxs.map { tx ->
+                        val status: String? = tx.reimbursementStatus
+                        val remappedUri = remapReceiptUri(tx.receiptImageUri)
+                        if (status == null) {
+                            tx.copy(
+                                reimbursementStatus = if (tx.isReimbursable) "PENDING" else "NONE",
+                                receiptImageUri = remappedUri
+                            )
+                        } else {
+                            tx.copy(receiptImageUri = remappedUri)
+                        }
+                    }
+                    db.transactionDao().insertTransactions(sanitizedTxs)
+                }
+                val rawBills: List<Bill>? = backup.bills
+                if (!rawBills.isNullOrEmpty()) {
+                    db.billDao().insertBills(rawBills)
+                }
+                val rawDebts: List<Debt>? = backup.debts
+                if (!rawDebts.isNullOrEmpty()) {
+                    db.debtDao().insertDebts(rawDebts)
+                }
+                val rawRules: List<CategoryRule>? = backup.categoryRules
+                if (!rawRules.isNullOrEmpty()) {
+                    db.categoryRuleDao().insertRules(rawRules)
+                }
+                val rawMerchantRules: List<MerchantBillRuleEntity>? = backup.merchantBillRules
+                if (!rawMerchantRules.isNullOrEmpty()) {
+                    rawMerchantRules.forEach { db.merchantBillRuleDao().upsertRule(it) }
+                }
+                val rawHoldings: List<PortfolioHolding>? = backup.portfolioHoldings
+                if (!rawHoldings.isNullOrEmpty()) {
+                    db.portfolioDao().insertHoldings(rawHoldings)
+                }
+                val rawTrades: List<PortfolioTrade>? = backup.portfolioTrades
+                if (!rawTrades.isNullOrEmpty()) {
+                    db.portfolioDao().insertTrades(rawTrades)
+                }
+                val rawTravelWeeks: List<TravelWeekEntity>? = backup.travelWeeks
+                if (!rawTravelWeeks.isNullOrEmpty()) {
+                    db.travelDao().insertTravelWeeks(rawTravelWeeks)
+                }
+                val rawExpenses: List<RefundableExpenseEntity>? = backup.refundableExpenses
+                if (!rawExpenses.isNullOrEmpty()) {
+                    db.travelDao().insertRefundableExpenses(
+                        rawExpenses.map { it.copy(receiptImageUri = remapReceiptUri(it.receiptImageUri)) }
+                    )
+                }
+                val rawTravelInfo: List<TravelInfoRecordEntity>? = backup.travelInfoRecords
+                if (!rawTravelInfo.isNullOrEmpty()) {
+                    db.travelDao().insertTravelInfoRecords(rawTravelInfo)
+                }
+                val restoredPunches: List<TimePunchEntity>? = backup.timePunches
+                if (!restoredPunches.isNullOrEmpty()) {
+                    db.wageDao().insertTimePunches(restoredPunches)
+                }
+                val rawWagePeriods: List<PayPeriodWageEntity>? = backup.payPeriodWages
+                if (!rawWagePeriods.isNullOrEmpty()) {
+                    db.wageDao().insertWagePeriods(rawWagePeriods)
+                }
+                val rawReceiptItems: List<ReceiptItem>? = backup.receiptItems
+                if (!rawReceiptItems.isNullOrEmpty()) {
+                    db.receiptDao().insertReceiptItems(rawReceiptItems)
+                }
+                val rawBillOccurrences: List<BillOccurrenceEntity>? = backup.billOccurrences
+                if (!rawBillOccurrences.isNullOrEmpty()) {
+                    db.billOccurrenceDao().upsertOccurrences(rawBillOccurrences)
+                }
+                val rawUnrecNotifs: List<UnrecognizedNotification>? = backup.unrecognizedNotifications
+                if (!rawUnrecNotifs.isNullOrEmpty()) {
+                    db.unrecognizedNotificationDao().insertAll(rawUnrecNotifs)
+                }
             }
 
             // Restore SharedPreferences & In-Memory Configs
@@ -202,14 +310,20 @@ class DataBackupManager @Inject constructor(
             }
             backup.spendingAlertConfig?.let { spendingAlertRepo.updateConfig(it) }
             backup.travelPayConfig?.let { travelRepo.updateTravelPayConfig(it) }
+            backup.payoffStrategy?.let { raw ->
+                runCatching { PayoffStrategy.valueOf(raw) }.getOrNull()?.let { billRepo.updatePayoffStrategy(it) }
+            }
+            backup.extraPayoffBudget?.let { billRepo.updateExtraPayoffBudget(it) }
+            backup.emergencyFundGoal?.let { billRepo.updateEmergencyFundGoal(it) }
 
+            val restoredRequireDollar: Boolean = (backup.requireDollarSignForSms as Boolean?) ?: true
             if (backup.monitoredPackages.isNotEmpty() || backup.smsKeywords.isNotEmpty()) {
                 notificationFilterRepo.saveFullConfig(
                     NotificationFilterConfig(
                         monitoredPackages = backup.monitoredPackages,
                         isSmsEnabled = backup.isSmsEnabled,
                         smsKeywords = backup.smsKeywords,
-                        requireDollarSignForSms = true
+                        requireDollarSignForSms = restoredRequireDollar
                     )
                 )
             }
@@ -231,8 +345,9 @@ class DataBackupManager @Inject constructor(
     }
 
     suspend fun resetAllData(keepMonitoredApps: Boolean = false) = withContext(Dispatchers.IO) {
-        // Clear Room DB
+        // Clear Room DB & receipt image files
         db.clearAllTables()
+        File(context.filesDir, "receipts").deleteRecursively()
 
         // Clear Preferences
         context.getSharedPreferences("finance_paycheck_prefs", Context.MODE_PRIVATE).edit().clear().apply()
@@ -250,6 +365,7 @@ class DataBackupManager @Inject constructor(
         // Reset in-memory stateflows to fresh defaults
         billRepo.updatePaycheckConfig(PaycheckConfig())
         billRepo.updateCurrentCashBalance(0.0)
+        billRepo.updateEmergencyFundGoal(5000.0)
         billRepo.resetPayoffPrefsToDefaults()
         wageRepo.updateWageConfig(WageConfig())
         spendingAlertRepo.updateConfig(SpendingAlertConfig())

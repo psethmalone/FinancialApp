@@ -111,4 +111,19 @@ class BrokerageNotificationParserTest {
 
         assertNull(result)
     }
+
+    @Test
+    fun testOtherBrokerage_schwabTrade_parsesCleanly() {
+        val result = parser.parseBrokerageTrade(
+            packageName = "com.schwab.mobile",
+            title = "Charles Schwab",
+            text = "Order executed: Bought 3 SCHD @ $82.50"
+        )
+
+        assertNotNull(result)
+        assertEquals("SCHD", result!!.ticker)
+        assertEquals(TradeAction.BUY, result.action)
+        assertEquals(3.0, result.shares, 0.001)
+        assertEquals(82.50, result.pricePerShare, 0.001)
+    }
 }

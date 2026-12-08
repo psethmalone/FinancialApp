@@ -22,6 +22,7 @@ import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.FlowPreview
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -30,10 +31,13 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.debounce
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.flow.onEach
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.temporal.ChronoUnit
@@ -65,6 +69,7 @@ class BillRepository @Inject constructor(
         private const val KEY_CASH_BALANCE_ANCHOR_TIMESTAMP = "cash_balance_anchor_timestamp"
         private const val KEY_PAYOFF_STRATEGY = "debt_payoff_strategy"
         private const val KEY_EXTRA_PAYOFF_BUDGET = "debt_extra_payoff_budget"
+        private const val KEY_EMERGENCY_FUND_GOAL = "emergency_fund_goal"
     }
 
     private val _paycheckConfig = MutableStateFlow(loadPaycheckConfig())
@@ -76,13 +81,14 @@ class BillRepository @Inject constructor(
     private val _extraPayoffBudget = MutableStateFlow(loadExtraPayoffBudget())
     val extraPayoffBudget = _extraPayoffBudget.asStateFlow()
 
+    private val _emergencyFundGoal = MutableStateFlow(loadEmergencyFundGoal())
+    val emergencyFundGoal = _emergencyFundGoal.asStateFlow()
+
     private val _cashBufferSnapshot = MutableStateFlow(loadCashBufferSnapshot())
 
     val cashBufferState: StateFlow<LiveCashBufferState> =
         combine(_cashBufferSnapshot, transactionDao.getAllTransactions()) { snapshot, txs ->
             CashBufferCalculator.calculateLiveBuffer(snapshot, txs)
-        }.onEach {
-            WidgetUpdateHelper.refreshAllWidgets(context)
         }.catch {
             val snap = _cashBufferSnapshot.value
             emit(LiveCashBufferState(anchorBalance = snap.anchorBalance, anchorTimestampMillis = snap.anchorTimestampMillis, liveBalance = snap.anchorBalance))
@@ -95,6 +101,19 @@ class BillRepository @Inject constructor(
                 liveBalance = _cashBufferSnapshot.value.anchorBalance
             )
         )
+
+    init {
+        @OptIn(FlowPreview::class)
+        repoScope.launch {
+            cashBufferState
+                .drop(1)
+                .distinctUntilChanged()
+                .debounce(400L)
+                .collect {
+                    WidgetUpdateHelper.refreshAllWidgets(context)
+                }
+        }
+    }
 
     val currentCashBalance: StateFlow<Double> =
         cashBufferState
@@ -152,6 +171,42 @@ class BillRepository @Inject constructor(
     suspend fun updateBill(bill: Bill) = billDao.updateBill(bill)
 
     suspend fun deleteBill(bill: Bill) = billDao.deleteBill(bill)
+
+    suspend fun getAllBillsSync(): List<Bill> = billDao.getAllBills().first()
+
+    /**
+     * Unmarks any bill occurrences settled by [tx] (by exact matchedTransactionId or nearest
+     * paid occurrence on linkedBillId) so deleting/unlinking a transaction restores due status.
+     */
+    suspend fun unmarkOccurrencesForTransaction(
+        tx: com.example.financehome.data.model.Transaction,
+        currentDate: LocalDate = LocalDate.now()
+    ) {
+        val matched = billOccurrenceDao.getOccurrencesByTransactionId(tx.id)
+        if (matched.isNotEmpty()) {
+            matched.forEach { occ ->
+                val bill = billDao.getBillById(occ.billId) ?: return@forEach
+                unmarkBillPaid(bill, LocalDate.ofEpochDay(occ.dueDateEpochDay), currentDate = currentDate)
+            }
+            return
+        }
+        val linkedBillId = tx.linkedBillId ?: return
+        val bill = billDao.getBillById(linkedBillId) ?: return
+        val txDate = java.time.Instant.ofEpochMilli(tx.timestampMillis)
+            .atZone(java.time.ZoneId.systemDefault())
+            .toLocalDate()
+        val nearestPaid = billOccurrenceDao.getPaidOccurrencesForBill(linkedBillId)
+            .minByOrNull { abs(ChronoUnit.DAYS.between(txDate, LocalDate.ofEpochDay(it.dueDateEpochDay))) }
+            ?.takeIf { abs(ChronoUnit.DAYS.between(txDate, LocalDate.ofEpochDay(it.dueDateEpochDay))) <= 10L }
+        if (nearestPaid != null) {
+            unmarkBillPaid(bill, LocalDate.ofEpochDay(nearestPaid.dueDateEpochDay), currentDate = currentDate)
+        } else {
+            val settled = bill.lastSettledDateEpochDay?.let { LocalDate.ofEpochDay(it) }
+            if (settled != null && abs(ChronoUnit.DAYS.between(txDate, settled)) <= 10L) {
+                unmarkBillPaid(bill, settled, currentDate = currentDate)
+            }
+        }
+    }
 
     /**
      * Explicitly marks a single bill occurrence for [targetDate] as paid (idempotently updating
@@ -397,6 +452,12 @@ class BillRepository @Inject constructor(
         _extraPayoffBudget.value = safe
     }
 
+    fun updateEmergencyFundGoal(goal: Double) {
+        val safe = maxOf(0.0, goal)
+        prefs.edit().putFloat(KEY_EMERGENCY_FUND_GOAL, safe.toFloat()).apply()
+        _emergencyFundGoal.value = safe
+    }
+
     fun resetPayoffPrefsToDefaults() {
         prefs.edit()
             .remove(KEY_PAYOFF_STRATEGY)
@@ -464,5 +525,9 @@ class BillRepository @Inject constructor(
 
     private fun loadExtraPayoffBudget(): Double {
         return prefs.getFloat(KEY_EXTRA_PAYOFF_BUDGET, 100f).toDouble().coerceAtLeast(0.0)
+    }
+
+    private fun loadEmergencyFundGoal(): Double {
+        return prefs.getFloat(KEY_EMERGENCY_FUND_GOAL, 5000f).toDouble().coerceAtLeast(0.0)
     }
 }

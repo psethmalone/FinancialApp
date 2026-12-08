@@ -139,6 +139,9 @@ interface TransactionDao {
     @Query("UPDATE transactions SET linkedBillId = :billId, linkedDebtId = :debtId, isDiscretionary = :isDiscretionary, noReceiptNeeded = :noReceiptNeeded WHERE id = :id")
     suspend fun updateTransactionLinks(id: String, billId: String?, debtId: String?, isDiscretionary: Boolean, noReceiptNeeded: Boolean): Int
 
+    @Query("SELECT * FROM transactions WHERE linkedDebtId = :debtId AND type = 'DEBIT' ORDER BY timestampMillis DESC")
+    suspend fun getTransactionsForDebt(debtId: String): List<Transaction>
+
     @Query("SELECT * FROM transactions WHERE isReimbursable = 1 OR reimbursementStatus != 'NONE' ORDER BY timestampMillis DESC")
     fun getReimbursableTransactions(): Flow<List<Transaction>>
 

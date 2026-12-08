@@ -58,7 +58,9 @@ fun TransactionDetailSheetHost(
     transaction: Transaction?,
     viewModel: TransactionsViewModel,
     onDismiss: () -> Unit,
-    onTransactionUpdated: (Transaction?) -> Unit
+    onTransactionUpdated: (Transaction?) -> Unit,
+    initialOpenReceiptCapture: Boolean = false,
+    onClearReceiptCapture: () -> Unit = {}
 ) {
     if (transaction == null) return
 
@@ -77,6 +79,8 @@ fun TransactionDetailSheetHost(
         currencyFormat = currencyFormat,
         bills = uiState.bills,
         debts = uiState.debts,
+        initialOpenReceiptCapture = initialOpenReceiptCapture,
+        onClearReceiptCapture = onClearReceiptCapture,
         onDismiss = onDismiss,
         onUpdateCategory = { newCategory ->
             viewModel.onEvent(TransactionsUiEvent.UpdateTransactionCategory(liveTransaction, newCategory))
@@ -188,7 +192,9 @@ fun TransactionDetailSheet(
     onUnlinkObligation: (() -> Unit)? = null,
     onToggleReimbursable: ((Boolean) -> Unit)? = null,
     onSetReimbursementStatus: ((String) -> Unit)? = null,
-    onUpdateTransaction: ((Transaction) -> Unit)? = null
+    onUpdateTransaction: ((Transaction) -> Unit)? = null,
+    initialOpenReceiptCapture: Boolean = false,
+    onClearReceiptCapture: () -> Unit = {}
 ) {
     var showZoomImage by remember { mutableStateOf(false) }
     var showAddItemDialog by remember { mutableStateOf(false) }
@@ -244,6 +250,13 @@ fun TransactionDetailSheet(
             val (file, contentUri) = onCreateCaptureUri()
             tempCameraFileUri = Uri.fromFile(file).toString()
             cameraLauncher.launch(contentUri)
+        }
+    }
+
+    LaunchedEffect(transaction.id, initialOpenReceiptCapture) {
+        if (initialOpenReceiptCapture && onCreateCaptureUri != null) {
+            onClearReceiptCapture()
+            launchCamera()
         }
     }
 

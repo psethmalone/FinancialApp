@@ -150,6 +150,9 @@ class TravelViewModel private constructor(
 
     suspend fun savePickedImageToInternalStorage(uri: Uri): String = receiptRepo.savePickedImageToInternalStorage(uri)
 
+    suspend fun scanReceiptOnly(imageUriString: String): ParsedReceipt =
+        receiptRepo.parseReceiptFromUri(imageUriString)
+
     fun getReceiptItemsForExpense(expense: RefundableExpenseEntity): Flow<List<ReceiptItem>> {
         val txId = expense.linkedTransactionId ?: return flowOf(emptyList())
         return receiptRepo.getReceiptItems(txId)
@@ -271,7 +274,8 @@ class TravelViewModel private constructor(
                 travelRepo.setTransactionReimbursementStatus(
                     transaction = event.transaction,
                     newStatus = event.newStatus,
-                    tripName = event.tripName
+                    tripName = event.tripName,
+                    yardNumber = event.yardNumber
                 )
             }
             is TravelUiEvent.LinkTransactionToExpense -> viewModelScope.launch {
@@ -321,10 +325,8 @@ class TravelViewModel private constructor(
                 receiptRepo.deleteReceiptItem(event.item)
             }
             is TravelUiEvent.DeleteRefundableExpense -> viewModelScope.launch {
-                val linkedTxId = event.expense.linkedTransactionId
-                if (linkedTxId != null) {
-                    receiptRepo.removeReceipt(linkedTxId)
-                }
+                // Keep any linked bank transaction's receipt photo and line items intact; only
+                // detach the reimbursement container unless it was a standalone expense.
                 travelRepo.deleteRefundableExpense(event.expense)
             }
             is TravelUiEvent.SaveTravelInfoRecord -> viewModelScope.launch {

@@ -445,8 +445,9 @@ class NotificationParser {
             .replace(Regex("""\s+on\s+\d{1,2}/\d{1,2}(?:/\d{2,4})?.*$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\s+(?:on|using|with)\s+(?:your\s+)?card.*$""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\s+card\s+ending.*$""", RegexOption.IGNORE_CASE), "")
+            .replace(Regex("""^(?:SQ|SQUARE|TST|TOAST|SP|SHOPIFY|PAYPAL|PP)\s*\*+\s*""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\.(?:com|org|net|io|co|us)\b""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""\*.*$"""), "")
+            .replace(Regex("""\*[A-Z0-9]*\d[A-Z0-9-]*$""", RegexOption.IGNORE_CASE), "")
             .trim()
     }
 
@@ -484,7 +485,11 @@ class NotificationParser {
         bigText: String? = null,
         subText: String? = null
     ): ParsedBrokerageTrade? {
-        if (packageName != PACKAGE_FIDELITY && packageName != PACKAGE_FIDELITY_SPIRE) {
+        val isSupportedBrokerage = packageName == PACKAGE_FIDELITY ||
+            packageName == PACKAGE_FIDELITY_SPIRE ||
+            listOf("fidelity", "schwab", "robinhood", "etrade", "vanguard", "webull")
+                .any { packageName.contains(it, ignoreCase = true) }
+        if (!isSupportedBrokerage) {
             return null
         }
         val combined = buildCombined(title, text, bigText, subText) ?: return null

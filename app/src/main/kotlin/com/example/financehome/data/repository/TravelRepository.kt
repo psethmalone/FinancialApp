@@ -352,12 +352,15 @@ class TravelRepository @Inject constructor(
         transaction: Transaction,
         newStatus: String,
         tripName: String = "Work Trip",
-        alsoLogReimbursementCredit: Boolean = false
+        alsoLogReimbursementCredit: Boolean = false,
+        yardNumber: String? = transaction.yardNumber
     ) {
         if (newStatus == RefundableStatus.NONE) {
             syncTransactionReimbursableFlag(transaction, isReimbursable = false)
             return
         }
+        val cleanTrip = tripName.trim().ifBlank { "Work Trip" }
+        val cleanYard = yardNumber?.trim()?.ifBlank { null } ?: transaction.yardNumber
         val existing = transaction.linkedTravelExpenseId?.let { travelDao.getRefundableById(it) }
             ?: travelDao.getRefundableByTransactionId(transaction.id)
         if (existing == null) {
@@ -368,7 +371,7 @@ class TravelRepository @Inject constructor(
                 merchant = transaction.merchant,
                 amount = transaction.amount,
                 category = transaction.category,
-                tripName = tripName,
+                tripName = cleanTrip,
                 expenseDateMillis = transaction.timestampMillis,
                 status = newStatus,
                 reimbursedAmount = if (newStatus == RefundableStatus.REIMBURSED) transaction.amount else 0.0,
@@ -376,7 +379,7 @@ class TravelRepository @Inject constructor(
                 linkedTransactionId = transaction.id,
                 notes = transaction.notes,
                 receiptImageUri = transaction.receiptImageUri,
-                yardNumber = transaction.yardNumber
+                yardNumber = cleanYard
             )
             travelDao.upsertRefundableExpense(newExpense)
             transactionDao.updateTransaction(
@@ -384,7 +387,8 @@ class TravelRepository @Inject constructor(
                     isReimbursable = true,
                     reimbursementStatus = newStatus,
                     linkedTravelExpenseId = createdId,
-                    isDiscretionary = false
+                    isDiscretionary = false,
+                    yardNumber = cleanYard
                 )
             )
             if (newStatus == RefundableStatus.REIMBURSED && alsoLogReimbursementCredit && transaction.amount > 0.0) {

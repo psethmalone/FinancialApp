@@ -54,6 +54,12 @@ interface WageDao {
     @Query("SELECT * FROM pay_period_wages WHERE id = 'current_period' LIMIT 1")
     suspend fun getCurrentWagePeriodSync(): PayPeriodWageEntity?
 
+    @Query("SELECT * FROM pay_period_wages")
+    suspend fun getAllWagePeriodsList(): List<PayPeriodWageEntity>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertWagePeriod(config: PayPeriodWageEntity)
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertWagePeriods(configs: List<PayPeriodWageEntity>)
 }

@@ -140,7 +140,7 @@ object DebtCalculator {
         val monthlyRate = annualApr / 12.0
         var remaining = balance
         var month = 1
-        val maxMonths = 360
+        val maxMonths = 600
 
         while (remaining > 0.001 && month <= maxMonths) {
             val interest = remaining * monthlyRate

@@ -40,56 +40,12 @@ val PREDEFINED_CATEGORIES = listOf(
     "Gas & Fuel",
     "Bills & Utilities",
     "Rent/Mortgage",
+    "Health & Care",
     "Transfers",
     "Income",
+    "Personal & Other",
     "Uncategorized"
 )
-
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun TransactionsScreen(
-    viewModel: TransactionsViewModel,
-    onNavigateToAddTransaction: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    var selectedTransactionForEdit by remember { mutableStateOf<Transaction?>(null) }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Transactions", fontWeight = FontWeight.Bold) },
-                actions = {
-                    IconButton(onClick = onNavigateToAddTransaction) {
-                        Icon(Icons.Default.Add, contentDescription = "Add Transaction")
-                    }
-                }
-            )
-        },
-        floatingActionButton = {
-            FloatingActionButton(
-                onClick = onNavigateToAddTransaction,
-                containerColor = MaterialTheme.colorScheme.primary,
-                contentColor = MaterialTheme.colorScheme.onPrimary
-            ) {
-                Icon(Icons.Default.Add, contentDescription = "Add Transaction")
-            }
-        },
-        modifier = modifier
-    ) { innerPadding ->
-        TransactionsContent(
-            viewModel = viewModel,
-            onTransactionClick = { selectedTransactionForEdit = it },
-            modifier = Modifier.padding(innerPadding)
-        )
-    }
-
-    TransactionDetailSheetHost(
-        transaction = selectedTransactionForEdit,
-        viewModel = viewModel,
-        onDismiss = { selectedTransactionForEdit = null },
-        onTransactionUpdated = { selectedTransactionForEdit = it }
-    )
-}
 
 @Composable
 fun TransactionsContent(
@@ -100,6 +56,8 @@ fun TransactionsContent(
     val uiState by viewModel.uiState.collectAsState()
     val searchQuery = uiState.searchQuery
     val selectedCategory = uiState.selectedCategory
+    val selectedDateFilter = uiState.selectedDateFilter
+    val selectedTypeFilter = uiState.selectedTypeFilter
     val transactions = uiState.filteredTransactions
     val qualifiedTotal = uiState.qualifiedSpendingTotal
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
@@ -110,7 +68,7 @@ fun TransactionsContent(
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { viewModel.onEvent(TransactionsUiEvent.UpdateSearchQuery(it)) },
-            placeholder = { Text("Search by merchant or category...") },
+            placeholder = { Text("Search merchant, category, notes, yard...") },
             leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
             trailingIcon = {
                 if (searchQuery.isNotEmpty()) {
@@ -128,7 +86,7 @@ fun TransactionsContent(
 
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
-            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 6.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             item {
@@ -143,6 +101,33 @@ fun TransactionsContent(
                     selected = selectedCategory == cat,
                     onClick = { viewModel.onEvent(TransactionsUiEvent.SelectCategory(cat)) },
                     label = { Text(cat) }
+                )
+            }
+        }
+
+        LazyRow(
+            modifier = Modifier.fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            items(TransactionDateFilter.entries) { df ->
+                FilterChip(
+                    selected = selectedDateFilter == df,
+                    onClick = { viewModel.onEvent(TransactionsUiEvent.SelectDateFilter(df)) },
+                    label = { Text(df.label) }
+                )
+            }
+            items(TransactionTypeFilter.entries.filter { it != TransactionTypeFilter.ALL }) { tf ->
+                FilterChip(
+                    selected = selectedTypeFilter == tf,
+                    onClick = {
+                        viewModel.onEvent(
+                            TransactionsUiEvent.SelectTypeFilter(
+                                if (selectedTypeFilter == tf) TransactionTypeFilter.ALL else tf
+                            )
+                        )
+                    },
+                    label = { Text(tf.label) }
                 )
             }
         }
@@ -190,7 +175,12 @@ fun TransactionsContent(
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = if (searchQuery.isNotEmpty() || selectedCategory != null) {
+                        text = if (
+                            searchQuery.isNotEmpty() ||
+                            selectedCategory != null ||
+                            selectedDateFilter != TransactionDateFilter.ALL ||
+                            selectedTypeFilter != TransactionTypeFilter.ALL
+                        ) {
                             "No transactions match your filter"
                         } else {
                             "No transactions recorded yet"

@@ -68,7 +68,7 @@ fun CashFlowCalendarCard(
     val anchorDate = remember(paycheckConfig.anchorPayDateEpochDay) {
         LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
     }
-    val today = remember { LocalDate.now() }
+    val today = LocalDate.now()
     val monthHeaderFormatter = remember { DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US) }
     val dayDetailFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
     val payDays = remember(displayedMonth, anchorDate, paycheckConfig.frequency) {
@@ -114,14 +114,22 @@ fun CashFlowCalendarCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = { displayedMonth = displayedMonth.minusMonths(1) }) {
+                IconButton(onClick = {
+                    val prev = displayedMonth.minusMonths(1)
+                    displayedMonth = prev
+                    selectedDay = selectedDay?.coerceAtMost(prev.lengthOfMonth())
+                }) {
                     Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Month")
                 }
                 Text(
                     text = displayedMonth.format(monthHeaderFormatter),
                     style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                 )
-                IconButton(onClick = { displayedMonth = displayedMonth.plusMonths(1) }) {
+                IconButton(onClick = {
+                    val next = displayedMonth.plusMonths(1)
+                    displayedMonth = next
+                    selectedDay = selectedDay?.coerceAtMost(next.lengthOfMonth())
+                }) {
                     Icon(Icons.Default.ChevronRight, contentDescription = "Next Month")
                 }
             }
@@ -284,10 +292,11 @@ fun CashFlowCalendarCard(
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
             selectedDay?.let { day ->
-                val isPayday = payDays.contains(day)
-                val dayDate = displayedMonth.atDay(day)
-                val dayBills = billDays[day] ?: emptyList()
-                val dayDebts = debtDays[day] ?: emptyList()
+                val clampedDay = day.coerceIn(1, displayedMonth.lengthOfMonth())
+                val isPayday = payDays.contains(clampedDay)
+                val dayDate = displayedMonth.atDay(clampedDay)
+                val dayBills = billDays[clampedDay] ?: emptyList()
+                val dayDebts = debtDays[clampedDay] ?: emptyList()
                 val totalDue = dayBills.sumOf { it.amount } + dayDebts.sumOf { it.minimumPayment }
 
                 Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -516,7 +525,7 @@ private fun ForwardPaycheckStrip(
             breakdown.upcomingPayPeriods.forEach { period ->
                 val hasDeficit = period.unfundedDeficit < -0.001 || period.safeToSpend <= 0.001
                 val displaySafe = if (hasDeficit) 0.0 else {
-                    if (period.isCurrentPeriod && !period.payDate.isAfter(LocalDate.now())) {
+                    if (period.isCurrentPeriod) {
                         minOf(safeToSpendStatus.remainingSafeToSpend, period.safeToSpend).coerceAtLeast(0.0)
                     } else period.safeToSpend.coerceAtLeast(0.0)
                 }
@@ -625,9 +634,11 @@ fun ForwardPaycheckScheduleSheet(
                 )
             } else {
                 period.obligations.forEach { item ->
-                    val isItemPaid = item.isPaid || occurrences.any {
-                        it.billId == item.id && it.dueDateEpochDay == item.dueDate.toEpochDay() && it.isPaid
-                    }
+                    val isItemPaid = item.isPaid ||
+                        (item.type == ObligationType.BILL && occurrences.any {
+                            it.billId == item.id && it.dueDateEpochDay == item.dueDate.toEpochDay() && it.isPaid
+                        }) ||
+                        (item.type == ObligationType.DEBT && item.originalDebt?.isPaidForDate(item.dueDate, LocalDate.now()) == true)
                     Surface(
                         shape = RoundedCornerShape(12.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),

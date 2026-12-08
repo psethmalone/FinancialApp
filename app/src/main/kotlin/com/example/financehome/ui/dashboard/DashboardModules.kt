@@ -1022,9 +1022,24 @@ fun WorkTravelHomeCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.End,
+                horizontalArrangement = if (onSnapReceipt != null) Arrangement.SpaceBetween else Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                if (onSnapReceipt != null) {
+                    FilledTonalButton(
+                        onClick = onSnapReceipt,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                        modifier = Modifier.height(30.dp)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.PhotoCamera,
+                            contentDescription = null,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Snap Receipt", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
                 Text(
                     text = "Open Travel & Vault →",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
@@ -1200,7 +1215,8 @@ fun HomeModulesCustomizeSheet(
     onMoveUp: (HomeModuleType) -> Unit,
     onMoveDown: (HomeModuleType) -> Unit,
     onResetDefaults: () -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    onStartReorderMode: (() -> Unit)? = null
 ) {
     val availableToAdd = HomeModuleType.entries.filterNot { activeModules.contains(it) }
 
@@ -1227,12 +1243,20 @@ fun HomeModulesCustomizeSheet(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "Hold any Daily card (~1s) to reorder, or add/hide below. Monthly, Debts & Portfolio also live in Overview.",
+                        text = "Hold a card header (~1s) or tap Reorder below to arrange.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
+                    if (onStartReorderMode != null) {
+                        TextButton(onClick = {
+                            onDismiss()
+                            onStartReorderMode()
+                        }) {
+                            Text("Reorder")
+                        }
+                    }
                     TextButton(onClick = onResetDefaults) {
                         Text("Reset")
                     }
@@ -1434,9 +1458,11 @@ fun Modifier.detectModuleLongPress(
     if (!enabled) return this
     return this.pointerInput(enabled) {
         val touchSlop = viewConfiguration.touchSlop
+        val headerZonePx = 64.dp.toPx()
         val longPressTimeoutMs = (viewConfiguration.longPressTimeoutMillis + 350L).coerceAtLeast(850L)
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            if (down.position.y > headerZonePx) return@awaitEachGesture
             var cancelled = false
             val expired = withTimeoutOrNull(longPressTimeoutMs) {
                 while (true) {

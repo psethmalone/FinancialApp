@@ -86,6 +86,10 @@ class WageRepository @Inject constructor(
         wageDao.upsertWagePeriod(config.toPayPeriodEntity())
     }
 
+    suspend fun persistActiveWageSnapshot() {
+        wageDao.upsertWagePeriod(_wageConfig.value.toPayPeriodEntity())
+    }
+
     fun setHours(week1: Double, week2: Double) {
         val current = _wageConfig.value
         updateWageConfig(current.copy(week1Hours = maxOf(0.0, week1), week2Hours = maxOf(0.0, week2)))
@@ -190,8 +194,34 @@ class WageRepository @Inject constructor(
         today: LocalDate = LocalDate.now(),
         nowMillis: Long = System.currentTimeMillis()
     ): Double {
-        val millis = wageDao.getPunchesForDaySync(today.toEpochDay())
-            .sumOf { computeNetWorkedMillis(it, nowMillis) }
+        val zone = ZoneId.systemDefault()
+        val todayStartMs = today.atStartOfDay(zone).toInstant().toEpochMilli()
+        val tomorrowStartMs = today.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+        val punches = wageDao.getPunchesInRangeSync(today.minusDays(1).toEpochDay(), today.toEpochDay() + 1)
+        val millis = punches.sumOf { punch ->
+            if (punch.shiftDateEpochDay == today.toEpochDay() && punch.clockInTime == null) {
+                maxOf(0L, punch.netWorkedMillis)
+            } else {
+                val clockIn = punch.clockInTime ?: return@sumOf 0L
+                val end = (punch.clockOutTime ?: nowMillis).coerceAtLeast(clockIn)
+                val overlapStart = maxOf(clockIn, todayStartMs)
+                val overlapEnd = minOf(end, tomorrowStartMs)
+                if (overlapEnd <= overlapStart) return@sumOf 0L
+                val lunchOverlap = when {
+                    punch.lunchOutTime != null && punch.lunchInTime != null -> {
+                        val lStart = maxOf(punch.lunchOutTime, overlapStart)
+                        val lEnd = minOf(punch.lunchInTime, overlapEnd)
+                        (lEnd - lStart).coerceAtLeast(0L)
+                    }
+                    punch.lunchOutTime != null && ShiftStatus.fromString(punch.status) == ShiftStatus.ON_LUNCH -> {
+                        val lStart = maxOf(punch.lunchOutTime, overlapStart)
+                        (overlapEnd - lStart).coerceAtLeast(0L)
+                    }
+                    else -> 0L
+                }
+                (overlapEnd - overlapStart - lunchOverlap).coerceAtLeast(0L)
+            }
+        }
         return roundHours(millis / MILLIS_PER_HOUR)
     }
 
@@ -282,6 +312,7 @@ class WageRepository @Inject constructor(
         refreshWidgets: Boolean = true,
         activePeriodReferenceDate: LocalDate? = null
     ): TimePunchEntity {
+        val previousPunch = wageDao.getTimePunchById(punch.id)
         val resolvedStatus = when {
             punch.clockOutTime != null -> ShiftStatus.CLOCKED_OUT.name
             punch.lunchInTime != null -> ShiftStatus.POST_LUNCH.name
@@ -296,13 +327,18 @@ class WageRepository @Inject constructor(
         val withNet = normalized.copy(netWorkedMillis = computeNetWorkedMillis(normalized))
         wageDao.upsertTimePunch(withNet)
         val shiftDate = LocalDate.ofEpochDay(withNet.shiftDateEpochDay)
-        val shouldSyncActive = activePeriodReferenceDate == null ||
-            PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, activePeriodReferenceDate).containsDate(shiftDate)
+        val prevShiftDate = previousPunch?.let { LocalDate.ofEpochDay(it.shiftDateEpochDay) }
+        val activePeriod = activePeriodReferenceDate?.let { PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, it) }
+        val shouldSyncActive = activePeriod == null ||
+            activePeriod.containsDate(shiftDate) ||
+            (prevShiftDate != null && activePeriod.containsDate(prevShiftDate))
         if (shouldSyncActive) {
             syncLoggedShiftHoursToPayPeriod(
                 paycheckConfig = paycheckConfig,
                 referenceDate = activePeriodReferenceDate ?: shiftDate,
                 affectedEpochDay = withNet.shiftDateEpochDay,
+                clearWeek1IfEmpty = true,
+                clearWeek2IfEmpty = true,
                 refreshWidgets = refreshWidgets
             )
         }

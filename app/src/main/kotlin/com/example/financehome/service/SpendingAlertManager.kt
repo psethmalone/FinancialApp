@@ -23,6 +23,8 @@ import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.SafeToSpendAlertLevel
 import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.domain.WageCalculator
+import com.example.financehome.domain.isInternalTransfer
+import com.example.financehome.domain.isQualifiedSpending
 import dagger.hilt.android.qualifiers.ApplicationContext
 import kotlinx.coroutines.flow.first
 import java.text.NumberFormat
@@ -31,6 +33,7 @@ import java.time.ZoneId
 import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlin.math.abs
 
 @Singleton
 class SpendingAlertManager @Inject constructor(
@@ -109,7 +112,7 @@ class SpendingAlertManager @Inject constructor(
         }
 
         postSpendingNotification(
-            notificationId = NOTIFICATION_ID_BASE + (transaction.id.hashCode() % 1000),
+            notificationId = NOTIFICATION_ID_BASE + abs(transaction.id.hashCode() % 1000),
             title = title,
             body = body,
             transactionId = transaction.id
@@ -183,9 +186,9 @@ class SpendingAlertManager @Inject constructor(
             )
         }
 
-        // Net discretionary debits against discretionary credits/refunds
-        val debits = discretionaryTxs.filter { it.type == TransactionType.DEBIT }.sumOf { it.amount }
-        val credits = discretionaryTxs.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+        // Net qualified discretionary debits against non-transfer discretionary credits/refunds
+        val debits = discretionaryTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
+        val credits = discretionaryTxs.filter { it.type == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
         val spentThisCycle = maxOf(0.0, debits - credits)
 
         return PaycheckCalculator.calculateSafeToSpendStatus(

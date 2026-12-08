@@ -16,6 +16,7 @@ import com.example.financehome.domain.DateRangeHelper
 import com.example.financehome.domain.InvestmentProjector
 import com.example.financehome.domain.LiveCashBufferState
 import com.example.financehome.domain.ObligationType
+import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.domain.UpcomingObligationItem
@@ -27,6 +28,9 @@ import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
 import dagger.hilt.components.SingletonComponent
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withContext
 import java.time.LocalDate
@@ -53,7 +57,8 @@ data class TimeClockWidgetState(
     val cycleWorkedHours: Double = 0.0,
     val week1Hours: Double = 40.0,
     val week2Hours: Double = 40.0,
-    val payFrequencyLabel: String = "Bi-weekly"
+    val payFrequencyLabel: String = "Bi-weekly",
+    val isWeeklyFrequency: Boolean = false
 )
 
 data class WidgetSnapshot(
@@ -190,17 +195,25 @@ object WidgetDataLoader {
         val billsWindow = "${breakdown.currentPayDate.format(dtf)} – ${breakdown.followingPayDate.format(dtf)}"
 
         val tickers = holdings.map { it.ticker }.ifEmpty { listOf("SPY", "VOO", "QQQ") }.distinct().take(3)
+        val priceLookupTickers = (tickers + holdings.filter { it.totalShares > 0.0 }.map { it.ticker }).distinct()
+        val fetchedPriceMap = coroutineScope {
+            priceLookupTickers.map { t ->
+                async {
+                    val p = if (forceNetworkStockRefresh) {
+                        marketRepo.getCurrentPrice(t, forceRefresh = true)
+                    } else {
+                        marketRepo.getCachedOrFallbackPrice(t)
+                    }
+                    t to p
+                }
+            }.awaitAll().toMap()
+        }
         val quotes = tickers.map { t ->
-            val p = if (forceNetworkStockRefresh) {
-                marketRepo.getCurrentPrice(t, forceRefresh = true)
-            } else {
-                marketRepo.getCachedOrFallbackPrice(t)
-            } ?: 0.0
-            t to p
+            t to (fetchedPriceMap[t] ?: 0.0)
         }
 
         val portfolioValue = holdings.filter { it.totalShares > 0.0 }.sumOf { h ->
-            val p = marketRepo.getCachedOrFallbackPrice(h.ticker) ?: h.averageBuyPrice
+            val p = fetchedPriceMap[h.ticker] ?: h.averageBuyPrice
             h.totalShares * p
         }
         val monthlySurplus = (breakdown.perPaycheckSafeToSpend * paycheckConfig.frequency.paychecksPerYear) / 12.0
@@ -243,7 +256,8 @@ object WidgetDataLoader {
                 cycleWorkedHours = cycleHours,
                 week1Hours = wageConfig.week1Hours,
                 week2Hours = wageConfig.week2Hours,
-                payFrequencyLabel = paycheckConfig.frequency.displayName
+                payFrequencyLabel = paycheckConfig.frequency.displayName,
+                isWeeklyFrequency = paycheckConfig.frequency == PayFrequency.WEEKLY
             )
         )
     }

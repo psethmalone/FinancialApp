@@ -1145,6 +1145,64 @@ class PaycheckCalculatorTest {
         // 1200 + 90 + 460 + 290 = 2040
         assertEquals(2040.0, breakdown.totalGrossPay, 0.001)
     }
+
+    @Test
+    fun testMultiMonthOutlookUsesBaselinePayForFutureMonthsAndCalendarMonthCountsActualPaydays() {
+        val anchorFriday = LocalDate.of(2026, 10, 2) // 3-paycheck October: Oct 2, 16, 30
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            typicalTakeHomePay = 2000.0,
+            anchorPayDateEpochDay = anchorFriday.toEpochDay()
+        )
+        val today = LocalDate.of(2026, 10, 10)
+        // Month 0 has elevated takeHomePay (2600 including travel/OT); future Month 1 uses futureTakeHomePay (2000)
+        val month0 = PaycheckCalculator.calculateMultiMonthOutlook(
+            currentBalance = 1000.0,
+            bills = emptyList(),
+            debts = emptyList(),
+            config = config,
+            takeHomePay = 2600.0,
+            futureTakeHomePay = 2000.0,
+            targetMonthOffset = 0,
+            currentDate = today
+        )
+        val month1 = PaycheckCalculator.calculateMultiMonthOutlook(
+            currentBalance = 1000.0,
+            bills = emptyList(),
+            debts = emptyList(),
+            config = config,
+            takeHomePay = 2600.0,
+            futureTakeHomePay = 2000.0,
+            targetMonthOffset = 1,
+            currentDate = today
+        )
+        // Remaining paydays in Oct after Oct 10 = Oct 16 & Oct 30 -> 2 * 2600 = 5200
+        assertEquals(5200.0, month0.expectedInflows, 0.01)
+        // Nov 2026 has 2 bi-weekly paydays (Nov 13, Nov 27) * 2000 = 4000
+        assertEquals(4000.0, month1.expectedInflows, 0.01)
+
+        val breakdown = PaycheckCalculator.calculateBreakdown(
+            bills = emptyList(),
+            debts = emptyList(),
+            config = config,
+            currentDate = today,
+            currentTakeHomePay = 2000.0
+        )
+        val calendarSummary = PaycheckCalculator.calculateCycleFinancialSummary(
+            filterState = CycleFilterState(mode = CycleFilterMode.CALENDAR_MONTH),
+            paycheckConfig = config,
+            breakdown = breakdown,
+            alertConfig = SpendingAlertConfig(lowCushionThreshold = 250.0),
+            bills = emptyList(),
+            debts = emptyList(),
+            transactions = emptyList(),
+            paidOccurrenceTxIds = emptySet(),
+            currentDate = today,
+            availableBufferCushion = 500.0
+        )
+        // October 2026 has 3 paychecks -> 3 * 2000 = 6000 (not flat 2.167x)
+        assertEquals(6000.0, calendarSummary.expectedDeposit, 0.01)
+    }
 }
 
 

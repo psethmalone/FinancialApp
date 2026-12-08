@@ -33,13 +33,13 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.ui.dashboard.formatTimestamp
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
-import com.example.financehome.ui.transactions.TransactionDetailSheet
+import com.example.financehome.ui.transactions.TransactionDetailSheetHost
+import com.example.financehome.ui.transactions.TransactionsViewModel
 import kotlinx.coroutines.launch
 import java.text.NumberFormat
 import java.util.Locale
@@ -55,13 +55,13 @@ data class CategoryOption(
 val CATEGORY_OPTIONS = listOf(
     CategoryOption("Groceries", "🛒", defaultIsDiscretionary = false),
     CategoryOption("Food & Dining", "🍔", defaultIsDiscretionary = true),
-    CategoryOption("Coffee & Drinks", "☕", defaultIsDiscretionary = true),
-    CategoryOption("Rent / Housing", "🏠", defaultIsDiscretionary = false, isRent = true),
-    CategoryOption("Utilities & Bills", "💡", defaultIsDiscretionary = false),
-    CategoryOption("Gas & Transit", "🚗", defaultIsDiscretionary = false),
+    CategoryOption("Bills & Utilities", "💡", defaultIsDiscretionary = false),
+    CategoryOption("Rent/Mortgage", "🏠", defaultIsDiscretionary = false, isRent = true),
+    CategoryOption("Gas & Fuel", "⛽", defaultIsDiscretionary = false),
     CategoryOption("Entertainment", "🎬", defaultIsDiscretionary = true),
     CategoryOption("Shopping", "🛍️", defaultIsDiscretionary = true),
     CategoryOption("Health & Care", "💊", defaultIsDiscretionary = false),
+    CategoryOption("Transfers", "🔁", defaultIsDiscretionary = false),
     CategoryOption("Personal & Other", "📦", defaultIsDiscretionary = true)
 )
 
@@ -69,6 +69,7 @@ val CATEGORY_OPTIONS = listOf(
 @Composable
 fun SwipeCategorizeScreen(
     viewModel: SwipeCategorizeViewModel,
+    transactionsViewModel: TransactionsViewModel,
     onDone: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -169,47 +170,12 @@ fun SwipeCategorizeScreen(
         }
     }
 
-    if (selectedTransactionForReceipt != null) {
-        val currentTx = selectedTransactionForReceipt!!
-        val receiptItems by viewModel.getReceiptItems(currentTx.id).collectAsState(initial = emptyList<ReceiptItem>())
-        val isScanning by viewModel.isScanningReceipt.collectAsState()
-
-        TransactionDetailSheet(
-            transaction = currentTx,
-            receiptItems = receiptItems,
-            isScanning = isScanning,
-            currencyFormat = currencyFormat,
-            onDismiss = { selectedTransactionForReceipt = null },
-            onUpdateCategory = { newCategory ->
-                viewModel.updateTransactionCategory(currentTx, newCategory)
-                selectedTransactionForReceipt = null
-            },
-            onUpdateTransaction = { updatedTx ->
-                viewModel.updateTransactionDetails(updatedTx)
-                selectedTransactionForReceipt = updatedTx
-            },
-            onToggleDiscretionary = { isDisc ->
-                viewModel.toggleDiscretionary(currentTx, isDisc)
-                selectedTransactionForReceipt = selectedTransactionForReceipt?.copy(isDiscretionary = isDisc)
-            },
-            onDelete = {
-                viewModel.deleteTransaction(currentTx)
-                selectedTransactionForReceipt = null
-            },
-            onCreateCaptureUri = { viewModel.createReceiptCaptureFile() },
-            onSavePickedUri = { uri -> viewModel.savePickedImageToInternalStorage(uri) },
-            onAttachReceipt = { uriStr -> viewModel.attachReceipt(currentTx.id, uriStr) },
-            onAddItem = { item -> viewModel.addReceiptItem(item) },
-            onUpdateItem = { item -> viewModel.updateReceiptItem(item) },
-            onDeleteItem = { item -> viewModel.deleteReceiptItem(item) },
-            onRemoveReceipt = { viewModel.removeReceipt(currentTx.id) },
-            onToggleNoReceipt = {
-                val newNoReceipt = !currentTx.noReceiptNeeded
-                viewModel.markNoReceiptNeeded(currentTx.id, newNoReceipt)
-                selectedTransactionForReceipt = currentTx.copy(noReceiptNeeded = newNoReceipt)
-            }
-        )
-    }
+    TransactionDetailSheetHost(
+        transaction = selectedTransactionForReceipt,
+        viewModel = transactionsViewModel,
+        onDismiss = { selectedTransactionForReceipt = null },
+        onTransactionUpdated = { selectedTransactionForReceipt = it }
+    )
 }
 
 @Composable

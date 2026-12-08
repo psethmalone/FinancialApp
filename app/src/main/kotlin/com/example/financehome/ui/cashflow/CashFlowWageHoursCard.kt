@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.financehome.data.model.ShiftStatus
 import com.example.financehome.data.model.TimePunchEntity
+import kotlinx.coroutines.delay
 import com.example.financehome.domain.PayFrequency
 import com.example.financehome.domain.PayPeriodTravelCompensation
 import com.example.financehome.domain.PaycheckCalculator
@@ -82,11 +83,12 @@ fun CashFlowWageHoursCard(
 ) {
     val combinedGrossPayout = wageEstimate.grossPay + travelCompensation.totalExtraIncome
     val combinedNetPayout = wageEstimate.effectiveTakeHomePay + travelCompensation.totalExtraIncome
-    val workPeriod = remember(paycheckConfig) {
-        PaycheckCalculator.getActiveWorkPeriod(paycheckConfig)
+    val today = LocalDate.now()
+    val workPeriod = remember(paycheckConfig, today) {
+        PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, today)
     }
-    val todayWeekNumber = remember(workPeriod) {
-        workPeriod.weekNumberFor(LocalDate.now())
+    val todayWeekNumber = remember(workPeriod, today) {
+        workPeriod.weekNumberFor(today)
     }
     val periodFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
 
@@ -647,22 +649,40 @@ fun CashFlowHoursRow(
 ) {
     var workedText by remember { mutableStateOf(formatHoursField(hours)) }
     LaunchedEffect(hours) {
-        if (workedText.toDoubleOrNull() != hours) {
+        if (!workedText.endsWith(".") && workedText.toDoubleOrNull() != hours) {
             workedText = formatHoursField(hours)
+        }
+    }
+    LaunchedEffect(workedText) {
+        val parsed = workedText.toDoubleOrNull()?.takeIf { it >= 0.0 } ?: return@LaunchedEffect
+        if (kotlin.math.abs(parsed - hours) > 0.0001) {
+            delay(350L)
+            onDirectWorkedHoursChange(parsed)
         }
     }
 
     var holidayHoursText by remember { mutableStateOf(formatHoursField(holidayHours)) }
     LaunchedEffect(holidayHours) {
-        if (holidayHoursText.toDoubleOrNull() != holidayHours) {
+        if (!holidayHoursText.endsWith(".") && holidayHoursText.toDoubleOrNull() != holidayHours) {
             holidayHoursText = formatHoursField(holidayHours)
         }
     }
 
     var holidayBonusText by remember { mutableStateOf(formatHoursField(holidayBonusAmount)) }
     LaunchedEffect(holidayBonusAmount) {
-        if (holidayBonusText.toDoubleOrNull() != holidayBonusAmount) {
+        if (!holidayBonusText.endsWith(".") && holidayBonusText.toDoubleOrNull() != holidayBonusAmount) {
             holidayBonusText = formatHoursField(holidayBonusAmount)
+        }
+    }
+
+    LaunchedEffect(holidayHoursText, holidayBonusText) {
+        val holH = if (holidayHoursText.isBlank()) 0.0 else holidayHoursText.toDoubleOrNull()
+        val holB = if (holidayBonusText.isBlank()) 0.0 else holidayBonusText.toDoubleOrNull()
+        if (holH != null && holH >= 0.0 && holB != null && holB >= 0.0) {
+            if (kotlin.math.abs(holH - holidayHours) > 0.0001 || kotlin.math.abs(holB - holidayBonusAmount) > 0.0001) {
+                delay(350L)
+                onHolidayInputsChange(holH, holB)
+            }
         }
     }
 
@@ -797,12 +817,7 @@ fun CashFlowHoursRow(
             ) {
                 OutlinedTextField(
                     value = workedText,
-                    onValueChange = { raw ->
-                        workedText = raw
-                        raw.toDoubleOrNull()?.let { parsed ->
-                            if (parsed >= 0.0) onDirectWorkedHoursChange(parsed)
-                        }
-                    },
+                    onValueChange = { workedText = it },
                     label = { Text("Worked Hrs") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -810,14 +825,7 @@ fun CashFlowHoursRow(
                 )
                 OutlinedTextField(
                     value = holidayHoursText,
-                    onValueChange = { raw ->
-                        holidayHoursText = raw
-                        raw.toDoubleOrNull()?.let { parsed ->
-                            if (parsed >= 0.0) {
-                                onHolidayInputsChange(parsed, holidayBonusText.toDoubleOrNull() ?: holidayBonusAmount)
-                            }
-                        }
-                    },
+                    onValueChange = { holidayHoursText = it },
                     label = { Text("Holiday Hrs") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
@@ -825,14 +833,7 @@ fun CashFlowHoursRow(
                 )
                 OutlinedTextField(
                     value = holidayBonusText,
-                    onValueChange = { raw ->
-                        holidayBonusText = raw
-                        raw.toDoubleOrNull()?.let { parsed ->
-                            if (parsed >= 0.0) {
-                                onHolidayInputsChange(holidayHoursText.toDoubleOrNull() ?: holidayHours, parsed)
-                            }
-                        }
-                    },
+                    onValueChange = { holidayBonusText = it },
                     label = { Text("Hol Bonus ($)") },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),

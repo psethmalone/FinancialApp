@@ -177,7 +177,8 @@ class AppUpdateRepository @Inject constructor(
                 val tagName = redirectLocation.substringAfterLast("/")
                 val remoteVersionName = tagName.removePrefix("v").removePrefix("V")
                 val isNewer = VersionComparator.isRemoteNewer(remoteVersionName, BuildConfig.VERSION_NAME)
-                val downloadUrl = "https://github.com/$cleanRepo/releases/download/$tagName/app-debug.apk"
+                val downloadUrl = resolveExpandedAssetApkUrl(cleanRepo, tagName)
+                    ?: "https://github.com/$cleanRepo/releases/download/$tagName/app-debug.apk"
                 return Result.success(
                     AppUpdateInfo(
                         versionName = remoteVersionName,
@@ -192,6 +193,27 @@ class AppUpdateRepository @Inject constructor(
             return Result.failure(Exception("Could not query latest release from GitHub (status ${response.code})."))
         } catch (e: Exception) {
             return Result.failure(e)
+        }
+    }
+
+    private fun resolveExpandedAssetApkUrl(cleanRepo: String, tagName: String): String? {
+        return try {
+            val assetsUrl = "https://github.com/$cleanRepo/releases/expanded_assets/$tagName"
+            val req = Request.Builder()
+                .url(assetsUrl)
+                .addHeader("User-Agent", "FinanceHome-Android-App")
+                .build()
+            val resp = okHttpClient.newCall(req).execute()
+            if (!resp.isSuccessful) return null
+            val html = resp.body?.string() ?: return null
+            val apkHref = Regex("""href="([^"]*?/releases/download/[^"]+?\.apk)"""", RegexOption.IGNORE_CASE)
+                .find(html)
+                ?.groupValues
+                ?.getOrNull(1)
+                ?: return null
+            if (apkHref.startsWith("http")) apkHref else "https://github.com$apkHref"
+        } catch (_: Exception) {
+            null
         }
     }
 

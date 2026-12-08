@@ -119,16 +119,28 @@ fun CsvImportScreen(
                 }
 
                 is CsvImportState.Preview -> {
-                    Text(
-                        text = "Found ${s.totalRows} transactions. Preview:",
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = "Found ${s.totalRows} new transactions to import",
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        )
+                        if (s.duplicateCount > 0 || s.skippedRowCount > 0) {
+                            Text(
+                                text = listOfNotNull(
+                                    s.duplicateCount.takeIf { it > 0 }?.let { "$it duplicate(s) skipped" },
+                                    s.skippedRowCount.takeIf { it > 0 }?.let { "$it invalid/empty row(s) skipped" }
+                                ).joinToString(" • "),
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
 
                     LazyColumn(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(parsedRows.take(30)) { row ->
+                        items(parsedRows) { row ->
                             Card(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(10.dp),

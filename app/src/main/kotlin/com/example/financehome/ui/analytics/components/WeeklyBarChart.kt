@@ -1,12 +1,17 @@
 package com.example.financehome.ui.analytics.components
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -17,6 +22,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.financehome.domain.WeeklyBarData
 import java.text.NumberFormat
+import java.util.Locale
 
 @Composable
 fun WeeklyBarChart(
@@ -34,6 +40,8 @@ fun WeeklyBarChart(
         return
     }
 
+    var selectedBarIndex by remember(weeklyBars) { mutableStateOf<Int?>(null) }
+    val selectedBar = selectedBarIndex?.let { weeklyBars.getOrNull(it) }
     val maxSpend = weeklyBars.maxOfOrNull { it.spending } ?: 1.0
     val ceiling = maxOf(maxSpend, averageWeeklySpend * 1.25, 10.0)
 
@@ -61,6 +69,34 @@ fun WeeklyBarChart(
                     color = MaterialTheme.colorScheme.onSecondaryContainer,
                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
                 )
+            }
+        }
+
+        if (selectedBar != null) {
+            val diff = selectedBar.spending - averageWeeklySpend
+            val diffPrefix = if (diff >= 0) "+" else "-"
+            Surface(
+                shape = RoundedCornerShape(8.dp),
+                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 10.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "${selectedBar.weekLabel}: ${currencyFormat.format(selectedBar.spending)}",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "$diffPrefix${currencyFormat.format(kotlin.math.abs(diff))} vs avg",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
             }
         }
 
@@ -92,23 +128,29 @@ fun WeeklyBarChart(
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.Bottom
             ) {
-                weeklyBars.forEach { bar ->
+                weeklyBars.forEachIndexed { idx, bar ->
                     val fraction = (bar.spending / ceiling).toFloat().coerceIn(0.02f, 1f)
                     val barHeight = (fraction * 120).dp
+                    val isSelected = selectedBarIndex == idx
 
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.Bottom,
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable {
+                                selectedBarIndex = if (isSelected) null else idx
+                            }
                     ) {
                         // Amount above bar
                         Text(
-                            text = if (bar.spending > 0) String.format("$%.0f", bar.spending) else "$0",
+                            text = if (bar.spending > 0) String.format(Locale.US, "$%.0f", bar.spending) else "$0",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontSize = 10.sp,
-                                fontWeight = if (bar.isCurrentWeek) FontWeight.Bold else FontWeight.Normal
+                                fontWeight = if (bar.isCurrentWeek || isSelected) FontWeight.Bold else FontWeight.Normal
                             ),
-                            color = if (bar.isCurrentWeek) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (bar.isCurrentWeek || isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
                         )
 
                         Spacer(modifier = Modifier.height(4.dp))
@@ -120,10 +162,10 @@ fun WeeklyBarChart(
                                 .height(barHeight)
                                 .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
                                 .background(
-                                    if (bar.isCurrentWeek) {
-                                        MaterialTheme.colorScheme.primary
-                                    } else {
-                                        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                                    when {
+                                        isSelected -> MaterialTheme.colorScheme.tertiary
+                                        bar.isCurrentWeek -> MaterialTheme.colorScheme.primary
+                                        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
                                     }
                                 )
                         )

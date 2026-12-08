@@ -44,7 +44,6 @@ import com.example.financehome.ui.onboarding.OnboardingScreen
 import com.example.financehome.ui.onboarding.OnboardingViewModel
 import com.example.financehome.ui.transactions.AddTransactionScreen
 import com.example.financehome.ui.transactions.TransactionDetailSheetHost
-import com.example.financehome.ui.transactions.TransactionsScreen
 import com.example.financehome.ui.transactions.TransactionsUiEvent
 import com.example.financehome.ui.transactions.TransactionsViewModel
 import com.example.financehome.ui.travel.TravelScreen
@@ -62,6 +61,8 @@ enum class MainTab(val label: String, val icon: ImageVector) {
 fun AppNavigation(
     pendingTransactionId: String? = null,
     onClearPendingTransaction: () -> Unit = {},
+    pendingOpenReceiptCapture: Boolean = false,
+    onClearOpenReceiptCapture: () -> Unit = {},
     initialTabName: String? = null,
     onClearInitialTab: () -> Unit = {},
     modifier: Modifier = Modifier
@@ -109,6 +110,7 @@ fun AppNavigation(
             .distinct()
     }
     var deepLinkedTransaction by remember { mutableStateOf<Transaction?>(null) }
+    var deepLinkedOpenReceiptCapture by remember { mutableStateOf(false) }
 
     fun clearSubScreens() {
         showAddTransactionScreen = false
@@ -160,13 +162,17 @@ fun AppNavigation(
     }
 
     // Handle deep link from notification
-    LaunchedEffect(pendingTransactionId, allTransactions) {
+    LaunchedEffect(pendingTransactionId, pendingOpenReceiptCapture, allTransactions) {
         if (!pendingTransactionId.isNullOrBlank()) {
             val match = allTransactions.firstOrNull { it.id == pendingTransactionId }
             if (match != null) {
                 clearSubScreens()
                 deepLinkedTransaction = match
+                deepLinkedOpenReceiptCapture = pendingOpenReceiptCapture
                 onClearPendingTransaction()
+                if (pendingOpenReceiptCapture) {
+                    onClearOpenReceiptCapture()
+                }
             }
         }
     }
@@ -232,6 +238,7 @@ fun AppNavigation(
         showSwipeCategorizeScreen -> {
             SwipeCategorizeScreen(
                 viewModel = swipeCategorizeViewModel,
+                transactionsViewModel = transactionsViewModel,
                 onDone = { showSwipeCategorizeScreen = false }
             )
         }
@@ -271,7 +278,12 @@ fun AppNavigation(
                         MainTab.values().forEach { tab ->
                             NavigationBarItem(
                                 selected = selectedTab == tab,
-                                onClick = { selectedTab = tab },
+                                onClick = {
+                                    if (tab == MainTab.CASH_FLOW) {
+                                        initialCashFlowTab = CashFlowScreenTab.CASH_FLOW
+                                    }
+                                    selectedTab = tab
+                                },
                                 icon = { Icon(tab.icon, contentDescription = tab.label) },
                                 label = { Text(tab.label) }
                             )
@@ -337,6 +349,7 @@ fun AppNavigation(
                                     showOnboardingScreen = true
                                 },
                                 onDataReset = {
+                                    onboardingViewModel.resetForFreshOnboarding()
                                     hasCompletedOnboarding = false
                                     selectedTab = MainTab.DASHBOARD
                                 }
@@ -351,7 +364,12 @@ fun AppNavigation(
     TransactionDetailSheetHost(
         transaction = deepLinkedTransaction,
         viewModel = transactionsViewModel,
-        onDismiss = { deepLinkedTransaction = null },
+        initialOpenReceiptCapture = deepLinkedOpenReceiptCapture,
+        onClearReceiptCapture = { deepLinkedOpenReceiptCapture = false },
+        onDismiss = {
+            deepLinkedTransaction = null
+            deepLinkedOpenReceiptCapture = false
+        },
         onTransactionUpdated = { deepLinkedTransaction = it }
     )
 }

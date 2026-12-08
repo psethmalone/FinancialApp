@@ -271,7 +271,8 @@ fun BillCardItem(
     onTogglePaid: () -> Unit,
     onPayBill: () -> Unit,
     onEdit: () -> Unit,
-    onDelete: () -> Unit
+    onDelete: () -> Unit,
+    onUndoLastPaid: (() -> Unit)? = null
 ) {
     val bill = status.bill
     val isPaid = status.isPaidThisCycle
@@ -381,6 +382,16 @@ fun BillCardItem(
                         onTogglePaid()
                     }
                 )
+                if (status.lastSettledDate != null && onUndoLastPaid != null) {
+                    DropdownMenuItem(
+                        text = { Text("Undo Paid (${status.lastSettledDate.format(shortFormatter)})") },
+                        leadingIcon = { Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null) },
+                        onClick = {
+                            closeMenu()
+                            onUndoLastPaid()
+                        }
+                    )
+                }
             }
             DropdownMenuItem(
                 text = { Text("Details & History") },

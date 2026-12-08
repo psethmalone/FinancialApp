@@ -15,12 +15,15 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.domain.CycleFilterMode
 import com.example.financehome.domain.ObligationType
+import com.example.financehome.domain.UpcomingObligationItem
 import com.example.financehome.ui.debts.DebtsCashFlowUiEvent
 import com.example.financehome.ui.debts.DebtsViewModel
+import com.example.financehome.ui.debts.PayDebtDialog
 import com.example.financehome.ui.settings.SpendingThresholdDialog
 import com.example.financehome.ui.transactions.TransactionDetailSheetHost
 import com.example.financehome.ui.transactions.TransactionsContent
@@ -69,6 +72,19 @@ fun CashFlowScreen(
     var showCustomDateRangePicker by remember { mutableStateOf(false) }
     var showCycleFilterMenu by remember { mutableStateOf(false) }
     var showTopBarEditMenu by remember { mutableStateOf(false) }
+    var payingDebtTarget by remember { mutableStateOf<Pair<Debt, LocalDate?>?>(null) }
+
+    val handleObligationTap: (UpcomingObligationItem) -> Unit = { item ->
+        if (item.type == ObligationType.BILL && item.originalBill != null) {
+            viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.originalBill, item.dueDate))
+        } else if (item.type == ObligationType.DEBT && item.originalDebt != null) {
+            if (item.isPaid) {
+                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.originalDebt, item.dueDate))
+            } else {
+                payingDebtTarget = item.originalDebt to item.dueDate
+            }
+        }
+    }
 
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
 
@@ -322,15 +338,13 @@ fun CashFlowScreen(
                                     viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(bill, date))
                                 },
                                 onToggleDebtPaid = { debt, date ->
-                                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(debt, date))
-                                },
-                                onToggleObligationPaid = { item ->
-                                    if (item.type == ObligationType.BILL && item.originalBill != null) {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.originalBill, item.dueDate))
-                                    } else if (item.type == ObligationType.DEBT && item.originalDebt != null) {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.originalDebt, item.dueDate))
+                                    if (debt.isPaidForDate(date, LocalDate.now())) {
+                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(debt, date))
+                                    } else {
+                                        payingDebtTarget = debt to date
                                     }
-                                }
+                                },
+                                onToggleObligationPaid = handleObligationTap
                             )
                         }
 
@@ -339,13 +353,7 @@ fun CashFlowScreen(
                             CashFlowCycleObligationsCard(
                                 breakdown = uiState.paycheckBreakdown,
                                 currencyFormat = currencyFormat,
-                                onToggleObligationPaid = { item ->
-                                    if (item.type == ObligationType.BILL && item.originalBill != null) {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.originalBill, item.dueDate))
-                                    } else if (item.type == ObligationType.DEBT && item.originalDebt != null) {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.originalDebt, item.dueDate))
-                                    }
-                                },
+                                onToggleObligationPaid = handleObligationTap,
                                 onManageAllObligations = onNavigateToDebts
                             )
                         }
@@ -477,13 +485,7 @@ fun CashFlowScreen(
             spendingAlertConfig = uiState.spendingAlertConfig,
             travelExtraIncluded = uiState.travelExtraIncomeIncluded,
             onTransactionClick = { selectedTransactionForEdit = it },
-            onToggleObligationPaid = { item ->
-                if (item.type == ObligationType.BILL && item.originalBill != null) {
-                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.originalBill, item.dueDate))
-                } else if (item.type == ObligationType.DEBT && item.originalDebt != null) {
-                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.originalDebt, item.dueDate))
-                }
-            },
+            onToggleObligationPaid = handleObligationTap,
             onConfigureThreshold = {
                 showSafeToSpendBreakdown = false
                 showSpendingThresholdDialog = true
@@ -576,6 +578,18 @@ fun CashFlowScreen(
             },
             onDismissNotification = { id ->
                 viewModel.onEvent(DebtsCashFlowUiEvent.ResolveUnrecognizedNotification(id))
+            }
+        )
+    }
+
+    payingDebtTarget?.let { (debt, targetDate) ->
+        PayDebtDialog(
+            debt = debt,
+            currencyFormat = currencyFormat,
+            onDismiss = { payingDebtTarget = null },
+            onConfirmPayment = { amount ->
+                viewModel.onEvent(DebtsCashFlowUiEvent.PayDebt(debt, amount, targetDate))
+                payingDebtTarget = null
             }
         )
     }

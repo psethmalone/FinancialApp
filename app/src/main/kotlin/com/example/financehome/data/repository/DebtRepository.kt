@@ -162,4 +162,76 @@ class DebtRepository @Inject constructor(
             )
         )
     }
+
+    /**
+     * Reverts a linked debt payment transaction on unlink or delete, restoring [currentBalance]
+     * and rolling back cycle settlement metadata unless another remaining payment settles it.
+     */
+    suspend fun revertDebtPayment(
+        debtId: String,
+        amount: Double,
+        revertedTxId: String,
+        revertedTimestampMillis: Long,
+        remainingLinkedDebits: List<com.example.financehome.data.model.Transaction>,
+        currentDate: java.time.LocalDate = java.time.LocalDate.now()
+    ) {
+        val debt = debtDao.getDebtById(debtId) ?: return
+        val remainingOthers = remainingLinkedDebits.filter { it.id != revertedTxId }
+        val maxCap = maxOf(debt.originalBalance, debt.currentBalance)
+        val restoredBalance = if (maxCap > 0.0) {
+            minOf(maxCap, debt.currentBalance + maxOf(0.0, amount))
+        } else {
+            debt.currentBalance + maxOf(0.0, amount)
+        }
+        val zone = java.time.ZoneId.systemDefault()
+        val revertedDate = java.time.Instant.ofEpochMilli(revertedTimestampMillis).atZone(zone).toLocalDate()
+        val revertedNearestDue = ObligationTransactionSyncHelper.findNearestDueDate(revertedDate, debt.dueDayOfMonth)
+
+        val remainingLatestDate = remainingOthers.maxOfOrNull { it.timestampMillis }?.let { ms ->
+            java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
+        }
+        val stillPaidSameDue = remainingOthers.any { other ->
+            val d = java.time.Instant.ofEpochMilli(other.timestampMillis).atZone(zone).toLocalDate()
+            ObligationTransactionSyncHelper.findNearestDueDate(d, debt.dueDayOfMonth) == revertedNearestDue
+        }
+
+        val lastSettledDate = debt.lastSettledDateEpochDay?.let { java.time.LocalDate.ofEpochDay(it) }
+        val nextDueDate = debt.getEffectiveNextDueDate(currentDate)
+        val thisMonthDue = currentDate.withDayOfMonth(minOf(debt.dueDayOfMonth.coerceIn(1, 31), currentDate.lengthOfMonth()))
+
+        val updatedLastSettled: Long?
+        val updatedNextDue: Long
+        val updatedIsPaidThisMonth: Boolean
+        val updatedTimestamp: Long?
+
+        if (!stillPaidSameDue && lastSettledDate != null && lastSettledDate == revertedNearestDue) {
+            val fallbackSettled = remainingLatestDate?.let {
+                ObligationTransactionSyncHelper.findNearestDueDate(it, debt.dueDayOfMonth)
+            }
+            updatedLastSettled = fallbackSettled?.toEpochDay()
+            updatedNextDue = minOf(revertedNearestDue, nextDueDate).toEpochDay()
+            updatedIsPaidThisMonth = fallbackSettled == thisMonthDue
+            updatedTimestamp = remainingOthers.maxOfOrNull { it.timestampMillis }
+        } else if (!stillPaidSameDue && lastSettledDate == null && debt.isPaidThisMonth && revertedNearestDue == thisMonthDue) {
+            updatedLastSettled = null
+            updatedNextDue = debt.nextDueDateEpochDay
+            updatedIsPaidThisMonth = false
+            updatedTimestamp = remainingOthers.maxOfOrNull { it.timestampMillis }
+        } else {
+            updatedLastSettled = debt.lastSettledDateEpochDay
+            updatedNextDue = debt.nextDueDateEpochDay
+            updatedIsPaidThisMonth = debt.isPaidThisMonth
+            updatedTimestamp = debt.lastPaidTimestampMillis
+        }
+
+        debtDao.updateDebt(
+            debt.copy(
+                currentBalance = restoredBalance,
+                nextDueDateEpochDay = updatedNextDue,
+                lastSettledDateEpochDay = updatedLastSettled,
+                isPaidThisMonth = updatedIsPaidThisMonth,
+                lastPaidTimestampMillis = updatedTimestamp
+            )
+        )
+    }
 }

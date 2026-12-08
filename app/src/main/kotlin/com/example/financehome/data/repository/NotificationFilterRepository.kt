@@ -32,6 +32,7 @@ class NotificationFilterRepository @Inject constructor(
 
     companion object {
         private const val KEY_MONITORED_PACKAGES = "monitored_packages"
+        private const val KEY_DISABLED_PACKAGES = "disabled_packages"
         private const val KEY_SMS_ENABLED = "sms_enabled"
         private const val KEY_SMS_KEYWORDS = "sms_keywords"
         private const val KEY_REQUIRE_DOLLAR_SMS = "require_dollar_sms"
@@ -144,8 +145,13 @@ class NotificationFilterRepository @Inject constructor(
         )
     }
 
+    private fun loadDisabledPackages(): Set<String> =
+        prefs.getStringSet(KEY_DISABLED_PACKAGES, emptySet())?.toSet() ?: emptySet()
+
     fun isPackageMonitored(packageName: String): Boolean {
         val current = _config.value
+        val disabled = loadDisabledPackages()
+        if (disabled.contains(packageName)) return false
         if (current.monitoredPackages.contains(packageName)) return true
         if (current.isSmsEnabled && isSmsApp(packageName)) return true
         if (packageName.contains("cash", ignoreCase = true) ||
@@ -171,22 +177,21 @@ class NotificationFilterRepository @Inject constructor(
     }
 
     fun togglePackageMonitored(packageName: String) {
-        val current = _config.value.monitoredPackages.toMutableSet()
-        if (current.contains(packageName)) {
-            current.remove(packageName)
-        } else {
-            current.add(packageName)
-        }
-        savePackages(current)
+        val currentlyEnabled = _config.value.monitoredPackages.contains(packageName)
+        setPackageMonitored(packageName, !currentlyEnabled)
     }
 
     fun setPackageMonitored(packageName: String, enabled: Boolean) {
         val current = _config.value.monitoredPackages.toMutableSet()
+        val disabled = loadDisabledPackages().toMutableSet()
         if (enabled) {
             current.add(packageName)
+            disabled.remove(packageName)
         } else {
             current.remove(packageName)
+            disabled.add(packageName)
         }
+        prefs.edit().putStringSet(KEY_DISABLED_PACKAGES, disabled).apply()
         savePackages(current)
     }
 
@@ -230,6 +235,7 @@ class NotificationFilterRepository @Inject constructor(
     }
 
     fun resetToDefaults() {
+        prefs.edit().remove(KEY_DISABLED_PACKAGES).apply()
         saveFullConfig(
             NotificationFilterConfig(
                 monitoredPackages = DEFAULT_MONITORED_PACKAGES,

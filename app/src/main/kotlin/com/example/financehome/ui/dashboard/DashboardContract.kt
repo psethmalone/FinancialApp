@@ -14,7 +14,6 @@ import com.example.financehome.domain.AnalyticsEngine
 import com.example.financehome.domain.AnalyticsPeriod
 import com.example.financehome.domain.AnalyticsReport
 import com.example.financehome.domain.HomeModuleType
-import com.example.financehome.domain.HomeViewMode
 import com.example.financehome.domain.LiveCashBufferState
 import com.example.financehome.domain.OutlookStatusLevel
 import com.example.financehome.domain.SafeToSpendStatus
@@ -42,7 +41,6 @@ data class DashboardUiState(
     val currentCashBalance: Double = 0.0,
     val cashBufferState: LiveCashBufferState = LiveCashBufferState(),
     val homeModules: List<HomeModuleType> = HomeModuleType.defaultOrder(),
-    val homeViewMode: HomeViewMode = HomeViewMode.DAILY,
     val safeToSpendStatus: SafeToSpendStatus = SafeToSpendStatus.empty(),
     val monthlyOutlook: DashboardMonthlyOutlook = DashboardMonthlyOutlook(
         selectedYearMonth = YearMonth.now(),
@@ -76,7 +74,6 @@ data class DashboardUiState(
     val totalDebt: Double = 0.0,
     val showMissingReceiptsBanner: Boolean = true,
     val transactionsMissingReceipts: List<Transaction> = emptyList(),
-    val netPosition: Double = 0.0,
     val selectedPeriod: AnalyticsPeriod = AnalyticsPeriod.THIS_MONTH,
     val analyticsReport: AnalyticsReport = AnalyticsEngine.generateReport(emptyList(), AnalyticsPeriod.THIS_MONTH),
     val isScanningReceipt: Boolean = false,
@@ -92,11 +89,12 @@ sealed interface DashboardUiEvent {
     data class MoveHomeModuleDown(val type: HomeModuleType) : DashboardUiEvent
     data class MoveHomeModule(val fromIndex: Int, val toIndex: Int) : DashboardUiEvent
     data object ResetHomeModules : DashboardUiEvent
-    data class SetHomeViewMode(val mode: HomeViewMode) : DashboardUiEvent
     data class UpdateCurrentCashBalance(val balance: Double) : DashboardUiEvent
     data class SelectMonthOffset(val offset: Int) : DashboardUiEvent
     data class ToggleBillPaid(val bill: Bill, val targetDate: LocalDate? = null) : DashboardUiEvent
     data class ToggleDebtPaid(val debt: Debt, val targetDate: LocalDate? = null) : DashboardUiEvent
+    data class PayDebt(val debt: Debt, val paymentAmount: Double, val targetDate: LocalDate? = null) : DashboardUiEvent
+    data class SetAnalyticsActive(val active: Boolean) : DashboardUiEvent
     data class UpdateSpendingAlertConfig(val config: SpendingAlertConfig) : DashboardUiEvent
     data object SendTestSpendingAlert : DashboardUiEvent
     data class SetAnalyticsPeriod(val period: AnalyticsPeriod) : DashboardUiEvent

@@ -51,6 +51,10 @@ class PortfolioRepositoryTest {
             tradesList.add(trade)
         }
 
+        override suspend fun insertTrades(trades: List<PortfolioTrade>) {
+            tradesList.addAll(trades)
+        }
+
         override suspend fun deleteTrade(trade: PortfolioTrade) {
             tradesList.remove(trade)
         }

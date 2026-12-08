@@ -42,7 +42,8 @@ fun BillDetailBottomSheet(
     onPayBill: () -> Unit,
     onTogglePaid: () -> Unit,
     onEditBill: () -> Unit,
-    onDeleteBill: () -> Unit
+    onDeleteBill: () -> Unit,
+    onUndoLastPaid: (() -> Unit)? = null
 ) {
     val bill = status.bill
     val fullDateFormatter = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
@@ -259,6 +260,17 @@ fun BillDetailBottomSheet(
                         Icon(Icons.Default.Payment, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(6.dp))
                         Text("Pay Bill")
+                    }
+                    if (status.lastSettledDate != null && onUndoLastPaid != null) {
+                        FilledTonalButton(
+                            onClick = onUndoLastPaid,
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp)
+                        ) {
+                            Icon(Icons.AutoMirrored.Filled.Undo, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Undo ${status.lastSettledDate.format(shortDateFormatter)}", maxLines = 1, softWrap = false)
+                        }
                     }
                 }
                 OutlinedButton(

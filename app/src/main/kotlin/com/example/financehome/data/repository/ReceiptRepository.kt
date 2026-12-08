@@ -58,12 +58,22 @@ class ReceiptRepository @Inject constructor(
     suspend fun savePickedImageToInternalStorage(sourceUri: Uri): String = withContext(Dispatchers.IO) {
         val dir = File(context.filesDir, "receipts").apply { if (!exists()) mkdirs() }
         val destFile = File(dir, "receipt_${UUID.randomUUID()}.jpg")
-        context.contentResolver.openInputStream(sourceUri)?.use { input ->
-            FileOutputStream(destFile).use { output ->
-                input.copyTo(output)
+        try {
+            val input = context.contentResolver.openInputStream(sourceUri)
+                ?: throw IllegalStateException("Unable to open selected image stream")
+            input.use { stream ->
+                FileOutputStream(destFile).use { output ->
+                    stream.copyTo(output)
+                }
             }
+            if (!destFile.exists() || destFile.length() == 0L) {
+                throw IllegalStateException("Selected image file was empty")
+            }
+            destFile.toURI().toString()
+        } catch (e: Exception) {
+            if (destFile.exists()) destFile.delete()
+            throw e
         }
-        destFile.toURI().toString()
     }
 
     /**

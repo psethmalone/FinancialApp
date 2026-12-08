@@ -272,7 +272,7 @@ class DebtsViewModel @Inject constructor(
                 currentDate = currentDate
             )
             val cycleStartMs = payPeriodRange.startDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
-            val cycleEndMs = payPeriodRange.endDate.atTime(23, 59, 59).atZone(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val cycleEndMs = payPeriodRange.endDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
             val paidOccurrenceTxIds = ob.occurrences.mapNotNull { it.matchedTransactionId }.toSet()
 
             val cycleTxs = allTxs.filter { it.timestampMillis in cycleStartMs until cycleEndMs }
@@ -305,7 +305,9 @@ class DebtsViewModel @Inject constructor(
                 transactions = allTxs,
                 paidOccurrenceTxIds = paidOccurrenceTxIds,
                 currentDate = currentDate,
-                wageEstimate = wageEst
+                wageEstimate = wageEst,
+                occurrences = ob.occurrences,
+                availableBufferCushion = bufferCushion
             )
 
             val scenarioItems = scenCtrl.first ?: buildDefaultScenarioItems(ob.bills, ob.debts)
@@ -426,7 +428,7 @@ class DebtsViewModel @Inject constructor(
             is DebtsCashFlowUiEvent.DeleteDebt -> viewModelScope.launch { debtRepo.deleteDebt(event.debt) }
             is DebtsCashFlowUiEvent.ToggleDebtPaid -> viewModelScope.launch { debtRepo.toggleDebtPaid(event.debt, event.targetDate) }
             is DebtsCashFlowUiEvent.EditDebt -> editDebtInternal(event)
-            is DebtsCashFlowUiEvent.PayDebt -> payDebtInternal(event.debt, event.paymentAmount)
+            is DebtsCashFlowUiEvent.PayDebt -> payDebtInternal(event.debt, event.paymentAmount, event.targetDate)
             is DebtsCashFlowUiEvent.AddBill -> viewModelScope.launch {
                 billRepo.addBill(
                     name = event.name,
@@ -457,14 +459,19 @@ class DebtsViewModel @Inject constructor(
                 }
             }
             is DebtsCashFlowUiEvent.UpdateWageConfig -> viewModelScope.launch { wageRepo.saveWageConfig(event.config) }
-            is DebtsCashFlowUiEvent.SetHours -> wageRepo.setHours(event.week1, event.week2)
+            is DebtsCashFlowUiEvent.SetHours -> {
+                wageRepo.setHours(event.week1, event.week2)
+                viewModelScope.launch { wageRepo.persistActiveWageSnapshot() }
+            }
             is DebtsCashFlowUiEvent.AdjustWeek1Hours -> {
                 val cfg = wageRepo.wageConfig.value
                 wageRepo.setHours(cfg.week1Hours + event.delta, cfg.week2Hours)
+                viewModelScope.launch { wageRepo.persistActiveWageSnapshot() }
             }
             is DebtsCashFlowUiEvent.AdjustWeek2Hours -> {
                 val cfg = wageRepo.wageConfig.value
                 wageRepo.setHours(cfg.week1Hours, cfg.week2Hours + event.delta)
+                viewModelScope.launch { wageRepo.persistActiveWageSnapshot() }
             }
             is DebtsCashFlowUiEvent.SetWeekHoursDirect -> {
                 val cfg = wageRepo.wageConfig.value
@@ -474,6 +481,7 @@ class DebtsViewModel @Inject constructor(
                 } else {
                     wageRepo.setHours(cfg.week1Hours, clamped)
                 }
+                viewModelScope.launch { wageRepo.persistActiveWageSnapshot() }
             }
             is DebtsCashFlowUiEvent.SetWeekHolidayInputs -> {
                 if (event.weekNumber == 1) {
@@ -487,6 +495,7 @@ class DebtsViewModel @Inject constructor(
                         week2HolidayBonusAmount = event.holidayBonusAmount
                     )
                 }
+                viewModelScope.launch { wageRepo.persistActiveWageSnapshot() }
             }
             DebtsCashFlowUiEvent.AdvanceShiftPunch -> viewModelScope.launch {
                 wageRepo.advanceShiftPunch(billRepo.paycheckConfig.value)
@@ -664,9 +673,9 @@ class DebtsViewModel @Inject constructor(
         }
     }
 
-    private fun payDebtInternal(debt: Debt, paymentAmount: Double) {
+    private fun payDebtInternal(debt: Debt, paymentAmount: Double, targetDate: java.time.LocalDate? = null) {
         viewModelScope.launch {
-            debtRepo.payDebt(debt.id, paymentAmount)
+            debtRepo.payDebt(debt.id, paymentAmount, targetDate = targetDate)
             val isExtra = paymentAmount > debt.minimumPayment
             val extraFormatted = String.format(Locale.US, "%.2f", paymentAmount - debt.minimumPayment)
             val note = if (isExtra) "Debt Payment ($${extraFormatted} extra)" else "Debt Minimum Payment"

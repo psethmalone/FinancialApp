@@ -469,7 +469,7 @@ object WidgetRenderer {
             tc.todayWorkedHours,
             tc.cycleWorkedHours
         )
-        val weekSyncSummary = if (tc.payFrequencyLabel.equals("Weekly", ignoreCase = true)) {
+        val weekSyncSummary = if (tc.isWeeklyFrequency || tc.payFrequencyLabel.startsWith("Weekly", ignoreCase = true)) {
             String.format(Locale.US, "W1 synced: %.1fh", tc.week1Hours)
         } else {
             String.format(Locale.US, "W1: %.1fh • W2: %.1fh synced", tc.week1Hours, tc.week2Hours)

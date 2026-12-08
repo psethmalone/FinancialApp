@@ -138,5 +138,8 @@ class TransactionRepository @Inject constructor(
         return transactionDao.updateTransactionLinks(id, billId, debtId, isDiscretionary, noReceiptNeeded)
     }
 
+    suspend fun getTransactionsForDebt(debtId: String): List<Transaction> =
+        transactionDao.getTransactionsForDebt(debtId)
+
     suspend fun getTransactionById(id: String): Transaction? = transactionDao.getTransactionById(id)
 }

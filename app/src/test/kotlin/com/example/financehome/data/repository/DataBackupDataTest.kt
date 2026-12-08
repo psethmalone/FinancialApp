@@ -172,4 +172,43 @@ class DataBackupDataTest {
         assertEquals("Chicago", restored.travelInfoRecords.firstOrNull()?.tripName)
         assertEquals("412", restored.travelInfoRecords.firstOrNull()?.yardNumber)
     }
+
+    @Test
+    fun testAppBackupData_extendedTablesAndGoalsRoundTrip() {
+        val original = AppBackupData(
+            version = 2,
+            payoffStrategy = "SNOWBALL",
+            extraPayoffBudget = 250.0,
+            emergencyFundGoal = 7500.0,
+            requireDollarSignForSms = false,
+            receiptFilesBase64 = mapOf("receipt_1.jpg" to "AQIDBA=="),
+            receiptItems = listOf(
+                com.example.financehome.data.model.ReceiptItem(
+                    id = "ri-1",
+                    transactionId = "tx-1",
+                    name = "Organic Milk",
+                    price = 4.29,
+                    quantity = 1.0
+                )
+            ),
+            billOccurrences = listOf(
+                com.example.financehome.data.model.BillOccurrenceEntity(
+                    billId = "bill-1",
+                    dueDateEpochDay = 20000L,
+                    isPaid = true,
+                    paidDateEpochDay = 20000L,
+                    amount = 115.0
+                )
+            )
+        )
+        val restored = gson.fromJson(gson.toJson(original), AppBackupData::class.java)
+        assertEquals(2, restored.version)
+        assertEquals("SNOWBALL", restored.payoffStrategy)
+        assertEquals(250.0, restored.extraPayoffBudget ?: 0.0, 0.01)
+        assertEquals(7500.0, restored.emergencyFundGoal ?: 0.0, 0.01)
+        assertEquals(false, restored.requireDollarSignForSms)
+        assertEquals("AQIDBA==", restored.receiptFilesBase64["receipt_1.jpg"])
+        assertEquals(1, restored.receiptItems.size)
+        assertEquals(1, restored.billOccurrences.size)
+    }
 }

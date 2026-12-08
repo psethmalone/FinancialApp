@@ -1,10 +1,5 @@
 package com.example.financehome.domain
 
-enum class HomeViewMode(val label: String) {
-    DAILY("Daily"),
-    OVERVIEW("Overview")
-}
-
 enum class HomeModuleType(
     val title: String,
     val description: String,
@@ -13,7 +8,7 @@ enum class HomeModuleType(
     MONTHLY_OUTLOOK_HERO(
         title = "Monthly Buffer & Cash Runway",
         description = "Projected month-end buffer, live cash balance, inflows, and upcoming obligations",
-        defaultEnabled = false
+        defaultEnabled = true
     ),
     ACTION_ALERTS(
         title = "Pending Actions",

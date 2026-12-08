@@ -31,7 +31,8 @@ data class ParsedReceipt(
 class ReceiptParser {
 
     companion object {
-        private val PRICE_REGEX = Regex("""(?:\$|\b)(?<amount>\d{1,4}\.\d{2})\b""")
+        private val PRICE_REGEX = Regex("""(?:\$|\b)(?<amount>(?:\d{1,3}(?:,\d{3})+|\d{1,5})\.\d{2})\b""")
+        private val QTY_PREFIX_REGEX = Regex("""^(?<qty>\d+(?:\.\d+)?)\s*x\s*""", RegexOption.IGNORE_CASE)
         private val GALLONS_REGEX = Regex("""(?i)(?<gal>\d{1,3}\.\d{2,3})\s*(?:gal(?:lons?)?)""")
         private val PRICE_PER_GAL_REGEX = Regex(
             """(?i)(?:price\s*(?:/|per)\s*(?:gal(?:lon)?|g)\s*:?\s*\$?(?<price1>\d\.\d{2,3})|\$?(?<price2>\d\.\d{2,3})\s*(?:/|per)\s*(?:gal(?:lon)?|g)|@\s*\$?(?<price3>\d\.\d{2,3}))"""
@@ -101,9 +102,12 @@ class ReceiptParser {
             // Check if line itself contains an item name and price
             val priceMatch = PRICE_REGEX.findAll(line).lastOrNull()
             if (priceMatch != null) {
-                val priceVal = priceMatch.groups["amount"]?.value?.toDoubleOrNull()
-                val namePart = line.substring(0, priceMatch.range.first).trim()
-                    .replace(Regex("""^\d+\s*x\s*""", RegexOption.IGNORE_CASE), "")
+                val priceVal = parseAmount(priceMatch)
+                val rawPrefix = line.substring(0, priceMatch.range.first).trim()
+                val qtyMatch = QTY_PREFIX_REGEX.find(rawPrefix)
+                val quantity = qtyMatch?.groups?.get("qty")?.value?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 1.0
+                val namePart = rawPrefix
+                    .replace(QTY_PREFIX_REGEX, "")
                     .trimEnd('-', ':', '.', '$', ' ')
 
                 if (priceVal != null && namePart.length >= 2 && !isNonItemLine(namePart)) {
@@ -114,6 +118,8 @@ class ReceiptParser {
                             ParsedReceiptItem(
                                 name = cleanItemName(namePart),
                                 price = priceVal,
+                                quantity = quantity,
+                                unitPrice = if (quantity > 1.0) priceVal / quantity else null,
                                 category = cat,
                                 rawLine = line
                             )
@@ -125,14 +131,19 @@ class ReceiptParser {
                 val nextLine = lines[i + 1]
                 val nextPriceMatch = PRICE_REGEX.matchEntire(nextLine.trim('$', ' '))
                 if (nextPriceMatch != null && line.length >= 2 && !isNonItemLine(line)) {
-                    val priceVal = nextPriceMatch.groups["amount"]?.value?.toDoubleOrNull()
+                    val priceVal = parseAmount(nextPriceMatch)
                     if (priceVal != null) {
-                        val cat = categorizeItem(line)
+                        val qtyMatch = QTY_PREFIX_REGEX.find(line)
+                        val quantity = qtyMatch?.groups?.get("qty")?.value?.toDoubleOrNull()?.takeIf { it > 0.0 } ?: 1.0
+                        val cleanedRawLine = line.replace(QTY_PREFIX_REGEX, "")
+                        val cat = categorizeItem(cleanedRawLine)
                         if (cat != ReceiptItemCategory.FUEL || fuelInfo == null) {
                             items.add(
                                 ParsedReceiptItem(
-                                    name = cleanItemName(line),
+                                    name = cleanItemName(cleanedRawLine),
                                     price = priceVal,
+                                    quantity = quantity,
+                                    unitPrice = if (quantity > 1.0) priceVal / quantity else null,
                                     category = cat,
                                     rawLine = "$line $nextLine"
                                 )
@@ -190,7 +201,8 @@ class ReceiptParser {
     private fun extractFuelInfo(lines: List<String>): ParsedFuelInfo? {
         var gallons: Double? = null
         var ppg: Double? = null
-        var total: Double? = null
+        var fuelTotal: Double? = null
+        var fallbackTotal: Double? = null
         var grade = "Fuel"
 
         for (line in lines) {
@@ -215,17 +227,21 @@ class ReceiptParser {
             else if (upper.contains("DIESEL")) grade = "Diesel"
             else if (upper.contains("PREMIUM") || upper.contains("SUPER")) grade = "Premium Unleaded"
 
-            if (upper.contains("TOTAL") || upper.contains("FUEL")) {
-                PRICE_REGEX.find(line)?.let { m ->
-                    total = m.groups["amount"]?.value?.toDoubleOrNull()
-                }
+            val hasRewardsOrSavings = upper.contains("REWARD") || upper.contains("POINT") ||
+                upper.contains("SAVE") || upper.contains("SAVING") || upper.contains("DISCOUNT")
+            val isFuelLine = (upper.contains("FUEL") || upper.contains("PUMP")) &&
+                !hasRewardsOrSavings && !upper.contains("/GAL") && !upper.contains("PRICE")
+            if (isFuelLine) {
+                parseAmount(PRICE_REGEX.find(line))?.let { fuelTotal = it }
+            } else if (!hasRewardsOrSavings && upper.contains("TOTAL") && !upper.contains("SUBTOTAL")) {
+                parseAmount(PRICE_REGEX.find(line))?.let { fallbackTotal = it }
             }
         }
 
         val gal = gallons
         val pricePerGal = ppg
         if (gal != null && pricePerGal != null) {
-            val calculatedTotal = total ?: (gal * pricePerGal)
+            val calculatedTotal = fuelTotal ?: fallbackTotal ?: (gal * pricePerGal)
             return ParsedFuelInfo(
                 fuelGrade = grade,
                 gallons = gal,
@@ -241,9 +257,7 @@ class ReceiptParser {
         for (line in lines) {
             val lower = line.lowercase()
             if (lower.contains("tax") && !lower.contains("taxable") && !lower.contains("before tax")) {
-                PRICE_REGEX.find(line)?.let { m ->
-                    return m.groups["amount"]?.value?.toDoubleOrNull()
-                }
+                parseAmount(PRICE_REGEX.find(line))?.let { return it }
             }
         }
         return null
@@ -255,13 +269,14 @@ class ReceiptParser {
             val upper = line.uppercase()
             if ((upper.contains("TOTAL") || upper.contains("BALANCE DUE") || upper.contains("AMOUNT DUE")) &&
                 !upper.contains("SUBTOTAL") && !upper.contains("TAX") && !upper.contains("ITEMS")) {
-                PRICE_REGEX.find(line)?.let { m ->
-                    return m.groups["amount"]?.value?.toDoubleOrNull()
-                }
+                parseAmount(PRICE_REGEX.find(line))?.let { return it }
             }
         }
         return null
     }
+
+    private fun parseAmount(match: MatchResult?): Double? =
+        match?.groups?.get("amount")?.value?.replace(",", "")?.toDoubleOrNull()
 
     fun categorizeItem(itemName: String): ReceiptItemCategory {
         val lower = itemName.lowercase()

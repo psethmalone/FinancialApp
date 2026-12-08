@@ -115,7 +115,7 @@ sealed interface DebtsCashFlowUiEvent {
         val dueDayOfMonth: Int,
         val type: DebtType
     ) : DebtsCashFlowUiEvent
-    data class PayDebt(val debt: Debt, val paymentAmount: Double) : DebtsCashFlowUiEvent
+    data class PayDebt(val debt: Debt, val paymentAmount: Double, val targetDate: LocalDate? = null) : DebtsCashFlowUiEvent
     data class AddBill(
         val name: String,
         val amount: Double,

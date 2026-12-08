@@ -15,6 +15,9 @@ import com.example.financehome.data.repository.TransactionRepository
 import com.example.financehome.domain.InvestmentProjector
 import dagger.hilt.android.lifecycle.HiltViewModel
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -159,9 +162,10 @@ class OpportunityViewModel @Inject constructor(
 
     private val phantomItemsFlow = combine(
         transactionRepo.getDiscretionaryTransactions(),
+        selectedTicker,
         refreshTrigger
-    ) { transactions, _ ->
-        val sp500Ticker = "SPY"
+    ) { transactions, activeTicker, _ ->
+        val benchmarkTicker = activeTicker.uppercase().trim().ifEmpty { "SPY" }
         val debitItems = transactions.filter { it.type == TransactionType.DEBIT && it.isDiscretionary }
         val now = LocalDate.now()
         val thisMonthSpend = transactions.filter {
@@ -177,26 +181,36 @@ class OpportunityViewModel @Inject constructor(
             isRefreshingPrices.value = true
             try {
                 withContext(Dispatchers.IO) {
-                    val currentPrice = marketDataRepo.getCurrentPrice(sp500Ticker)
-                    debitItems.map { t ->
-                        val date = Instant.ofEpochMilli(t.timestampMillis).atZone(ZoneOffset.UTC).toLocalDate()
-                        val buyPrice = marketDataRepo.getClosePrice(sp500Ticker, date.toEpochDay())
-                        val phantomVal = if (buyPrice != null && currentPrice != null && buyPrice > 0.0) {
-                            (t.amount / buyPrice) * currentPrice
-                        } else null
-                        val gainLoss = if (phantomVal != null) phantomVal - t.amount else null
-                        val gainLossPct = if (buyPrice != null && currentPrice != null && buyPrice > 0.0) {
-                            ((currentPrice - buyPrice) / buyPrice) * 100.0
-                        } else null
-                        PhantomInvestmentItem(
-                            transaction = t,
-                            ticker = sp500Ticker,
-                            buyPrice = buyPrice,
-                            currentPrice = currentPrice,
-                            phantomValue = phantomVal,
-                            gainLoss = gainLoss,
-                            gainLossPct = gainLossPct
-                        )
+                    coroutineScope {
+                        val currentPriceDeferred = async { marketDataRepo.getCurrentPrice(benchmarkTicker) }
+                        val uniqueEpochDays = debitItems.map { t ->
+                            Instant.ofEpochMilli(t.timestampMillis).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay()
+                        }.distinct()
+                        val closeByEpoch = uniqueEpochDays.associateWith { epochDay ->
+                            async { marketDataRepo.getClosePrice(benchmarkTicker, epochDay) }
+                        }.mapValues { it.value.await() }
+                        val currentPrice = currentPriceDeferred.await()
+
+                        debitItems.map { t ->
+                            val epochDay = Instant.ofEpochMilli(t.timestampMillis).atZone(ZoneOffset.UTC).toLocalDate().toEpochDay()
+                            val buyPrice = closeByEpoch[epochDay]
+                            val phantomVal = if (buyPrice != null && currentPrice != null && buyPrice > 0.0) {
+                                (t.amount / buyPrice) * currentPrice
+                            } else null
+                            val gainLoss = if (phantomVal != null) phantomVal - t.amount else null
+                            val gainLossPct = if (buyPrice != null && currentPrice != null && buyPrice > 0.0) {
+                                ((currentPrice - buyPrice) / buyPrice) * 100.0
+                            } else null
+                            PhantomInvestmentItem(
+                                transaction = t,
+                                ticker = benchmarkTicker,
+                                buyPrice = buyPrice,
+                                currentPrice = currentPrice,
+                                phantomValue = phantomVal,
+                                gainLoss = gainLoss,
+                                gainLossPct = gainLossPct
+                            )
+                        }
                     }
                 }
             } finally {
@@ -318,8 +332,19 @@ class OpportunityViewModel @Inject constructor(
 
     fun onEvent(event: OpportunityUiEvent) {
         when (event) {
-            is OpportunityUiEvent.SelectTicker -> selectedTicker.value = "SPY"
-            is OpportunityUiEvent.AddCustomTicker -> addCustomProjectionIndexFundInternal(event.ticker, assumedAnnualReturn.value * 100.0)
+            is OpportunityUiEvent.SelectTicker -> {
+                val clean = event.ticker.uppercase().trim().ifEmpty { "SPY" }
+                selectedTicker.value = clean
+            }
+            is OpportunityUiEvent.AddCustomTicker -> {
+                val clean = event.ticker.uppercase().trim()
+                if (clean.isNotBlank()) {
+                    if (availableAssets.value.none { it.ticker.equals(clean, ignoreCase = true) }) {
+                        availableAssets.value = availableAssets.value + AssetOption(clean, event.name.ifBlank { clean }, "Custom")
+                    }
+                    selectedTicker.value = clean
+                }
+            }
             is OpportunityUiEvent.SelectProjectionIndexFund -> {
                 val clean = event.ticker.uppercase().trim()
                 val match = projectionIndexOptions.value.firstOrNull { it.ticker.equals(clean, ignoreCase = true) }
@@ -404,14 +429,16 @@ class OpportunityViewModel @Inject constructor(
             isRefreshingPortfolio.value = true
             try {
                 val map = withContext(Dispatchers.IO) {
-                    val fetched = mutableMapOf<String, Double>()
-                    for (h in holdingsToRefresh) {
-                        val price = marketDataRepo.getCurrentPrice(h.ticker, forceRefresh = forceRefresh)
-                            ?: MarketDataRepository.FALLBACK_PRICES[h.ticker]
-                            ?: h.averageBuyPrice
-                        fetched[h.ticker] = price
+                    coroutineScope {
+                        holdingsToRefresh.distinctBy { it.ticker }.map { h ->
+                            async {
+                                val price = marketDataRepo.getCurrentPrice(h.ticker, forceRefresh = forceRefresh)
+                                    ?: MarketDataRepository.FALLBACK_PRICES[h.ticker]
+                                    ?: h.averageBuyPrice
+                                h.ticker to price
+                            }
+                        }.awaitAll().toMap()
                     }
-                    fetched
                 }
                 livePrices.value = livePrices.value + map
             } catch (_: Exception) {

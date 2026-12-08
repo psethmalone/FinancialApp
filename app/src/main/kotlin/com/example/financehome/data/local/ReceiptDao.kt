@@ -20,6 +20,9 @@ interface ReceiptDao {
     @Query("SELECT * FROM receipt_items WHERE transactionId = :transactionId ORDER BY price DESC")
     suspend fun getReceiptItemsForTransactionSync(transactionId: String): List<ReceiptItem>
 
+    @Query("SELECT * FROM receipt_items")
+    suspend fun getAllReceiptItemsList(): List<ReceiptItem>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertReceiptItems(items: List<ReceiptItem>)
 

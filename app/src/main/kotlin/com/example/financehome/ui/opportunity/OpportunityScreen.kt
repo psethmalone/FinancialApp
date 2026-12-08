@@ -105,41 +105,30 @@ fun OpportunityScreen(
                 }
             }
 
-            // Fixed S&P 500 benchmark indicator for Fake Portfolio ('What If')
+            // Benchmark selector for Fake Portfolio ('What If')
             if (selectedTabIndex == 1) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
                         .padding(horizontal = 16.dp, vertical = 10.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "S&P 500 Opportunity Cost Tracker",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.onSurface
-                        )
-                        Text(
-                            text = "Compares discretionary spending against S&P 500 (SPY)",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer
-                        ) {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "S&P 500 • SPY",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.ExtraBold),
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
+                                text = "Opportunity Cost Benchmark",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Compares discretionary spending against ${uiState.selectedTicker}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
                         }
                         IconButton(
@@ -161,6 +150,20 @@ fun OpportunityScreen(
                             }
                         }
                     }
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        uiState.availableAssets.forEach { asset ->
+                            FilterChip(
+                                selected = asset.ticker.equals(uiState.selectedTicker, ignoreCase = true),
+                                onClick = { viewModel.onEvent(OpportunityUiEvent.SelectTicker(asset.ticker)) },
+                                label = { Text(asset.ticker, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)) }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -178,7 +181,7 @@ fun OpportunityScreen(
                     onDeleteTrade = { viewModel.onEvent(OpportunityUiEvent.DeleteTrade(it)) }
                 )
                 1 -> RealMarketTrackingTab(
-                    ticker = "SPY",
+                    ticker = uiState.selectedTicker,
                     items = phantomItems,
                     monthlyCohorts = monthlyCohorts,
                     totalSpent = totalSpent,
@@ -1102,20 +1105,36 @@ fun RealMarketTrackingTab(
                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
-                        Surface(
-                            shape = RoundedCornerShape(8.dp),
-                            color = if (isPositive) ColorIncome else ColorExpense
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = (if (isPositive) "+" else "") +
+                            IconButton(
+                                onClick = onRefresh,
+                                modifier = Modifier.size(26.dp)
+                            ) {
+                                Icon(
+                                    Icons.Default.Refresh,
+                                    contentDescription = "Refresh Benchmark Prices",
+                                    modifier = Modifier.size(16.dp),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (isPositive) ColorIncome else ColorExpense
+                            ) {
+                                Text(
+                                    text = (if (isPositive) "+" else "") +
                                         currencyFormat.format(totalGainLoss) +
                                         if (totalSpent > 0.0) {
                                             String.format(Locale.US, " (%.1f%%)", (totalGainLoss / totalSpent) * 100.0)
                                         } else "",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
-                            )
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
                         }
                     }
 
@@ -1699,10 +1718,14 @@ fun LongTermProjectionsTab(
                         )
                     }
 
+                    val sliderMax = remember(simulatedMonthly, actualMonthlySpend) {
+                        val peak = maxOf(1000.0, simulatedMonthly, actualMonthlySpend)
+                        (kotlin.math.ceil(peak / 500.0) * 500.0).toFloat()
+                    }
                     Slider(
-                        value = simulatedMonthly.toFloat(),
+                        value = simulatedMonthly.toFloat().coerceIn(10f, sliderMax),
                         onValueChange = { onMonthlyChange(it.toDouble()) },
-                        valueRange = 10f..1000f,
+                        valueRange = 10f..sliderMax,
                         steps = 39,
                         modifier = Modifier.fillMaxWidth()
                     )

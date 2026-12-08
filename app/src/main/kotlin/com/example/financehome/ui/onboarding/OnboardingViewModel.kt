@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.time.LocalDate
+import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 
@@ -96,12 +97,17 @@ class OnboardingViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(mode = mode)
     }
 
+    fun resetForFreshOnboarding() {
+        _uiState.value = OnboardingState(mode = OnboardingMode.FIRST_RUN)
+    }
+
     fun hasCompletedOnboarding(): Boolean = backupManager.hasCompletedOnboarding()
 
     private fun loadExistingData() {
         viewModelScope.launch {
             val paycheck = billRepo.paycheckConfig.value
             val cash = billRepo.currentCashBalance.value
+            val emergencyGoal = billRepo.emergencyFundGoal.value
             val wage = wageRepo.wageConfig.value
             val existingBills = billRepo.getAllBills().first()
             val existingDebts = debtRepo.getAllDebts().first()
@@ -143,18 +149,19 @@ class OnboardingViewModel @Inject constructor(
             }
 
             _uiState.value = _uiState.value.copy(
-                takeHomePay = if (paycheck.typicalTakeHomePay > 0) String.format("%.2f", paycheck.typicalTakeHomePay) else "1800.00",
+                takeHomePay = if (paycheck.typicalTakeHomePay > 0) String.format(Locale.US, "%.2f", paycheck.typicalTakeHomePay) else "1800.00",
                 payFrequency = paycheck.frequency,
                 nextPayDateEpochDay = paycheck.anchorPayDateEpochDay,
-                currentCashBalance = if (cash > 0) String.format("%.2f", cash) else "2500.00",
+                currentCashBalance = if (cash > 0) String.format(Locale.US, "%.2f", cash) else "2500.00",
                 hasHourlyWage = wage.hourlyWage > 0 && wage.isPaycheckVerified,
-                hourlyWage = String.format("%.2f", wage.hourlyWage),
-                standardWeeklyHours = String.format("%.1f", wage.standardWeeklyHours),
-                overtimeMultiplier = String.format("%.1f", wage.overtimeMultiplier),
-                deductionPercent = String.format("%.1f", wage.estimatedDeductionPercent),
+                hourlyWage = String.format(Locale.US, "%.2f", wage.hourlyWage),
+                standardWeeklyHours = String.format(Locale.US, "%.1f", wage.standardWeeklyHours),
+                overtimeMultiplier = String.format(Locale.US, "%.1f", wage.overtimeMultiplier),
+                deductionPercent = String.format(Locale.US, "%.1f", wage.estimatedDeductionPercent),
                 bills = initialBills,
                 debts = initialDebts,
-                selectedTickers = tickers
+                selectedTickers = tickers,
+                emergencyFundGoal = String.format(Locale.US, "%.2f", emergencyGoal)
             )
         }
     }
@@ -235,19 +242,21 @@ class OnboardingViewModel @Inject constructor(
             _uiState.value = _uiState.value.copy(isSaving = true)
             val s = _uiState.value
 
-            // 1. Save Paycheck Config
+            // 1. Save Paycheck Config (preserving any configured work-period anchor)
             val takeHome = s.takeHomePay.toDoubleOrNull() ?: 1800.0
             billRepo.updatePaycheckConfig(
-                PaycheckConfig(
+                billRepo.paycheckConfig.value.copy(
                     frequency = s.payFrequency,
                     typicalTakeHomePay = takeHome,
                     anchorPayDateEpochDay = s.nextPayDateEpochDay
                 )
             )
 
-            // 2. Save Cash Balance
+            // 2. Save Cash Balance & Emergency Fund Goal
             val cash = s.currentCashBalance.toDoubleOrNull() ?: 0.0
             billRepo.updateCurrentCashBalance(cash)
+            val emergencyGoal = s.emergencyFundGoal.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 5000.0
+            billRepo.updateEmergencyFundGoal(emergencyGoal)
 
             // 3. Save Wage Config
             if (s.hasHourlyWage) {
@@ -255,7 +264,17 @@ class OnboardingViewModel @Inject constructor(
                 val hours = s.standardWeeklyHours.toDoubleOrNull() ?: 40.0
                 val ot = s.overtimeMultiplier.toDoubleOrNull() ?: 1.5
                 val ded = s.deductionPercent.toDoubleOrNull() ?: 18.0
-                wageRepo.updateWageConfig(
+                val currentWage = wageRepo.wageConfig.value
+                val updatedWage = if (s.mode == OnboardingMode.PREVIEW_AND_EDIT && currentWage.hourlyWage > 0) {
+                    currentWage.copy(
+                        hourlyWage = hourly,
+                        standardWeeklyHours = hours,
+                        overtimeMultiplier = ot,
+                        estimatedDeductionPercent = ded,
+                        isPaycheckVerified = true,
+                        autoSyncPaycheckPlanner = true
+                    )
+                } else {
                     WageConfig(
                         hourlyWage = hourly,
                         standardWeeklyHours = hours,
@@ -266,28 +285,72 @@ class OnboardingViewModel @Inject constructor(
                         isPaycheckVerified = true,
                         autoSyncPaycheckPlanner = true
                     )
-                )
+                }
+                wageRepo.updateWageConfig(updatedWage)
             }
 
-            // 4. Save Bills (upsert)
+            // 4. Reconcile Bills without duplicating existing entries
+            val existingBills = billRepo.getAllBillsSync()
+            val existingBillsById = existingBills.associateBy { it.id }
+            val desiredBillIds = s.bills.map { it.id }.toSet()
+            if (s.mode == OnboardingMode.PREVIEW_AND_EDIT) {
+                existingBills.filterNot { it.id in desiredBillIds }.forEach { removed ->
+                    billRepo.deleteBill(removed)
+                }
+            }
             s.bills.forEach { b ->
-                billRepo.addBill(
-                    name = b.name,
-                    amount = b.amount,
-                    dueDayOfMonth = b.dueDayOfMonth,
-                    category = b.category
-                )
+                val safeDueDay = b.dueDayOfMonth.coerceIn(1, 31)
+                val existing = existingBillsById[b.id]
+                if (existing != null) {
+                    billRepo.updateBill(
+                        existing.copy(
+                            name = b.name,
+                            amount = b.amount,
+                            dueDayOfMonth = safeDueDay,
+                            category = b.category
+                        )
+                    )
+                } else {
+                    billRepo.addBill(
+                        name = b.name,
+                        amount = b.amount,
+                        dueDayOfMonth = safeDueDay,
+                        category = b.category
+                    )
+                }
             }
 
-            // 5. Save Debts (upsert)
+            // 5. Reconcile Debts without duplicating existing entries
+            val existingDebts = debtRepo.getAllDebts().first()
+            val existingDebtsById = existingDebts.associateBy { it.id }
+            val desiredDebtIds = s.debts.map { it.id }.toSet()
+            if (s.mode == OnboardingMode.PREVIEW_AND_EDIT) {
+                existingDebts.filterNot { it.id in desiredDebtIds }.forEach { removed ->
+                    debtRepo.deleteDebt(removed)
+                }
+            }
             s.debts.forEach { d ->
-                debtRepo.addDebt(
-                    name = d.name,
-                    balance = d.balance,
-                    apr = d.aprPercent / 100.0,
-                    minimumPayment = d.minPayment,
-                    type = d.type
-                )
+                val existing = existingDebtsById[d.id]
+                if (existing != null) {
+                    debtRepo.updateDebt(
+                        existing.copy(
+                            name = d.name,
+                            currentBalance = d.balance,
+                            apr = d.aprPercent / 100.0,
+                            minimumPayment = d.minPayment,
+                            type = d.type,
+                            isSynced = false
+                        )
+                    )
+                } else {
+                    debtRepo.addDebt(
+                        name = d.name,
+                        balance = d.balance,
+                        apr = d.aprPercent / 100.0,
+                        minimumPayment = d.minPayment,
+                        type = d.type
+                    )
+                }
             }
 
             // 6. Save Stock tickers to track

@@ -119,4 +119,33 @@ class ReceiptParserTest {
         assertEquals(ReceiptItemCategory.CLOTHING, parser.categorizeItem("Cotton T-Shirt"))
         assertEquals(ReceiptItemCategory.ELECTRONICS, parser.categorizeItem("USB-C Fast Charger Cable"))
     }
+
+    @Test
+    fun testCommaAmountsQuantitiesAndFuelRewardsGuard() {
+        val rawReceipt = """
+            SHELL
+            REGULAR UNLEADED
+            12.000 GAL
+            PRICE/GAL $3.500
+            FUEL REWARDS POINTS $0.10
+            FUEL TOTAL $42.00
+            2 x ORGANIC MILK 1 GAL $8.58
+            LAPTOP DOCK $1,249.99
+            TOTAL $1,300.57
+        """.trimIndent()
+
+        val parsed = parser.parse(rawReceipt)
+        assertNotNull(parsed.fuelInfo)
+        assertEquals(42.00, parsed.fuelInfo!!.totalAmount, 0.01)
+        assertEquals(1300.57, parsed.totalAmount ?: 0.0, 0.01)
+
+        val milk = parsed.items.firstOrNull { it.name.contains("Milk", ignoreCase = true) }
+        assertNotNull(milk)
+        assertEquals(2.0, milk!!.quantity, 0.001)
+        assertEquals(4.29, milk.unitPrice ?: 0.0, 0.01)
+
+        val dock = parsed.items.firstOrNull { it.name.contains("Dock", ignoreCase = true) }
+        assertNotNull(dock)
+        assertEquals(1249.99, dock!!.price, 0.01)
+    }
 }

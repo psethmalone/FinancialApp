@@ -51,6 +51,7 @@ class MainActivity : ComponentActivity() {
 
     private val pendingTransactionId = mutableStateOf<String?>(null)
     private val pendingInitialTab = mutableStateOf<String?>(null)
+    private val pendingOpenReceiptCapture = mutableStateOf(false)
 
     private val notificationPermissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
@@ -64,6 +65,7 @@ class MainActivity : ComponentActivity() {
 
         pendingTransactionId.value = intent?.getStringExtra(EXTRA_TRANSACTION_ID)
         pendingInitialTab.value = intent?.getStringExtra(EXTRA_INITIAL_TAB)
+        pendingOpenReceiptCapture.value = intent?.getBooleanExtra(EXTRA_OPEN_RECEIPT_CAPTURE, false) == true
 
         // Request POST_NOTIFICATIONS on Android 13+ (API 33+) so spending alerts & receipts can post
         requestNotificationPermissionIfNeeded()
@@ -100,6 +102,8 @@ class MainActivity : ComponentActivity() {
                         AppNavigation(
                             pendingTransactionId = pendingTransactionId.value,
                             onClearPendingTransaction = { pendingTransactionId.value = null },
+                            pendingOpenReceiptCapture = pendingOpenReceiptCapture.value,
+                            onClearOpenReceiptCapture = { pendingOpenReceiptCapture.value = false },
                             initialTabName = pendingInitialTab.value,
                             onClearInitialTab = { pendingInitialTab.value = null }
                         )
@@ -119,6 +123,9 @@ class MainActivity : ComponentActivity() {
         val tab = intent.getStringExtra(EXTRA_INITIAL_TAB)
         if (!tab.isNullOrBlank()) {
             pendingInitialTab.value = tab
+        }
+        if (intent.getBooleanExtra(EXTRA_OPEN_RECEIPT_CAPTURE, false)) {
+            pendingOpenReceiptCapture.value = true
         }
     }
 

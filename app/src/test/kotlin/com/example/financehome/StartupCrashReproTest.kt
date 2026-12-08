@@ -133,12 +133,13 @@ class StartupCrashReproTest {
             }
             composeRule.waitForIdle()
 
-            // Navigate through Invest -> verify S&P 500 Fake Portfolio and Projections index-fund controls
+            // Navigate through Invest -> verify Fake Portfolio benchmark selector and Projections index-fund controls
             composeRule.onNodeWithText("Invest").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithText("Fake Portfolio ('What If')").performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("S&P 500 Opportunity Cost Tracker").assertExists()
+            composeRule.onNodeWithText("Opportunity Cost Benchmark").assertExists()
+            composeRule.onNodeWithText("Fake Portfolio (SPY)").assertExists()
             composeRule.onNodeWithText("Projections").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithText("Starting Real Portfolio").assertExists()
@@ -165,19 +166,9 @@ class StartupCrashReproTest {
                 assertNull("Expected no crash on tab $tabLabel", CrashHandler.getLastCrash(context))
             }
 
-            // Verify switching between Overview and Daily views, and verify <950ms hold does NOT enter reorder mode while 1000ms hold does
+            // Verify a brief 500ms hold does NOT accidentally enter reorder mode, while a 1000ms hold does
             val monthHeader = YearMonth.now().format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US))
-            composeRule.onNodeWithText("Overview").performClick()
-            composeRule.waitUntil(timeoutMillis = 10000) {
-                composeRule.onAllNodesWithText(monthHeader).fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithText(monthHeader).assertExists()
-
-            composeRule.onNodeWithText("Daily").performClick()
-            composeRule.waitUntil(timeoutMillis = 10000) {
-                composeRule.onAllNodesWithText("Daily Safe-to-Spend").fetchSemanticsNodes().isNotEmpty()
-            }
-            composeRule.onNodeWithText("Daily Safe-to-Spend").performTouchInput {
+            composeRule.onNodeWithText(monthHeader).performTouchInput {
                 down(center)
                 advanceEventTime(500L)
                 moveBy(Offset(0f, 40f))
@@ -186,13 +177,13 @@ class StartupCrashReproTest {
             composeRule.waitForIdle()
             assertEquals(0, composeRule.onAllNodesWithText("Reorganizing Home Modules").fetchSemanticsNodes().size)
 
-            composeRule.onNodeWithText("Daily Safe-to-Spend").performTouchInput {
+            composeRule.onNodeWithText(monthHeader).performTouchInput {
                 longClick(durationMillis = 1000L)
             }
             composeRule.waitForIdle()
             composeRule.onNodeWithText("Reorganizing Home Modules").assertExists()
             assertEquals(2, composeRule.onAllNodesWithText("Done").fetchSemanticsNodes().size)
-            composeRule.onNodeWithContentDescription("Move Safe-to-Spend & Cash Hero down").performClick()
+            composeRule.onNodeWithContentDescription("Move Monthly Buffer & Cash Runway down").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithContentDescription("Done Reordering").performClick()
             composeRule.waitForIdle()
@@ -262,16 +253,13 @@ class StartupCrashReproTest {
         context.getSharedPreferences("finance_home_modules_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         val repo = HomeModulesRepository(context)
         val initial = repo.activeModules.value
-        assertEquals(4, initial.size)
+        assertEquals(5, initial.size)
         val third = initial[2]
         repo.moveModule(2, 0)
         assertEquals(third, repo.activeModules.value[0])
 
         val reloaded = HomeModulesRepository(context)
         assertEquals(third, reloaded.activeModules.value[0])
-        assertEquals(com.example.financehome.domain.HomeViewMode.DAILY, reloaded.viewMode.value)
-        reloaded.setViewMode(com.example.financehome.domain.HomeViewMode.OVERVIEW)
-        assertEquals(com.example.financehome.domain.HomeViewMode.OVERVIEW, HomeModulesRepository(context).viewMode.value)
     }
 
     @Test

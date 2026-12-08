@@ -97,7 +97,8 @@ sealed interface TravelUiEvent {
     data class SetTransactionReimbursementStatus(
         val transaction: Transaction,
         val newStatus: String,
-        val tripName: String = "Work Trip"
+        val tripName: String = "Work Trip",
+        val yardNumber: String? = null
     ) : TravelUiEvent
     data class LinkTransactionToExpense(
         val expenseId: String,
