@@ -164,7 +164,15 @@ sealed interface DebtsCashFlowUiEvent {
         val period: WorkPayPeriod,
         val week1Hours: Double,
         val week2Hours: Double?,
-        val notes: String? = null
+        val notes: String? = null,
+        val week1HolidayHours: Double = 0.0,
+        val week1HolidayPayAmount: Double = 0.0,
+        val week1SickHours: Double = 0.0,
+        val week1SickPayAmount: Double = 0.0,
+        val week2HolidayHours: Double = 0.0,
+        val week2HolidayPayAmount: Double = 0.0,
+        val week2SickHours: Double = 0.0,
+        val week2SickPayAmount: Double = 0.0
     ) : DebtsCashFlowUiEvent
     data object ResetActiveShift : DebtsCashFlowUiEvent
     data class VerifyPaycheck(val actualAmount: Double) : DebtsCashFlowUiEvent

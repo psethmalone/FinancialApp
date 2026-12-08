@@ -1,11 +1,13 @@
 package com.example.financehome.ui.transactions
 
+import android.app.DatePickerDialog
 import android.net.Uri
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -22,6 +24,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -43,6 +46,10 @@ import com.example.financehome.ui.theme.ColorIncome
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.NumberFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 
@@ -74,6 +81,10 @@ fun TransactionDetailSheetHost(
         onUpdateCategory = { newCategory ->
             viewModel.onEvent(TransactionsUiEvent.UpdateTransactionCategory(liveTransaction, newCategory))
             onDismiss()
+        },
+        onUpdateTransaction = { updatedTx ->
+            viewModel.onEvent(TransactionsUiEvent.UpdateTransactionDetails(updatedTx))
+            onTransactionUpdated(updatedTx)
         },
         onToggleDiscretionary = { isDiscretionary ->
             viewModel.onEvent(TransactionsUiEvent.ToggleDiscretionary(liveTransaction, isDiscretionary))
@@ -176,14 +187,38 @@ fun TransactionDetailSheet(
     onLinkToDebt: ((String, Double) -> Unit)? = null,
     onUnlinkObligation: (() -> Unit)? = null,
     onToggleReimbursable: ((Boolean) -> Unit)? = null,
-    onSetReimbursementStatus: ((String) -> Unit)? = null
+    onSetReimbursementStatus: ((String) -> Unit)? = null,
+    onUpdateTransaction: ((Transaction) -> Unit)? = null
 ) {
     var showZoomImage by remember { mutableStateOf(false) }
     var showAddItemDialog by remember { mutableStateOf(false) }
     var showLinkDialog by remember { mutableStateOf(false) }
+    var showEditDetails by remember(transaction.id) { mutableStateOf(false) }
+    var editMerchant by remember(transaction.id, transaction.merchant) { mutableStateOf(transaction.merchant) }
+    var editAmountText by remember(transaction.id, transaction.amount) {
+        mutableStateOf(String.format(Locale.US, "%.2f", transaction.amount))
+    }
+    var editType by remember(transaction.id, transaction.type) { mutableStateOf(transaction.type) }
+    var editCategory by remember(transaction.id, transaction.category) { mutableStateOf(transaction.category) }
+    var editTimestampMillis by remember(transaction.id, transaction.timestampMillis) {
+        mutableStateOf(transaction.timestampMillis)
+    }
+    var editYardNumber by remember(transaction.id, transaction.yardNumber) {
+        mutableStateOf(transaction.yardNumber.orEmpty())
+    }
+    var editNotes by remember(transaction.id, transaction.notes) {
+        mutableStateOf(transaction.notes.orEmpty())
+    }
     var editingItem by remember { mutableStateOf<ReceiptItem?>(null) }
     var tempCameraFileUri by remember { mutableStateOf<String?>(null) }
     val coroutineScope = rememberCoroutineScope()
+    val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
+    val txDateText = remember(transaction.timestampMillis) {
+        Instant.ofEpochMilli(transaction.timestampMillis)
+            .atZone(ZoneId.systemDefault())
+            .toLocalDate()
+            .format(dateFmt)
+    }
 
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
@@ -242,23 +277,57 @@ fun TransactionDetailSheet(
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            Text(
-                text = "Transaction Details",
-                style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
-            )
-
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = transaction.merchant,
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
-                    modifier = Modifier.weight(1f, fill = false),
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis
+                    text = "Transaction Details",
+                    style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
                 )
+                if (onUpdateTransaction != null) {
+                    TextButton(onClick = { showEditDetails = !showEditDetails }) {
+                        Icon(
+                            imageVector = if (showEditDetails) Icons.Default.Close else Icons.Default.Edit,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(if (showEditDetails) "Close Edit" else "Edit Details")
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(modifier = Modifier.weight(1f, fill = false)) {
+                    Text(
+                        text = transaction.merchant,
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = listOfNotNull(
+                            transaction.category,
+                            txDateText,
+                            transaction.yardNumber?.takeIf { it.isNotBlank() }?.let { "Yard #$it" }
+                        ).joinToString(" • "),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    if (!transaction.notes.isNullOrBlank()) {
+                        Text(
+                            text = transaction.notes,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
                 Spacer(modifier = Modifier.width(12.dp))
                 Text(
                     text = (if (transaction.type == TransactionType.DEBIT) "-" else "+") + currencyFormat.format(transaction.amount),
@@ -270,6 +339,120 @@ fun TransactionDetailSheet(
                     softWrap = false,
                     textAlign = TextAlign.End
                 )
+            }
+
+            if (showEditDetails && onUpdateTransaction != null) {
+                val parsedAmount = editAmountText.toDoubleOrNull()
+                val categoryOptions = remember(editCategory, transaction.isReimbursable) {
+                    val base = if (transaction.isReimbursable) {
+                        PREDEFINED_CATEGORIES + listOf("Gas", "Airfare", "Laundry", "Hotel", "Rental Car", "Meals", "Mileage", "Supplies", "Work Travel")
+                    } else {
+                        PREDEFINED_CATEGORIES
+                    }
+                    (base + editCategory).filter { it.isNotBlank() }.distinct()
+                }
+                Card(
+                    shape = RoundedCornerShape(12.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = editMerchant,
+                            onValueChange = { editMerchant = it },
+                            label = { Text("Merchant / Payee") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = editAmountText,
+                            onValueChange = { editAmountText = it },
+                            label = { Text("Amount ($)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = editType == TransactionType.DEBIT,
+                                onClick = { editType = TransactionType.DEBIT },
+                                label = { Text("Expense (Debit)", maxLines = 1, softWrap = false) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = editType == TransactionType.CREDIT,
+                                onClick = { editType = TransactionType.CREDIT },
+                                label = { Text("Income (Credit)", maxLines = 1, softWrap = false) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        ReceiptDatePickerRow(
+                            timestampMillis = editTimestampMillis,
+                            onTimestampChange = { editTimestampMillis = it }
+                        )
+                        Text("Category", style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            categoryOptions.forEach { cat ->
+                                FilterChip(
+                                    selected = editCategory.equals(cat, ignoreCase = true),
+                                    onClick = { editCategory = cat },
+                                    label = { Text(cat) }
+                                )
+                            }
+                        }
+                        OutlinedTextField(
+                            value = editYardNumber,
+                            onValueChange = { editYardNumber = it },
+                            label = { Text("Yard Number (Optional)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = editNotes,
+                            onValueChange = { editNotes = it },
+                            label = { Text("Notes (Optional)") },
+                            maxLines = 3,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End
+                        ) {
+                            TextButton(onClick = { showEditDetails = false }) { Text("Cancel") }
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Button(
+                                onClick = {
+                                    val cleanAmt = parsedAmount ?: transaction.amount
+                                    val updated = transaction.copy(
+                                        merchant = editMerchant.trim().ifBlank { transaction.merchant },
+                                        amount = maxOf(0.0, cleanAmt),
+                                        type = editType,
+                                        category = editCategory.trim().ifBlank { transaction.category },
+                                        timestampMillis = editTimestampMillis,
+                                        yardNumber = editYardNumber.trim().ifEmpty { null },
+                                        notes = editNotes.trim().ifEmpty { null }
+                                    )
+                                    onUpdateTransaction(updated)
+                                    showEditDetails = false
+                                },
+                                enabled = editMerchant.isNotBlank() && parsedAmount != null && parsedAmount >= 0.0
+                            ) {
+                                Text("Save Changes")
+                            }
+                        }
+                    }
+                }
             }
 
             HorizontalDivider()
@@ -576,6 +759,12 @@ fun TransactionDetailSheet(
                                     contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
                                 ) {
                                     Text("Retake", style = MaterialTheme.typography.labelSmall)
+                                }
+                                TextButton(
+                                    onClick = { launchGallery() },
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp)
+                                ) {
+                                    Text("Gallery", style = MaterialTheme.typography.labelSmall)
                                 }
                                 TextButton(
                                     onClick = { onRemoveReceipt?.invoke() },
@@ -1266,6 +1455,87 @@ private fun ReceiptItemFormFields(
                     onClick = { onCategorySelect(cat) },
                     label = { Text("${cat.emoji} ${cat.displayName}") }
                 )
+            }
+        }
+    }
+}
+
+/**
+ * Shared date picker row with native calendar picker and 1-day step controls for editing receipt dates.
+ */
+@Composable
+fun ReceiptDatePickerRow(
+    timestampMillis: Long,
+    onTimestampChange: (Long) -> Unit,
+    label: String = "Receipt Date"
+) {
+    val context = LocalContext.current
+    val zone = remember { ZoneId.systemDefault() }
+    val dateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US) }
+    val zdt = remember(timestampMillis, zone) {
+        Instant.ofEpochMilli(timestampMillis).atZone(zone)
+    }
+    val currentDate = zdt.toLocalDate()
+    val currentTime = zdt.toLocalTime()
+
+    fun updateDate(targetDate: LocalDate) {
+        onTimestampChange(targetDate.atTime(currentTime).atZone(zone).toInstant().toEpochMilli())
+    }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surface,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            IconButton(onClick = { updateDate(currentDate.minusDays(1)) }) {
+                Icon(Icons.Default.ChevronLeft, contentDescription = "Previous day")
+            }
+            Row(
+                modifier = Modifier
+                    .weight(1f)
+                    .clickable {
+                        DatePickerDialog(
+                            context,
+                            { _, year, monthZeroBased, dayOfMonth ->
+                                updateDate(LocalDate.of(year, monthZeroBased + 1, dayOfMonth))
+                            },
+                            currentDate.year,
+                            currentDate.monthValue - 1,
+                            currentDate.dayOfMonth
+                        ).show()
+                    }
+                    .padding(vertical = 6.dp),
+                horizontalArrangement = Arrangement.Center,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Icon(
+                    imageVector = Icons.Default.CalendarToday,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Text(
+                        text = label,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = currentDate.format(dateFmt),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+            }
+            IconButton(onClick = { updateDate(currentDate.plusDays(1)) }) {
+                Icon(Icons.Default.ChevronRight, contentDescription = "Next day")
             }
         }
     }

@@ -511,7 +511,15 @@ class DebtsViewModel @Inject constructor(
                     week1Hours = event.week1Hours,
                     week2Hours = event.week2Hours,
                     paycheckConfig = billRepo.paycheckConfig.value,
-                    notes = event.notes
+                    notes = event.notes,
+                    week1HolidayHours = event.week1HolidayHours,
+                    week1HolidayPayAmount = event.week1HolidayPayAmount,
+                    week1SickHours = event.week1SickHours,
+                    week1SickPayAmount = event.week1SickPayAmount,
+                    week2HolidayHours = event.week2HolidayHours,
+                    week2HolidayPayAmount = event.week2HolidayPayAmount,
+                    week2SickHours = event.week2SickHours,
+                    week2SickPayAmount = event.week2SickPayAmount
                 )
             }
             DebtsCashFlowUiEvent.ResetActiveShift -> viewModelScope.launch {

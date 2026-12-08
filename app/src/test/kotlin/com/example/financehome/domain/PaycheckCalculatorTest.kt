@@ -1114,6 +1114,37 @@ class PaycheckCalculatorTest {
         )
         assertFalse("Existing cash buffer should prevent phantom DEFICIT_STOP", safeStatus.isDeficit)
     }
+
+    @Test
+    fun testWeeklyGrossPayIncludesHolidayAndSickPayWithoutSkewingOvertime() {
+        val breakdown = PaycheckCalculator.calculateWeeklyGrossPay(
+            workedHours = 42.0,
+            hourlyRate = 30.0,
+            overtimeMultiplier = 1.5,
+            holidayHours = 8.0,
+            holidayPayRate = 45.0,
+            holidayBonusAmount = 100.0,
+            overtimeThresholdHours = 40.0,
+            sickHours = 8.0,
+            sickPayRate = 30.0,
+            sickBonusAmount = 50.0
+        )
+
+        assertEquals(40.0, breakdown.regularHours, 0.001)
+        assertEquals(2.0, breakdown.overtimeHours, 0.001)
+        assertEquals(1200.0, breakdown.regularPay, 0.001)
+        assertEquals(90.0, breakdown.overtimePay, 0.001)
+        assertEquals(8.0, breakdown.holidayHours, 0.001)
+        assertEquals(360.0, breakdown.holidayHourlyPay, 0.001)
+        assertEquals(100.0, breakdown.holidayBonusAmount, 0.001)
+        assertEquals(460.0, breakdown.totalHolidayPay, 0.001)
+        assertEquals(8.0, breakdown.sickHours, 0.001)
+        assertEquals(240.0, breakdown.sickHourlyPay, 0.001)
+        assertEquals(50.0, breakdown.sickBonusAmount, 0.001)
+        assertEquals(290.0, breakdown.totalSickPay, 0.001)
+        // 1200 + 90 + 460 + 290 = 2040
+        assertEquals(2040.0, breakdown.totalGrossPay, 0.001)
+    }
 }
 
 

@@ -193,7 +193,7 @@ class DashboardViewModel @Inject constructor(
 
     private val travelAndMetaFlow = combine(
         billRepo.cashBufferState,
-        homeModulesRepo.activeModules,
+        combine(homeModulesRepo.activeModules, homeModulesRepo.viewMode) { modules, mode -> modules to mode },
         travelRepo.observeSummary(billRepo.paycheckConfig),
         travelRepo.travelInfoRecords,
         transactionRepo.getUncategorizedTransactions(),
@@ -202,7 +202,7 @@ class DashboardViewModel @Inject constructor(
     ) { args ->
         val buffer = args[0] as com.example.financehome.domain.LiveCashBufferState
         @Suppress("UNCHECKED_CAST")
-        val modules = args[1] as List<HomeModuleType>
+        val modulePair = args[1] as Pair<List<HomeModuleType>, com.example.financehome.domain.HomeViewMode>
         val travelSum = args[2] as TravelDashboardSummary
         @Suppress("UNCHECKED_CAST")
         val infoRecords = args[3] as List<TravelInfoRecordEntity>
@@ -215,7 +215,8 @@ class DashboardViewModel @Inject constructor(
 
         TravelMetaSnapshot(
             cashBufferState = buffer,
-            homeModules = modules,
+            homeModules = modulePair.first,
+            homeViewMode = modulePair.second,
             travelSummary = travelSum,
             pinnedTravelInfos = infoRecords.filter { it.isPinned }.ifEmpty { infoRecords.take(3) },
             uncategorizedCount = uncategorized.size,
@@ -452,6 +453,7 @@ class DashboardViewModel @Inject constructor(
                 currentCashBalance = payCore.currentCashBalance,
                 cashBufferState = updatedCashBuffer,
                 homeModules = meta.homeModules,
+                homeViewMode = meta.homeViewMode,
                 safeToSpendStatus = safeToSpend,
                 monthlyOutlook = monthlyOutlook,
                 billsThisCheck = billsThisCheck,
@@ -498,6 +500,7 @@ class DashboardViewModel @Inject constructor(
             is DashboardUiEvent.MoveHomeModuleDown -> homeModulesRepo.moveModuleDown(event.type)
             is DashboardUiEvent.MoveHomeModule -> homeModulesRepo.moveModule(event.fromIndex, event.toIndex)
             DashboardUiEvent.ResetHomeModules -> homeModulesRepo.resetToDefaults()
+            is DashboardUiEvent.SetHomeViewMode -> homeModulesRepo.setViewMode(event.mode)
             is DashboardUiEvent.UpdateCurrentCashBalance -> billRepo.updateCurrentCashBalance(event.balance)
             is DashboardUiEvent.SelectMonthOffset -> selectedMonthOffset.value = event.offset.coerceAtLeast(0)
             is DashboardUiEvent.ToggleBillPaid -> viewModelScope.launch {
@@ -549,7 +552,11 @@ class DashboardViewModel @Inject constructor(
                 selectedCategory.value = if (selectedCategory.value == event.category) null else event.category
             }
             is DashboardUiEvent.UpdateTransactionCategory -> viewModelScope.launch {
-                transactionRepo.updateTransaction(event.transaction.copy(category = event.newCategory))
+                val updated = event.transaction.copy(category = event.newCategory)
+                travelRepo.updateTransactionWithTravelSync(updated)
+            }
+            is DashboardUiEvent.UpdateTransactionDetails -> viewModelScope.launch {
+                travelRepo.updateTransactionWithTravelSync(event.transaction)
             }
             is DashboardUiEvent.ToggleDiscretionary -> viewModelScope.launch {
                 transactionRepo.updateTransaction(event.transaction.copy(isDiscretionary = event.isDiscretionary))
@@ -809,6 +816,7 @@ class DashboardViewModel @Inject constructor(
     private data class TravelMetaSnapshot(
         val cashBufferState: com.example.financehome.domain.LiveCashBufferState,
         val homeModules: List<HomeModuleType>,
+        val homeViewMode: com.example.financehome.domain.HomeViewMode,
         val travelSummary: TravelDashboardSummary,
         val pinnedTravelInfos: List<TravelInfoRecordEntity>,
         val uncategorizedCount: Int,

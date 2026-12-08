@@ -1,6 +1,7 @@
 package com.example.financehome.ui.dashboard
 
 import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -28,6 +29,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.domain.HomeModuleType
+import com.example.financehome.domain.HomeViewMode
 import com.example.financehome.ui.analytics.AnalyticsScreen
 import com.example.financehome.ui.settings.SpendingThresholdDialog
 import com.example.financehome.ui.transactions.TransactionDetailSheet
@@ -98,24 +100,14 @@ fun DashboardScreen(
 
     Scaffold(
         floatingActionButton = {
-            if (!showAnalyticsView) {
-                if (isReorderMode) {
-                    ExtendedFloatingActionButton(
-                        onClick = { isReorderMode = false },
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary,
-                        icon = { Icon(Icons.Default.Check, contentDescription = null) },
-                        text = { Text("Done Reordering") }
-                    )
-                } else {
-                    FloatingActionButton(
-                        onClick = onNavigateToAddTransaction,
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
-                    ) {
-                        Icon(Icons.Default.Add, contentDescription = "Add Transaction")
-                    }
-                }
+            if (!showAnalyticsView && isReorderMode) {
+                ExtendedFloatingActionButton(
+                    onClick = { isReorderMode = false },
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary,
+                    icon = { Icon(Icons.Default.Check, contentDescription = null) },
+                    text = { Text("Done Reordering") }
+                )
             }
         },
         modifier = modifier
@@ -130,7 +122,7 @@ fun DashboardScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp)
             ) {
-                Spacer(modifier = Modifier.height(8.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -170,7 +162,7 @@ fun DashboardScreen(
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
                             IconButton(
                                 onClick = { showAnalyticsView = true },
@@ -200,7 +192,7 @@ fun DashboardScreen(
                             } else {
                                 FilledTonalButton(
                                     onClick = { showCustomizeModulesSheet = true },
-                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
                                     shape = RoundedCornerShape(12.dp),
                                     modifier = Modifier.height(34.dp)
                                 ) {
@@ -209,7 +201,7 @@ fun DashboardScreen(
                                         contentDescription = "Customize Home",
                                         modifier = Modifier.size(16.dp)
                                     )
-                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
                                     Text("Modules", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
@@ -217,16 +209,46 @@ fun DashboardScreen(
                     }
                 }
 
-                DashboardStatusBanners(
-                    availableUpdate = uiState.availableUpdate,
-                    hasNotificationAccess = hasNotificationAccess,
-                    hasPostNotifications = hasPostNotifications,
-                    dismissedNotificationWarning = dismissedNotificationWarning,
-                    context = context,
-                    onOpenUpdateDialog = { viewModel.onEvent(DashboardUiEvent.OpenUpdateDialog) },
-                    onDismissUpdateBanner = { viewModel.onEvent(DashboardUiEvent.DismissUpdateBanner) },
-                    onDismissNotificationWarning = { dismissedNotificationWarning = true }
-                )
+                if (!showAnalyticsView) {
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Surface(
+                        shape = RoundedCornerShape(12.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(3.dp),
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            HomeViewMode.entries.forEach { mode ->
+                                val selected = uiState.homeViewMode == mode
+                                Surface(
+                                    onClick = {
+                                        if (isReorderMode) isReorderMode = false
+                                        viewModel.onEvent(DashboardUiEvent.SetHomeViewMode(mode))
+                                    },
+                                    shape = RoundedCornerShape(9.dp),
+                                    color = if (selected) MaterialTheme.colorScheme.surface else MaterialTheme.colorScheme.surface.copy(alpha = 0f),
+                                    tonalElevation = if (selected) 2.dp else 0.dp,
+                                    modifier = Modifier.weight(1f)
+                                ) {
+                                    Text(
+                                        text = mode.label,
+                                        style = MaterialTheme.typography.labelLarge.copy(
+                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
+                                        ),
+                                        color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier
+                                            .padding(vertical = 7.dp)
+                                            .wrapContentWidth(Alignment.CenterHorizontally)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
 
                 Spacer(modifier = Modifier.height(10.dp))
             }
@@ -243,6 +265,10 @@ fun DashboardScreen(
                     uiState = uiState,
                     currencyFormat = currencyFormat,
                     isReorderMode = isReorderMode,
+                    hasNotificationAccess = hasNotificationAccess,
+                    hasPostNotifications = hasPostNotifications,
+                    dismissedNotificationWarning = dismissedNotificationWarning,
+                    onDismissNotificationWarning = { dismissedNotificationWarning = true },
                     onSetReorderMode = { isReorderMode = it },
                     onOpenCustomizeSheet = { showCustomizeModulesSheet = true },
                     onOpenReconcileDialog = { showReconcileDialog = true },
@@ -287,6 +313,10 @@ fun DashboardScreen(
                 viewModel.onEvent(DashboardUiEvent.UpdateTransactionCategory(activeTx, newCategory))
                 selectedTransactionId = null
                 fallbackTransactionForDetail = null
+            },
+            onUpdateTransaction = { updatedTx ->
+                viewModel.onEvent(DashboardUiEvent.UpdateTransactionDetails(updatedTx))
+                fallbackTransactionForDetail = updatedTx
             },
             onToggleDiscretionary = { isDisc ->
                 viewModel.onEvent(DashboardUiEvent.ToggleDiscretionary(activeTx, isDisc))
@@ -402,6 +432,10 @@ private fun DashboardOverviewModulesList(
     uiState: DashboardUiState,
     currencyFormat: NumberFormat,
     isReorderMode: Boolean,
+    hasNotificationAccess: Boolean,
+    hasPostNotifications: Boolean,
+    dismissedNotificationWarning: Boolean,
+    onDismissNotificationWarning: () -> Unit,
     onSetReorderMode: (Boolean) -> Unit,
     onOpenCustomizeSheet: () -> Unit,
     onOpenReconcileDialog: () -> Unit,
@@ -417,12 +451,24 @@ private fun DashboardOverviewModulesList(
     onNavigateToSnapTravelReceipt: () -> Unit,
     performLongPressHaptic: () -> Unit
 ) {
+    val context = LocalContext.current
     val listState = rememberLazyListState()
     var draggedModule by remember { mutableStateOf<HomeModuleType?>(null) }
     var draggedOffsetY by remember { mutableFloatStateOf(0f) }
-    val homeModules = uiState.homeModules
+    val isOverviewMode = uiState.homeViewMode == HomeViewMode.OVERVIEW
+    val overviewModules = remember {
+        listOf(
+            HomeModuleType.MONTHLY_OUTLOOK_HERO,
+            HomeModuleType.DEBT_PROGRESS,
+            HomeModuleType.QUICK_STATS_SPEND_DEBT,
+            HomeModuleType.TOP_CATEGORIES,
+            HomeModuleType.STOCK_PRICES_PORTFOLIO,
+            HomeModuleType.PROJECTED_VALUES
+        )
+    }
+    val displayedModules = if (isOverviewMode) overviewModules else uiState.homeModules
 
-    if (isReorderMode) {
+    if (!isOverviewMode && isReorderMode) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -481,69 +527,174 @@ private fun DashboardOverviewModulesList(
         modifier = Modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
-        contentPadding = PaddingValues(bottom = 96.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp)
+        contentPadding = PaddingValues(bottom = if (isReorderMode) 96.dp else 28.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        itemsIndexed(homeModules, key = { _, m -> m.name }) { index, moduleType ->
-            val isDraggingThis = draggedModule == moduleType
-            ReorderableModuleContainer(
-                moduleType = moduleType,
-                isReorderMode = isReorderMode,
-                isDragging = isDraggingThis,
-                canMoveUp = index > 0,
-                canMoveDown = index < homeModules.lastIndex,
-                onEnterReorderMode = {
-                    performLongPressHaptic()
-                    onSetReorderMode(true)
-                },
-                onMoveUp = { onEvent(DashboardUiEvent.MoveHomeModuleUp(moduleType)) },
-                onMoveDown = { onEvent(DashboardUiEvent.MoveHomeModuleDown(moduleType)) },
-                onRemove = { onEvent(DashboardUiEvent.RemoveHomeModule(moduleType)) },
-                onDragStart = {
-                    performLongPressHaptic()
-                    draggedModule = moduleType
-                    draggedOffsetY = 0f
-                },
-                onDragDelta = { delta ->
-                    draggedOffsetY += delta
-                    val visibleItems = listState.layoutInfo.visibleItemsInfo
-                    val currentIdx = homeModules.indexOf(moduleType)
-                    val currentItem = visibleItems.firstOrNull { it.key == moduleType.name }
-                    if (currentIdx >= 0 && currentItem != null) {
-                        val itemSpacingPx = listState.layoutInfo.mainAxisItemSpacing
-                        if (draggedOffsetY > 0f && currentIdx < homeModules.lastIndex) {
-                            val nextModule = homeModules[currentIdx + 1]
-                            val nextItem = visibleItems.firstOrNull { it.key == nextModule.name }
-                            val threshold = (nextItem?.size ?: currentItem.size) / 2f
-                            if (draggedOffsetY > threshold) {
-                                val step = (nextItem?.size ?: currentItem.size) + itemSpacingPx
-                                onEvent(DashboardUiEvent.MoveHomeModule(currentIdx, currentIdx + 1))
-                                draggedOffsetY -= step.toFloat()
-                            }
-                        } else if (draggedOffsetY < 0f && currentIdx > 0) {
-                            val prevModule = homeModules[currentIdx - 1]
-                            val prevItem = visibleItems.firstOrNull { it.key == prevModule.name }
-                            val threshold = (prevItem?.size ?: currentItem.size) / 2f
-                            if (-draggedOffsetY > threshold) {
-                                val step = (prevItem?.size ?: currentItem.size) + itemSpacingPx
-                                onEvent(DashboardUiEvent.MoveHomeModule(currentIdx, currentIdx - 1))
-                                draggedOffsetY += step.toFloat()
+        item(key = "compact_alerts_and_quick_actions") {
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                DashboardCompactAlertStrip(
+                    availableUpdate = uiState.availableUpdate,
+                    hasNotificationAccess = hasNotificationAccess,
+                    hasPostNotifications = hasPostNotifications,
+                    dismissedNotificationWarning = dismissedNotificationWarning,
+                    uncategorizedCount = uiState.uncategorizedCount,
+                    showMissingReceiptsBanner = uiState.showMissingReceiptsBanner,
+                    missingReceipts = uiState.transactionsMissingReceipts,
+                    context = context,
+                    onOpenUpdateDialog = { onEvent(DashboardUiEvent.OpenUpdateDialog) },
+                    onDismissUpdateBanner = { onEvent(DashboardUiEvent.DismissUpdateBanner) },
+                    onDismissNotificationWarning = onDismissNotificationWarning,
+                    onNavigateToSwipeCategorize = onNavigateToSwipeCategorize,
+                    onInspectMissingReceipt = onSelectTransaction,
+                    onDismissAllMissingReceipts = {
+                        onEvent(DashboardUiEvent.DismissMissingReceiptsBanner(markAllAsNoReceipt = true))
+                    }
+                )
+                if (!isOverviewMode) {
+                    DashboardQuickActionsStrip(
+                        timeClockState = uiState.timeClockState,
+                        onAddTransaction = onNavigateToAddTransaction,
+                        onSnapReceipt = onNavigateToSnapTravelReceipt,
+                        onPunchShift = { onEvent(DashboardUiEvent.AdvanceShiftPunch) }
+                    )
+                }
+            }
+        }
+
+        itemsIndexed(
+            items = displayedModules,
+            key = { _, m -> if (isOverviewMode) "ov_${m.name}" else m.name }
+        ) { index, moduleType ->
+            if (isOverviewMode) {
+                DashboardModuleCardContent(
+                    moduleType = moduleType,
+                    uiState = uiState,
+                    currencyFormat = currencyFormat,
+                    onOpenReconcileDialog = onOpenReconcileDialog,
+                    onSelectAnalyticsTab = onSelectAnalyticsTab,
+                    onSelectTransaction = onSelectTransaction,
+                    onEvent = onEvent,
+                    onNavigateToAddTransaction = onNavigateToAddTransaction,
+                    onNavigateToDebts = onNavigateToDebts,
+                    onNavigateToSwipeCategorize = onNavigateToSwipeCategorize,
+                    onNavigateToCashFlow = onNavigateToCashFlow,
+                    onNavigateToInvest = onNavigateToInvest,
+                    onNavigateToTravel = onNavigateToTravel,
+                    onNavigateToSnapTravelReceipt = onNavigateToSnapTravelReceipt
+                )
+            } else {
+                val isDraggingThis = draggedModule == moduleType
+                ReorderableModuleContainer(
+                    moduleType = moduleType,
+                    isReorderMode = isReorderMode,
+                    isDragging = isDraggingThis,
+                    canMoveUp = index > 0,
+                    canMoveDown = index < displayedModules.lastIndex,
+                    onEnterReorderMode = {
+                        performLongPressHaptic()
+                        onSetReorderMode(true)
+                    },
+                    onMoveUp = { onEvent(DashboardUiEvent.MoveHomeModuleUp(moduleType)) },
+                    onMoveDown = { onEvent(DashboardUiEvent.MoveHomeModuleDown(moduleType)) },
+                    onRemove = { onEvent(DashboardUiEvent.RemoveHomeModule(moduleType)) },
+                    onDragStart = {
+                        performLongPressHaptic()
+                        draggedModule = moduleType
+                        draggedOffsetY = 0f
+                    },
+                    onDragDelta = { delta ->
+                        draggedOffsetY += delta
+                        val visibleItems = listState.layoutInfo.visibleItemsInfo
+                        val currentIdx = displayedModules.indexOf(moduleType)
+                        val currentItem = visibleItems.firstOrNull { it.key == moduleType.name }
+                        if (currentIdx >= 0 && currentItem != null) {
+                            val itemSpacingPx = listState.layoutInfo.mainAxisItemSpacing
+                            if (draggedOffsetY > 0f && currentIdx < displayedModules.lastIndex) {
+                                val nextModule = displayedModules[currentIdx + 1]
+                                val nextItem = visibleItems.firstOrNull { it.key == nextModule.name }
+                                val threshold = (nextItem?.size ?: currentItem.size) / 2f
+                                if (draggedOffsetY > threshold) {
+                                    val step = (nextItem?.size ?: currentItem.size) + itemSpacingPx
+                                    onEvent(DashboardUiEvent.MoveHomeModule(currentIdx, currentIdx + 1))
+                                    draggedOffsetY -= step.toFloat()
+                                }
+                            } else if (draggedOffsetY < 0f && currentIdx > 0) {
+                                val prevModule = displayedModules[currentIdx - 1]
+                                val prevItem = visibleItems.firstOrNull { it.key == prevModule.name }
+                                val threshold = (prevItem?.size ?: currentItem.size) / 2f
+                                if (-draggedOffsetY > threshold) {
+                                    val step = (prevItem?.size ?: currentItem.size) + itemSpacingPx
+                                    onEvent(DashboardUiEvent.MoveHomeModule(currentIdx, currentIdx - 1))
+                                    draggedOffsetY += step.toFloat()
+                                }
                             }
                         }
-                    }
-                },
-                onDragEnd = {
-                    draggedModule = null
-                    draggedOffsetY = 0f
-                },
-                modifier = Modifier
-                    .zIndex(if (isDraggingThis) 1f else 0f)
-                    .then(if (!isDraggingThis) Modifier.animateItem() else Modifier)
-                    .graphicsLayer {
-                        translationY = if (isDraggingThis) draggedOffsetY else 0f
-                    }
-            ) {
-                when (moduleType) {
+                    },
+                    onDragEnd = {
+                        draggedModule = null
+                        draggedOffsetY = 0f
+                    },
+                    modifier = Modifier
+                        .zIndex(if (isDraggingThis) 1f else 0f)
+                        .then(if (!isDraggingThis) Modifier.animateItem() else Modifier)
+                        .graphicsLayer {
+                            translationY = if (isDraggingThis) draggedOffsetY else 0f
+                        }
+                ) {
+                    DashboardModuleCardContent(
+                        moduleType = moduleType,
+                        uiState = uiState,
+                        currencyFormat = currencyFormat,
+                        onOpenReconcileDialog = onOpenReconcileDialog,
+                        onSelectAnalyticsTab = onSelectAnalyticsTab,
+                        onSelectTransaction = onSelectTransaction,
+                        onEvent = onEvent,
+                        onNavigateToAddTransaction = onNavigateToAddTransaction,
+                        onNavigateToDebts = onNavigateToDebts,
+                        onNavigateToSwipeCategorize = onNavigateToSwipeCategorize,
+                        onNavigateToCashFlow = onNavigateToCashFlow,
+                        onNavigateToInvest = onNavigateToInvest,
+                        onNavigateToTravel = onNavigateToTravel,
+                        onNavigateToSnapTravelReceipt = onNavigateToSnapTravelReceipt
+                    )
+                }
+            }
+        }
+
+        if (!isOverviewMode) {
+            item(key = "customize_home_footer") {
+                OutlinedButton(
+                    onClick = onOpenCustomizeSheet,
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp)
+                ) {
+                    Icon(Icons.Default.DashboardCustomize, contentDescription = null, modifier = Modifier.size(18.dp))
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Text("Add or Customize Daily Modules")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DashboardModuleCardContent(
+    moduleType: HomeModuleType,
+    uiState: DashboardUiState,
+    currencyFormat: NumberFormat,
+    onOpenReconcileDialog: () -> Unit,
+    onSelectAnalyticsTab: () -> Unit,
+    onSelectTransaction: (Transaction) -> Unit,
+    onEvent: (DashboardUiEvent) -> Unit,
+    onNavigateToAddTransaction: () -> Unit,
+    onNavigateToDebts: () -> Unit,
+    onNavigateToSwipeCategorize: () -> Unit,
+    onNavigateToCashFlow: (Boolean) -> Unit,
+    onNavigateToInvest: () -> Unit,
+    onNavigateToTravel: () -> Unit,
+    onNavigateToSnapTravelReceipt: () -> Unit
+) {
+    when (moduleType) {
                     HomeModuleType.MONTHLY_OUTLOOK_HERO -> {
                         UnifiedMonthlyHeroCard(
                             outlook = uiState.monthlyOutlook,
@@ -589,6 +740,9 @@ private fun DashboardOverviewModulesList(
                         SafeToSpendHomeCard(
                             status = uiState.safeToSpendStatus,
                             currencyFormat = currencyFormat,
+                            cashBufferState = uiState.cashBufferState,
+                            projectedEndOfMonthBalance = uiState.monthlyOutlook.projectedEndOfMonthBalance,
+                            onReconcileCashBalance = onOpenReconcileDialog,
                             onClick = { onNavigateToCashFlow(false) }
                         )
                     }
@@ -677,24 +831,5 @@ private fun DashboardOverviewModulesList(
                             onOpenCashFlow = { onNavigateToCashFlow(false) }
                         )
                     }
-                }
-            }
-        }
-
-        item {
-            OutlinedButton(
-                onClick = onOpenCustomizeSheet,
-                modifier = Modifier.fillMaxWidth(),
-                shape = RoundedCornerShape(14.dp)
-            ) {
-                Icon(Icons.Default.DashboardCustomize, contentDescription = null, modifier = Modifier.size(18.dp))
-                Spacer(modifier = Modifier.width(8.dp))
-                Text("Add or Customize Home Modules")
-            }
-        }
-
-        item {
-            Spacer(modifier = Modifier.height(80.dp))
-        }
     }
 }

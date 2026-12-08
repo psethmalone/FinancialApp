@@ -980,6 +980,23 @@ private fun PayPeriodHoursHistorySection(
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
+                                    if (group.totalHolidayHours > 0.0 || group.totalHolidayPay > 0.0 || group.totalSickHours > 0.0 || group.totalSickPay > 0.0) {
+                                        val ptoParts = buildList {
+                                            if (group.totalHolidayHours > 0.0 || group.totalHolidayPay > 0.0) {
+                                                val hStr = if (group.totalHolidayHours > 0.0) String.format(Locale.US, "%.1fh ", group.totalHolidayHours) else ""
+                                                add("Holiday $hStr(${currencyFormat.format(group.totalHolidayPay)})")
+                                            }
+                                            if (group.totalSickHours > 0.0 || group.totalSickPay > 0.0) {
+                                                val sStr = if (group.totalSickHours > 0.0) String.format(Locale.US, "%.1fh ", group.totalSickHours) else ""
+                                                add("Sick $sStr(${currencyFormat.format(group.totalSickPay)})")
+                                            }
+                                        }
+                                        Text(
+                                            text = ptoParts.joinToString(" • "),
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
                                 }
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
@@ -1004,12 +1021,23 @@ private fun PayPeriodHoursHistorySection(
                                 group.shifts.forEach { shift ->
                                     val shiftDate = LocalDate.ofEpochDay(shift.shiftDateEpochDay)
                                     val hrs = shift.netWorkedMillis / 3_600_000.0
-                                    val spanText = if (shift.clockInTime != null && shift.clockOutTime != null) {
+                                    val extraPayTags = buildList {
+                                        if (shift.holidayHours > 0.0) add(String.format(Locale.US, "Hol %.1fh", shift.holidayHours))
+                                        if (shift.holidayPayAmount > 0.0) add("Hol +${currencyFormat.format(shift.holidayPayAmount)}")
+                                        if (shift.sickHours > 0.0) add(String.format(Locale.US, "Sick %.1fh", shift.sickHours))
+                                        if (shift.sickPayAmount > 0.0) add("Sick +${currencyFormat.format(shift.sickPayAmount)}")
+                                    }
+                                    val baseSpan = if (shift.clockInTime != null && shift.clockOutTime != null) {
                                         val inStr = Instant.ofEpochMilli(shift.clockInTime).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
                                         val outStr = Instant.ofEpochMilli(shift.clockOutTime).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
                                         "$inStr – $outStr"
                                     } else {
-                                        shift.notes ?: "Manual Entry"
+                                        shift.notes ?: "Manual / PTO Entry"
+                                    }
+                                    val spanText = if (extraPayTags.isNotEmpty()) {
+                                        "$baseSpan • ${extraPayTags.joinToString(" • ")}"
+                                    } else {
+                                        baseSpan
                                     }
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1022,14 +1050,19 @@ private fun PayPeriodHoursHistorySection(
                                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
                                             )
                                             Text(
-                                                text = shift.notes?.takeIf { it.isNotBlank() && it != spanText }?.let { "$spanText • $it" } ?: spanText,
+                                                text = shift.notes?.takeIf { it.isNotBlank() && it != baseSpan }?.let { "$spanText • $it" } ?: spanText,
                                                 style = MaterialTheme.typography.labelSmall,
                                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                                             )
                                         }
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            val rightSummary = when {
+                                                hrs > 0.0 -> String.format(Locale.US, "%.2fh", hrs)
+                                                shift.holidayHours + shift.sickHours > 0.0 -> String.format(Locale.US, "%.2fh PTO", shift.holidayHours + shift.sickHours)
+                                                else -> currencyFormat.format(shift.holidayPayAmount + shift.sickPayAmount)
+                                            }
                                             Text(
-                                                text = String.format(Locale.US, "%.2fh", hrs),
+                                                text = rightSummary,
                                                 style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                                             )
                                             IconButton(

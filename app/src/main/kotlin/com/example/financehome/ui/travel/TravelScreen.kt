@@ -56,6 +56,9 @@ import com.example.financehome.domain.TravelWeekBreakdown
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
+import com.example.financehome.ui.transactions.AddReceiptItemDialog
+import com.example.financehome.ui.transactions.EditReceiptItemDialog
+import com.example.financehome.ui.transactions.ReceiptDatePickerRow
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.NumberFormat
@@ -455,7 +458,7 @@ fun TravelScreen(
             availableYardNumbers = availableYardNumbers,
             onDismiss = { inspectingExpenseId = null },
             onCopy = { label, value -> copyToClipboard(context, label, value) },
-            onUpdateDetails = { tripName, yardNumber, notes, confirmationCode, ticketNumber ->
+            onUpdateDetails = { merchant, amount, category, expenseDateMillis, tripName, yardNumber, notes, confirmationCode, ticketNumber ->
                 viewModel.onEvent(
                     TravelUiEvent.UpdateRefundableExpenseDetails(
                         expense = inspectingExpense,
@@ -463,7 +466,11 @@ fun TravelScreen(
                         yardNumber = yardNumber,
                         notes = notes,
                         confirmationCode = confirmationCode,
-                        ticketNumber = ticketNumber
+                        ticketNumber = ticketNumber,
+                        merchant = merchant,
+                        amount = amount,
+                        category = category,
+                        expenseDateMillis = expenseDateMillis
                     )
                 )
             },
@@ -484,6 +491,9 @@ fun TravelScreen(
             },
             onAddReceiptItem = { item ->
                 viewModel.onEvent(TravelUiEvent.AddExpenseReceiptItem(inspectingExpense, item))
+            },
+            onUpdateReceiptItem = { item ->
+                viewModel.onEvent(TravelUiEvent.UpdateExpenseReceiptItem(item))
             },
             onDeleteReceiptItem = { item ->
                 viewModel.onEvent(TravelUiEvent.DeleteExpenseReceiptItem(item))
@@ -1682,6 +1692,10 @@ private fun ReimbursementMiniStat(
     }
 }
 
+private val TRAVEL_RECEIPT_CATEGORIES = listOf(
+    "Gas", "Airfare", "Laundry", "Hotel", "Rental Car", "Meals", "Mileage", "Supplies", "Work Travel"
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TravelExpenseDetailSheet(
@@ -1695,13 +1709,24 @@ private fun TravelExpenseDetailSheet(
     availableYardNumbers: List<String>,
     onDismiss: () -> Unit,
     onCopy: (String, String) -> Unit,
-    onUpdateDetails: (tripName: String, yardNumber: String?, notes: String?, confirmationCode: String?, ticketNumber: String?) -> Unit,
+    onUpdateDetails: (
+        merchant: String,
+        amount: Double,
+        category: String,
+        expenseDateMillis: Long,
+        tripName: String,
+        yardNumber: String?,
+        notes: String?,
+        confirmationCode: String?,
+        ticketNumber: String?
+    ) -> Unit,
     onUpdateStatus: (String) -> Unit,
     onCreateCaptureUri: () -> Pair<File, Uri>,
     onSavePickedUri: suspend (Uri) -> String,
     onAttachReceipt: (String) -> Unit,
     onRemoveReceipt: () -> Unit,
     onAddReceiptItem: (ReceiptItem) -> Unit,
+    onUpdateReceiptItem: (ReceiptItem) -> Unit = {},
     onDeleteReceiptItem: (ReceiptItem) -> Unit,
     onLinkTransaction: (Transaction) -> Unit,
     onCreateBankTransaction: () -> Unit,
@@ -1713,12 +1738,21 @@ private fun TravelExpenseDetailSheet(
     var showZoomImage by remember { mutableStateOf(false) }
     var showLinkTxDialog by remember { mutableStateOf(false) }
     var showAddItemDialog by remember { mutableStateOf(false) }
-    var showEditDetails by remember { mutableStateOf(false) }
-    var editTripName by remember(expense.tripName) { mutableStateOf(expense.tripName) }
-    var editYardNumber by remember(expense.yardNumber) { mutableStateOf(expense.yardNumber.orEmpty()) }
-    var editConfirmationCode by remember(expense.confirmationCode) { mutableStateOf(expense.confirmationCode.orEmpty()) }
-    var editTicketNumber by remember(expense.ticketNumber) { mutableStateOf(expense.ticketNumber.orEmpty()) }
-    var editNotes by remember(expense.notes) { mutableStateOf(expense.notes.orEmpty()) }
+    var editingReceiptItem by remember { mutableStateOf<ReceiptItem?>(null) }
+    var showEditDetails by remember(expense.id) { mutableStateOf(false) }
+    var editMerchant by remember(expense.id, expense.merchant) { mutableStateOf(expense.merchant) }
+    var editAmountText by remember(expense.id, expense.amount) {
+        mutableStateOf(String.format(Locale.US, "%.2f", expense.amount))
+    }
+    var editCategory by remember(expense.id, expense.category) { mutableStateOf(expense.category) }
+    var editExpenseDateMillis by remember(expense.id, expense.expenseDateMillis) {
+        mutableStateOf(expense.expenseDateMillis)
+    }
+    var editTripName by remember(expense.id, expense.tripName) { mutableStateOf(expense.tripName) }
+    var editYardNumber by remember(expense.id, expense.yardNumber) { mutableStateOf(expense.yardNumber.orEmpty()) }
+    var editConfirmationCode by remember(expense.id, expense.confirmationCode) { mutableStateOf(expense.confirmationCode.orEmpty()) }
+    var editTicketNumber by remember(expense.id, expense.ticketNumber) { mutableStateOf(expense.ticketNumber.orEmpty()) }
+    var editNotes by remember(expense.id, expense.notes) { mutableStateOf(expense.notes.orEmpty()) }
     var tempCameraUri by remember { mutableStateOf<String?>(null) }
 
     val effectiveReceiptUri = expense.receiptImageUri ?: linkedTransaction?.receiptImageUri
@@ -1810,9 +1844,9 @@ private fun TravelExpenseDetailSheet(
                                 Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(13.dp))
                                 Text(
                                     text = if (!expense.yardNumber.isNullOrBlank()) {
-                                        "Yard #${expense.yardNumber} • Edit Deployment"
+                                        "Yard #${expense.yardNumber} • Edit Receipt"
                                     } else {
-                                        "Add Yard # / Deployment"
+                                        "Edit Receipt & Yard #"
                                     },
                                     style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
                                 )
@@ -1831,6 +1865,10 @@ private fun TravelExpenseDetailSheet(
             }
 
             if (showEditDetails) {
+                val parsedEditAmount = editAmountText.toDoubleOrNull()
+                val categoryOptions = remember(editCategory) {
+                    (TRAVEL_RECEIPT_CATEGORIES + editCategory).filter { it.isNotBlank() }.distinct()
+                }
                 Card(
                     shape = RoundedCornerShape(12.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
@@ -1841,6 +1879,38 @@ private fun TravelExpenseDetailSheet(
                             .padding(12.dp),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
+                        OutlinedTextField(
+                            value = editMerchant,
+                            onValueChange = { editMerchant = it },
+                            label = { Text("Merchant / Vendor") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        OutlinedTextField(
+                            value = editAmountText,
+                            onValueChange = { editAmountText = it },
+                            label = { Text("Amount ($)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                        Text("Category", style = MaterialTheme.typography.labelMedium)
+                        Row(
+                            modifier = Modifier.horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            categoryOptions.forEach { cat ->
+                                FilterChip(
+                                    selected = editCategory.equals(cat, ignoreCase = true),
+                                    onClick = { editCategory = cat },
+                                    label = { Text(cat) }
+                                )
+                            }
+                        }
+                        ReceiptDatePickerRow(
+                            timestampMillis = editExpenseDateMillis,
+                            onTimestampChange = { editExpenseDateMillis = it }
+                        )
                         OutlinedTextField(
                             value = editTripName,
                             onValueChange = { editTripName = it },
@@ -1913,16 +1983,23 @@ private fun TravelExpenseDetailSheet(
                         ) {
                             TextButton(onClick = { showEditDetails = false }) { Text("Cancel") }
                             Spacer(modifier = Modifier.width(6.dp))
-                            Button(onClick = {
-                                onUpdateDetails(
-                                    editTripName.trim().ifBlank { "Work Trip" },
-                                    editYardNumber.trim().ifBlank { null },
-                                    editNotes.trim().ifBlank { null },
-                                    editConfirmationCode.trim().ifBlank { null },
-                                    editTicketNumber.trim().ifBlank { null }
-                                )
-                                showEditDetails = false
-                            }) { Text("Save") }
+                            Button(
+                                onClick = {
+                                    onUpdateDetails(
+                                        editMerchant.trim().ifBlank { expense.merchant },
+                                        maxOf(0.0, parsedEditAmount ?: expense.amount),
+                                        editCategory.trim().ifBlank { expense.category },
+                                        editExpenseDateMillis,
+                                        editTripName.trim().ifBlank { "Work Trip" },
+                                        editYardNumber.trim().ifBlank { null },
+                                        editNotes.trim().ifBlank { null },
+                                        editConfirmationCode.trim().ifBlank { null },
+                                        editTicketNumber.trim().ifBlank { null }
+                                    )
+                                    showEditDetails = false
+                                },
+                                enabled = editMerchant.isNotBlank() && parsedEditAmount != null && parsedEditAmount >= 0.0
+                            ) { Text("Save") }
                         }
                     }
                 }
@@ -2051,6 +2128,9 @@ private fun TravelExpenseDetailSheet(
                                     TextButton(onClick = { launchCamera() }, contentPadding = PaddingValues(horizontal = 4.dp)) {
                                         Text("Retake", style = MaterialTheme.typography.labelSmall)
                                     }
+                                    TextButton(onClick = { launchGallery() }, contentPadding = PaddingValues(horizontal = 4.dp)) {
+                                        Text("Gallery", style = MaterialTheme.typography.labelSmall)
+                                    }
                                     TextButton(
                                         onClick = onRemoveReceipt,
                                         colors = ButtonDefaults.textButtonColors(contentColor = MaterialTheme.colorScheme.error),
@@ -2117,7 +2197,11 @@ private fun TravelExpenseDetailSheet(
                         ) {
                             receiptItems.forEach { item ->
                                 Row(
-                                    modifier = Modifier.fillMaxWidth(),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .clickable { editingReceiptItem = item }
+                                        .padding(vertical = 2.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
@@ -2129,7 +2213,7 @@ private fun TravelExpenseDetailSheet(
                                             overflow = TextOverflow.Ellipsis
                                         )
                                         Text(
-                                            text = item.category.displayName,
+                                            text = "${item.category.displayName} • Tap to edit",
                                             style = MaterialTheme.typography.labelSmall,
                                             color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
@@ -2139,6 +2223,12 @@ private fun TravelExpenseDetailSheet(
                                             text = currencyFormat.format(item.price),
                                             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
                                         )
+                                        IconButton(
+                                            onClick = { editingReceiptItem = item },
+                                            modifier = Modifier.size(28.dp)
+                                        ) {
+                                            Icon(Icons.Default.Edit, contentDescription = "Edit item", modifier = Modifier.size(14.dp))
+                                        }
                                         IconButton(
                                             onClick = { onDeleteReceiptItem(item) },
                                             modifier = Modifier.size(28.dp)
@@ -2321,64 +2411,27 @@ private fun TravelExpenseDetailSheet(
     }
 
     if (showAddItemDialog) {
-        var name by remember { mutableStateOf("") }
-        var priceText by remember { mutableStateOf("") }
-        var qtyText by remember { mutableStateOf("1") }
-        AlertDialog(
-            onDismissRequest = { showAddItemDialog = false },
-            title = { Text("Add Receipt Item") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        label = { Text("Item Description") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = priceText,
-                        onValueChange = { priceText = it },
-                        label = { Text("Amount ($)") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    OutlinedTextField(
-                        value = qtyText,
-                        onValueChange = { qtyText = it },
-                        label = { Text("Quantity") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
+        AddReceiptItemDialog(
+            transactionId = linkedTransaction?.id ?: expense.linkedTransactionId ?: "",
+            onDismiss = { showAddItemDialog = false },
+            onAdd = { newItem ->
+                onAddReceiptItem(newItem)
+                showAddItemDialog = false
+            }
+        )
+    }
+
+    editingReceiptItem?.let { item ->
+        EditReceiptItemDialog(
+            item = item,
+            onDismiss = { editingReceiptItem = null },
+            onSave = { updated ->
+                onUpdateReceiptItem(updated)
+                editingReceiptItem = null
             },
-            confirmButton = {
-                val p = priceText.toDoubleOrNull()
-                val q = qtyText.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                Button(
-                    onClick = {
-                        if (name.isNotBlank() && p != null && p > 0.0) {
-                            onAddReceiptItem(
-                                    ReceiptItem(
-                                        id = UUID.randomUUID().toString(),
-                                        transactionId = linkedTransaction?.id ?: expense.linkedTransactionId ?: "",
-                                        name = name.trim(),
-                                        price = p,
-                                        quantity = q.toDouble(),
-                                        unitPrice = p / q,
-                                        category = ReceiptItemCategory.OTHER
-                                    )
-                            )
-                            showAddItemDialog = false
-                        }
-                    },
-                    enabled = name.isNotBlank() && p != null && p > 0.0
-                ) { Text("Save") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showAddItemDialog = false }) { Text("Cancel") }
+            onDelete = {
+                onDeleteReceiptItem(item)
+                editingReceiptItem = null
             }
         )
     }

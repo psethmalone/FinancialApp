@@ -83,7 +83,11 @@ sealed interface TravelUiEvent {
         val yardNumber: String?,
         val notes: String?,
         val confirmationCode: String? = expense.confirmationCode,
-        val ticketNumber: String? = expense.ticketNumber
+        val ticketNumber: String? = expense.ticketNumber,
+        val merchant: String = expense.merchant,
+        val amount: Double = expense.amount,
+        val category: String = expense.category,
+        val expenseDateMillis: Long = expense.expenseDateMillis
     ) : TravelUiEvent
     data class UpdateRefundableStatus(
         val expense: RefundableExpenseEntity,

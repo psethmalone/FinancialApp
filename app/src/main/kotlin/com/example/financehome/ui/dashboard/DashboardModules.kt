@@ -164,7 +164,10 @@ fun SafeToSpendHomeCard(
     status: SafeToSpendStatus,
     currencyFormat: NumberFormat,
     onClick: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    cashBufferState: LiveCashBufferState? = null,
+    projectedEndOfMonthBalance: Double? = null,
+    onReconcileCashBalance: (() -> Unit)? = null
 ) {
     val badgeColor: Color
     val textColor: Color
@@ -217,7 +220,7 @@ fun SafeToSpendHomeCard(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Safe to Spend (This Check)",
+                        text = "Daily Safe-to-Spend",
                         style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                     )
                 }
@@ -237,7 +240,7 @@ fun SafeToSpendHomeCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.Bottom
             ) {
-                Column {
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                     Text(
                         text = currencyFormat.format(status.remainingSafeToSpend),
                         style = MaterialTheme.typography.headlineMedium.copy(
@@ -247,9 +250,11 @@ fun SafeToSpendHomeCard(
                         color = textColor
                     )
                     Text(
-                        text = "Spent ${currencyFormat.format(status.spentThisCycle)} of ${currencyFormat.format(status.initialCushion)} cushion",
+                        text = "Spent ${currencyFormat.format(status.spentThisCycle)} of ${currencyFormat.format(status.initialCushion)} check",
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -263,7 +268,7 @@ fun SafeToSpendHomeCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = "${status.daysUntilPay}d until payday",
+                        text = "${status.daysUntilPay}d to payday",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -274,11 +279,87 @@ fun SafeToSpendHomeCard(
                 progress = { status.spentPercentage.coerceIn(0f, 1f) },
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(8.dp)
+                    .height(7.dp)
                     .clip(RoundedCornerShape(4.dp)),
                 color = textColor,
                 trackColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.6f)
             )
+
+            if (cashBufferState != null || projectedEndOfMonthBalance != null) {
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (cashBufferState != null) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .then(
+                                    if (onReconcileCashBalance != null) {
+                                        Modifier.clickable(onClick = onReconcileCashBalance)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .padding(end = 8.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Checking Cash",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                if (onReconcileCashBalance != null) {
+                                    Icon(
+                                        imageVector = Icons.Default.Edit,
+                                        contentDescription = "Edit cash balance",
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(12.dp)
+                                    )
+                                }
+                            }
+                            Text(
+                                text = currencyFormat.format(cashBufferState.liveBalance),
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (cashBufferState.liveBalance >= 0.0) MaterialTheme.colorScheme.onSurface else ColorExpense,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    if (projectedEndOfMonthBalance != null) {
+                        Column(
+                            horizontalAlignment = Alignment.End,
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = "Est. Month End",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = currencyFormat.format(projectedEndOfMonthBalance),
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    fontFeatureSettings = "tnum"
+                                ),
+                                color = if (projectedEndOfMonthBalance >= 0.0) ColorIncome else ColorExpense,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -359,7 +440,10 @@ fun BillsThisCheckHomeCard(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             } else {
-                state.obligations.take(4).forEach { item ->
+                state.obligations
+                    .sortedWith(compareBy({ it.isPaid }, { it.dueDate }))
+                    .take(3)
+                    .forEach { item ->
                     Surface(
                         shape = RoundedCornerShape(10.dp),
                         color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
@@ -436,7 +520,11 @@ fun BillsThisCheckHomeCard(
                     onClick = onOpenCashFlow,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
                 ) {
-                    Text("Open Full Paycheck Schedule →", style = MaterialTheme.typography.labelMedium)
+                    val moreCount = (state.obligations.size - 3).coerceAtLeast(0)
+                    Text(
+                        text = if (moreCount > 0) "+$moreCount more in Paycheck Schedule →" else "Paycheck Schedule →",
+                        style = MaterialTheme.typography.labelMedium
+                    )
                 }
             }
         }
@@ -802,6 +890,7 @@ fun WorkTravelHomeCard(
 ) {
     val context = LocalContext.current
     val totalPendingRefund = summary.pendingReimbursementTotal + summary.submittedReimbursementTotal
+    var showPinnedVault by remember { mutableStateOf(false) }
 
     Card(
         onClick = onOpenTravel,
@@ -856,51 +945,74 @@ fun WorkTravelHomeCard(
             }
 
             if (pinnedInfos.isNotEmpty()) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                pinnedInfos.take(2).forEach { info ->
-                    val primaryCopy = info.confirmationCode.ifBlank { info.ticketNumber }
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
-                        modifier = Modifier.fillMaxWidth()
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 10.dp, vertical = 6.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showPinnedVault = !showPinnedVault }
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Pinned Vault Codes (${pinnedInfos.size})",
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Icon(
+                        imageVector = if (showPinnedVault) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                        contentDescription = if (showPinnedVault) "Collapse vault codes" else "Expand vault codes",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                if (showPinnedVault) {
+                    pinnedInfos.take(2).forEach { info ->
+                        val primaryCopy = info.confirmationCode.ifBlank { info.ticketNumber }
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.surface.copy(alpha = 0.85f),
+                            modifier = Modifier.fillMaxWidth()
                         ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    text = listOf(info.providerName, info.title).filter { it.isNotBlank() }.distinct().joinToString(" • "),
-                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                val detailText = listOfNotNull(
-                                    info.confirmationCode.takeIf { it.isNotBlank() }?.let { "Conf: $it" },
-                                    info.ticketNumber.takeIf { it.isNotBlank() }?.let { "Tkt/ID: $it" },
-                                    info.travelDateText.takeIf { it.isNotBlank() }
-                                ).joinToString(" • ")
-                                if (detailText.isNotBlank()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                     Text(
-                                        text = detailText,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        text = listOf(info.providerName, info.title).filter { it.isNotBlank() }.distinct().joinToString(" • "),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis
                                     )
+                                    val detailText = listOfNotNull(
+                                        info.confirmationCode.takeIf { it.isNotBlank() }?.let { "Conf: $it" },
+                                        info.ticketNumber.takeIf { it.isNotBlank() }?.let { "Tkt/ID: $it" },
+                                        info.travelDateText.takeIf { it.isNotBlank() }
+                                    ).joinToString(" • ")
+                                    if (detailText.isNotBlank()) {
+                                        Text(
+                                            text = detailText,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
                                 }
-                            }
-                            if (primaryCopy.isNotBlank()) {
-                                TextButton(
-                                    onClick = { copyToClipboard(context, "Travel Code", primaryCopy) },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
-                                ) {
-                                    Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                if (primaryCopy.isNotBlank()) {
+                                    TextButton(
+                                        onClick = { copyToClipboard(context, "Travel Code", primaryCopy) },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp)
+                                    ) {
+                                        Icon(Icons.Default.ContentCopy, contentDescription = null, modifier = Modifier.size(14.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text("Copy", style = MaterialTheme.typography.labelSmall)
+                                    }
                                 }
                             }
                         }
@@ -910,26 +1022,11 @@ fun WorkTravelHomeCard(
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = if (onSnapReceipt != null) Arrangement.SpaceBetween else Arrangement.End,
+                horizontalArrangement = Arrangement.End,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                if (onSnapReceipt != null) {
-                    FilledTonalButton(
-                        onClick = onSnapReceipt,
-                        contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        modifier = Modifier.height(34.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.PhotoCamera,
-                            contentDescription = null,
-                            modifier = Modifier.size(16.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Snap Receipt", style = MaterialTheme.typography.labelMedium)
-                    }
-                }
                 Text(
-                    text = "Manage Travel, Bonuses & Vault →",
+                    text = "Open Travel & Vault →",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
                     color = MaterialTheme.colorScheme.primary
                 )
@@ -1130,7 +1227,7 @@ fun HomeModulesCustomizeSheet(
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                     )
                     Text(
-                        text = "Hold any card (~1s) on Home to drag & reorder, or customize below.",
+                        text = "Hold any Daily card (~1s) to reorder, or add/hide below. Monthly, Debts & Portfolio also live in Overview.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1337,7 +1434,7 @@ fun Modifier.detectModuleLongPress(
     if (!enabled) return this
     return this.pointerInput(enabled) {
         val touchSlop = viewConfiguration.touchSlop
-        val longPressTimeoutMs = maxOf(viewConfiguration.longPressTimeoutMillis * 2L, 850L)
+        val longPressTimeoutMs = (viewConfiguration.longPressTimeoutMillis + 350L).coerceAtLeast(850L)
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
             var cancelled = false

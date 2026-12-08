@@ -14,6 +14,7 @@ import com.example.financehome.domain.AnalyticsEngine
 import com.example.financehome.domain.AnalyticsPeriod
 import com.example.financehome.domain.AnalyticsReport
 import com.example.financehome.domain.HomeModuleType
+import com.example.financehome.domain.HomeViewMode
 import com.example.financehome.domain.LiveCashBufferState
 import com.example.financehome.domain.OutlookStatusLevel
 import com.example.financehome.domain.SafeToSpendStatus
@@ -41,6 +42,7 @@ data class DashboardUiState(
     val currentCashBalance: Double = 0.0,
     val cashBufferState: LiveCashBufferState = LiveCashBufferState(),
     val homeModules: List<HomeModuleType> = HomeModuleType.defaultOrder(),
+    val homeViewMode: HomeViewMode = HomeViewMode.DAILY,
     val safeToSpendStatus: SafeToSpendStatus = SafeToSpendStatus.empty(),
     val monthlyOutlook: DashboardMonthlyOutlook = DashboardMonthlyOutlook(
         selectedYearMonth = YearMonth.now(),
@@ -90,6 +92,7 @@ sealed interface DashboardUiEvent {
     data class MoveHomeModuleDown(val type: HomeModuleType) : DashboardUiEvent
     data class MoveHomeModule(val fromIndex: Int, val toIndex: Int) : DashboardUiEvent
     data object ResetHomeModules : DashboardUiEvent
+    data class SetHomeViewMode(val mode: HomeViewMode) : DashboardUiEvent
     data class UpdateCurrentCashBalance(val balance: Double) : DashboardUiEvent
     data class SelectMonthOffset(val offset: Int) : DashboardUiEvent
     data class ToggleBillPaid(val bill: Bill, val targetDate: LocalDate? = null) : DashboardUiEvent
@@ -107,6 +110,7 @@ sealed interface DashboardUiEvent {
     data class UpdateSearchQuery(val query: String) : DashboardUiEvent
     data class SelectCategory(val category: String?) : DashboardUiEvent
     data class UpdateTransactionCategory(val transaction: Transaction, val newCategory: String) : DashboardUiEvent
+    data class UpdateTransactionDetails(val transaction: Transaction) : DashboardUiEvent
     data class ToggleDiscretionary(val transaction: Transaction, val isDiscretionary: Boolean) : DashboardUiEvent
     data class ToggleReimbursable(val transaction: Transaction, val isReimbursable: Boolean) : DashboardUiEvent
     data class SetReimbursementStatus(val transaction: Transaction, val newStatus: String) : DashboardUiEvent

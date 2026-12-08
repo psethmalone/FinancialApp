@@ -165,9 +165,19 @@ class StartupCrashReproTest {
                 assertNull("Expected no crash on tab $tabLabel", CrashHandler.getLastCrash(context))
             }
 
-            // Verify a brief 500ms hold does NOT accidentally enter reorder mode, while an ~950ms hold does
+            // Verify switching between Overview and Daily views, and verify <950ms hold does NOT enter reorder mode while 1000ms hold does
             val monthHeader = YearMonth.now().format(DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US))
-            composeRule.onNodeWithText(monthHeader).performTouchInput {
+            composeRule.onNodeWithText("Overview").performClick()
+            composeRule.waitUntil(timeoutMillis = 10000) {
+                composeRule.onAllNodesWithText(monthHeader).fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText(monthHeader).assertExists()
+
+            composeRule.onNodeWithText("Daily").performClick()
+            composeRule.waitUntil(timeoutMillis = 10000) {
+                composeRule.onAllNodesWithText("Daily Safe-to-Spend").fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Daily Safe-to-Spend").performTouchInput {
                 down(center)
                 advanceEventTime(500L)
                 moveBy(Offset(0f, 40f))
@@ -176,13 +186,13 @@ class StartupCrashReproTest {
             composeRule.waitForIdle()
             assertEquals(0, composeRule.onAllNodesWithText("Reorganizing Home Modules").fetchSemanticsNodes().size)
 
-            composeRule.onNodeWithText(monthHeader).performTouchInput {
+            composeRule.onNodeWithText("Daily Safe-to-Spend").performTouchInput {
                 longClick(durationMillis = 1000L)
             }
             composeRule.waitForIdle()
             composeRule.onNodeWithText("Reorganizing Home Modules").assertExists()
             assertEquals(2, composeRule.onAllNodesWithText("Done").fetchSemanticsNodes().size)
-            composeRule.onNodeWithContentDescription("Move Monthly Buffer & Cash Runway down").performClick()
+            composeRule.onNodeWithContentDescription("Move Safe-to-Spend & Cash Hero down").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithContentDescription("Done Reordering").performClick()
             composeRule.waitForIdle()
@@ -252,12 +262,16 @@ class StartupCrashReproTest {
         context.getSharedPreferences("finance_home_modules_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         val repo = HomeModulesRepository(context)
         val initial = repo.activeModules.value
+        assertEquals(4, initial.size)
         val third = initial[2]
         repo.moveModule(2, 0)
         assertEquals(third, repo.activeModules.value[0])
 
         val reloaded = HomeModulesRepository(context)
         assertEquals(third, reloaded.activeModules.value[0])
+        assertEquals(com.example.financehome.domain.HomeViewMode.DAILY, reloaded.viewMode.value)
+        reloaded.setViewMode(com.example.financehome.domain.HomeViewMode.OVERVIEW)
+        assertEquals(com.example.financehome.domain.HomeViewMode.OVERVIEW, HomeModulesRepository(context).viewMode.value)
     }
 
     @Test

@@ -612,4 +612,113 @@ class UiStateEventsTest {
             store.clear()
         }
     }
+
+    @Test
+    fun receiptEditing_syncsChangesBidirectionallyBetweenTravelAndTransactions() = runBlocking {
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val receiptRepo = ReceiptRepository(context, db.receiptDao(), db.transactionDao())
+        val billRepo = BillRepository(
+            db.billDao(),
+            db.billOccurrenceDao(),
+            db.merchantBillRuleDao(),
+            db.transactionDao(),
+            context
+        )
+        val debtRepo = DebtRepository(db.debtDao())
+
+        val store = ViewModelStore()
+        val txVm = store.obtain(TransactionsViewModel::class.java) {
+            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo)
+        }
+        val travelVm = store.obtain(TravelViewModel::class.java) {
+            TravelViewModel(travelRepo, receiptRepo)
+        }
+        val txCollector = launch(mainDispatcher) { txVm.uiState.collect {} }
+        val travelCollector = launch(mainDispatcher) { travelVm.uiState.collect {} }
+
+        try {
+            travelVm.onEvent(
+                TravelUiEvent.AddRefundableExpense(
+                    merchant = "Shell Typos",
+                    amount = 42.50,
+                    category = "Gas",
+                    tripName = "Nashville CAT",
+                    notes = "Initial typo",
+                    alsoLogBankTransaction = true,
+                    yardNumber = "102",
+                    confirmationCode = "CONF1"
+                )
+            )
+            val createdState = withTimeout(20000) {
+                travelVm.uiState.first { state ->
+                    state.refundableExpenses.size == 1 && state.linkedTransactionsByExpenseId.size == 1
+                }
+            }
+            val expense = createdState.refundableExpenses.first()
+            val updatedDateMillis = expense.expenseDateMillis - 86_400_000L
+
+            // 1. Edit travel receipt (merchant, amount, category, date, yard #, confirmation #, ticket #, notes)
+            travelVm.onEvent(
+                TravelUiEvent.UpdateRefundableExpenseDetails(
+                    expense = expense,
+                    tripName = "Nashville CAT Updated",
+                    yardNumber = "412",
+                    notes = "Corrected diesel fill",
+                    confirmationCode = "CONF99",
+                    ticketNumber = "TKT888",
+                    merchant = "Shell Station #412",
+                    amount = 68.75,
+                    category = "Airfare",
+                    expenseDateMillis = updatedDateMillis
+                )
+            )
+            val afterTravelEdit = withTimeout(20000) {
+                travelVm.uiState.first { state ->
+                    val exp = state.refundableExpenses.firstOrNull()
+                    val tx = exp?.let { state.linkedTransactionsByExpenseId[it.id] }
+                    exp?.merchant == "Shell Station #412" &&
+                        exp.amount == 68.75 &&
+                        tx?.merchant == "Shell Station #412" &&
+                        tx.amount == 68.75 &&
+                        tx.yardNumber == "412"
+                }
+            }
+            val syncedExpense = afterTravelEdit.refundableExpenses.first()
+            val syncedTx = afterTravelEdit.linkedTransactionsByExpenseId.getValue(syncedExpense.id)
+            assertEquals("Airfare", syncedExpense.category)
+            assertEquals("Airfare", syncedTx.category)
+            assertEquals("CONF99", syncedExpense.confirmationCode)
+            assertEquals("TKT888", syncedExpense.ticketNumber)
+            assertEquals(updatedDateMillis, syncedTx.timestampMillis)
+
+            // 2. Edit via Transactions screen detail sheet and confirm linked Travel expense updates too
+            txVm.onEvent(
+                TransactionsUiEvent.UpdateTransactionDetails(
+                    syncedTx.copy(
+                        merchant = "Delta Air Lines",
+                        amount = 312.40,
+                        category = "Airfare",
+                        yardNumber = "905",
+                        notes = "Fixed airfare amount"
+                    )
+                )
+            )
+            val afterTxEdit = withTimeout(20000) {
+                travelVm.uiState.first { state ->
+                    val exp = state.refundableExpenses.firstOrNull()
+                    val tx = exp?.let { state.linkedTransactionsByExpenseId[it.id] }
+                    exp?.merchant == "Delta Air Lines" &&
+                        exp.amount == 312.40 &&
+                        exp.yardNumber == "905" &&
+                        tx?.amount == 312.40
+                }
+            }
+            assertEquals("Fixed airfare amount", afterTxEdit.refundableExpenses.first().notes)
+        } finally {
+            txCollector.cancel()
+            travelCollector.cancel()
+            store.clear()
+        }
+    }
 }

@@ -330,8 +330,9 @@ class WageRepository @Inject constructor(
     }
 
     /**
-     * Records or replaces Week 1 / Week 2 hours worked for an ended previous pay period cleanly in
-     * `time_punches`, allowing backfilling forgotten periods without overwriting active pay-period hours.
+     * Records or replaces Week 1 / Week 2 worked, holiday, and sick hours/pay for an ended
+     * previous pay period in `time_punches`, allowing backfilling forgotten periods without
+     * overwriting active pay-period hours.
      */
     suspend fun savePreviousPayPeriodHours(
         period: WorkPayPeriod,
@@ -340,22 +341,45 @@ class WageRepository @Inject constructor(
         paycheckConfig: PaycheckConfig,
         activeToday: LocalDate = LocalDate.now(),
         notes: String? = null,
-        refreshWidgets: Boolean = true
+        refreshWidgets: Boolean = true,
+        week1HolidayHours: Double = 0.0,
+        week1HolidayPayAmount: Double = 0.0,
+        week1SickHours: Double = 0.0,
+        week1SickPayAmount: Double = 0.0,
+        week2HolidayHours: Double = 0.0,
+        week2HolidayPayAmount: Double = 0.0,
+        week2SickHours: Double = 0.0,
+        week2SickPayAmount: Double = 0.0
     ) {
         suspend fun writeWeekManualSummary(
             weekStart: LocalDate,
             weekEndExclusive: LocalDate,
             hours: Double,
+            holidayHours: Double,
+            holidayPayAmount: Double,
+            sickHours: Double,
+            sickPayAmount: Double,
             weekTag: String
         ) {
             val existing = wageDao.getPunchesInRangeSync(weekStart.toEpochDay(), weekEndExclusive.toEpochDay())
             existing.forEach { wageDao.deleteTimePunch(it) }
             val cleanHours = maxOf(0.0, hours)
-            if (cleanHours > 0.0) {
+            val cleanHolH = maxOf(0.0, holidayHours)
+            val cleanHolPay = maxOf(0.0, holidayPayAmount)
+            val cleanSickH = maxOf(0.0, sickHours)
+            val cleanSickPay = maxOf(0.0, sickPayAmount)
+            val hasAnyPayEntry = cleanHours > 0.0 ||
+                cleanHolH > 0.0 ||
+                cleanHolPay > 0.0 ||
+                cleanSickH > 0.0 ||
+                cleanSickPay > 0.0
+            if (hasAnyPayEntry) {
                 val netMillis = (cleanHours * MILLIS_PER_HOUR).roundToLong()
                 val zone = ZoneId.systemDefault()
-                val startMillis = weekStart.atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
-                val endMillis = startMillis + netMillis
+                val startMillis = if (netMillis > 0L) {
+                    weekStart.atTime(8, 0).atZone(zone).toInstant().toEpochMilli()
+                } else null
+                val endMillis = startMillis?.plus(netMillis)
                 wageDao.upsertTimePunch(
                     TimePunchEntity(
                         id = "manual_period_${weekTag}_${period.startDate.toEpochDay()}",
@@ -365,6 +389,10 @@ class WageRepository @Inject constructor(
                         clockOutTime = endMillis,
                         status = ShiftStatus.CLOCKED_OUT.name,
                         netWorkedMillis = netMillis,
+                        holidayHours = cleanHolH,
+                        holidayPayAmount = cleanHolPay,
+                        sickHours = cleanSickH,
+                        sickPayAmount = cleanSickPay,
                         notes = notes?.takeIf { it.isNotBlank() } ?: "Logged Past Period ($weekTag)",
                         updatedAtMillis = System.currentTimeMillis()
                     )
@@ -372,9 +400,27 @@ class WageRepository @Inject constructor(
             }
         }
 
-        writeWeekManualSummary(period.week1Start, period.week1End, week1Hours, "W1")
+        writeWeekManualSummary(
+            weekStart = period.week1Start,
+            weekEndExclusive = period.week1End,
+            hours = week1Hours,
+            holidayHours = week1HolidayHours,
+            holidayPayAmount = week1HolidayPayAmount,
+            sickHours = week1SickHours,
+            sickPayAmount = week1SickPayAmount,
+            weekTag = "W1"
+        )
         if (paycheckConfig.frequency != PayFrequency.WEEKLY && period.week2Start != null && period.week2End != null) {
-            writeWeekManualSummary(period.week2Start, period.week2End, week2Hours ?: 0.0, "W2")
+            writeWeekManualSummary(
+                weekStart = period.week2Start,
+                weekEndExclusive = period.week2End,
+                hours = week2Hours ?: 0.0,
+                holidayHours = week2HolidayHours,
+                holidayPayAmount = week2HolidayPayAmount,
+                sickHours = week2SickHours,
+                sickPayAmount = week2SickPayAmount,
+                weekTag = "W2"
+            )
         }
 
         if (period.containsDate(activeToday)) {

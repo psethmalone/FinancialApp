@@ -184,6 +184,10 @@ fun SwipeCategorizeScreen(
                 viewModel.updateTransactionCategory(currentTx, newCategory)
                 selectedTransactionForReceipt = null
             },
+            onUpdateTransaction = { updatedTx ->
+                viewModel.updateTransactionDetails(updatedTx)
+                selectedTransactionForReceipt = updatedTx
+            },
             onToggleDiscretionary = { isDisc ->
                 viewModel.toggleDiscretionary(currentTx, isDisc)
                 selectedTransactionForReceipt = selectedTransactionForReceipt?.copy(isDiscretionary = isDisc)

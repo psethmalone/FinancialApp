@@ -211,4 +211,30 @@ class RoomMigrationTest {
             statements.any { it.contains("ALTER TABLE refundable_expenses ADD COLUMN ticketNumber TEXT") }
         )
     }
+
+    @Test
+    fun testMigration18To19AddsHolidayAndSickPayColumnsToTimePunches() {
+        val recorder = RecordingDatabase()
+        val db = recorder.createProxy()
+
+        AppDatabase.MIGRATION_18_19.migrate(db)
+
+        val statements = recorder.executedSql
+        assertTrue(
+            "Must add holidayHours to time_punches",
+            statements.any { it.contains("ALTER TABLE time_punches ADD COLUMN holidayHours REAL NOT NULL DEFAULT 0.0") }
+        )
+        assertTrue(
+            "Must add holidayPayAmount to time_punches",
+            statements.any { it.contains("ALTER TABLE time_punches ADD COLUMN holidayPayAmount REAL NOT NULL DEFAULT 0.0") }
+        )
+        assertTrue(
+            "Must add sickHours to time_punches",
+            statements.any { it.contains("ALTER TABLE time_punches ADD COLUMN sickHours REAL NOT NULL DEFAULT 0.0") }
+        )
+        assertTrue(
+            "Must add sickPayAmount to time_punches",
+            statements.any { it.contains("ALTER TABLE time_punches ADD COLUMN sickPayAmount REAL NOT NULL DEFAULT 0.0") }
+        )
+    }
 }

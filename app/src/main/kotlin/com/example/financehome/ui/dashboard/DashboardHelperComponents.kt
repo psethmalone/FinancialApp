@@ -26,17 +26,264 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.financehome.data.local.CategoryTotal
 import com.example.financehome.data.model.AppUpdateInfo
+import com.example.financehome.data.model.ShiftStatus
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.domain.LiveCashBufferState
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
+import com.example.financehome.ui.theme.ColorWarning
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
+
+/**
+ * Single-row horizontal strip of dismissible status chips replacing stacked full-height alert banners.
+ */
+@Composable
+fun DashboardCompactAlertStrip(
+    availableUpdate: AppUpdateInfo?,
+    hasNotificationAccess: Boolean,
+    hasPostNotifications: Boolean,
+    dismissedNotificationWarning: Boolean,
+    uncategorizedCount: Int,
+    showMissingReceiptsBanner: Boolean,
+    missingReceipts: List<Transaction>,
+    context: Context,
+    onOpenUpdateDialog: () -> Unit,
+    onDismissUpdateBanner: () -> Unit,
+    onDismissNotificationWarning: () -> Unit,
+    onNavigateToSwipeCategorize: () -> Unit,
+    onInspectMissingReceipt: (Transaction) -> Unit,
+    onDismissAllMissingReceipts: () -> Unit
+) {
+    val hasPermAlert = (!hasNotificationAccess || !hasPostNotifications) && !dismissedNotificationWarning
+    val hasUpdate = availableUpdate != null
+    val hasUncat = uncategorizedCount > 0
+    val hasReceipts = showMissingReceiptsBanner && missingReceipts.isNotEmpty()
+    if (!hasPermAlert && !hasUpdate && !hasUncat && !hasReceipts) return
+
+    LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (hasUpdate && availableUpdate != null) {
+            item(key = "alert_update") {
+                InputChip(
+                    selected = true,
+                    onClick = onOpenUpdateDialog,
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.SystemUpdate,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "Update v${availableUpdate.versionName}",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    },
+                    trailingIcon = {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Dismiss update alert",
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clickable { onDismissUpdateBanner() }
+                        )
+                    }
+                )
+            }
+        }
+        if (hasPermAlert) {
+            item(key = "alert_perm") {
+                InputChip(
+                    selected = false,
+                    onClick = {
+                        val intent = if (!hasNotificationAccess) {
+                            Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)
+                        } else {
+                            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                                putExtra(Settings.EXTRA_APP_PACKAGE, context.packageName)
+                            }
+                        }
+                        context.startActivity(intent)
+                    },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.NotificationsOff,
+                            contentDescription = null,
+                            tint = ColorExpense,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = if (!hasNotificationAccess) "Enable Bank Sync" else "Allow Alerts",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    },
+                    trailingIcon = {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Dismiss notification warning",
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clickable { onDismissNotificationWarning() }
+                        )
+                    }
+                )
+            }
+        }
+        if (hasUncat) {
+            item(key = "alert_uncategorized") {
+                AssistChip(
+                    onClick = onNavigateToSwipeCategorize,
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.Rule,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "$uncategorizedCount to categorize",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
+                )
+            }
+        }
+        if (hasReceipts) {
+            item(key = "alert_receipts") {
+                InputChip(
+                    selected = false,
+                    onClick = { onInspectMissingReceipt(missingReceipts.first()) },
+                    leadingIcon = {
+                        Icon(
+                            Icons.Default.ReceiptLong,
+                            contentDescription = null,
+                            tint = ColorWarning,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            text = "${missingReceipts.size} missing receipt${if (missingReceipts.size == 1) "" else "s"}",
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    },
+                    trailingIcon = {
+                        Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Dismiss missing receipts",
+                            modifier = Modifier
+                                .size(15.dp)
+                                .clickable { onDismissAllMissingReceipts() }
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
+
+/**
+ * Compact 3-action strip replacing floating-button clutter and bulky always-on clock/receipt buttons.
+ */
+@Composable
+fun DashboardQuickActionsStrip(
+    timeClockState: HomeTimeClockState,
+    onAddTransaction: () -> Unit,
+    onSnapReceipt: () -> Unit,
+    onPunchShift: () -> Unit
+) {
+    val shiftStatus = ShiftStatus.fromString(timeClockState.activeShift?.status)
+    val clockLabel = when (shiftStatus) {
+        ShiftStatus.CLOCKED_OUT -> if (timeClockState.todayWorkedHours > 0.0) {
+            String.format(Locale.US, "In (%.1fh)", timeClockState.todayWorkedHours)
+        } else {
+            "Clock In"
+        }
+        ShiftStatus.WORKING -> String.format(Locale.US, "Lunch · %.1fh", timeClockState.todayWorkedHours)
+        ShiftStatus.ON_LUNCH -> "End Lunch"
+        ShiftStatus.POST_LUNCH -> String.format(Locale.US, "Out · %.1fh", timeClockState.todayWorkedHours)
+    }
+    val clockTint = when (shiftStatus) {
+        ShiftStatus.CLOCKED_OUT -> ColorIncome
+        ShiftStatus.WORKING -> ColorWarning
+        ShiftStatus.ON_LUNCH -> ColorIncome
+        ShiftStatus.POST_LUNCH -> ColorExpense
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        FilledTonalButton(
+            onClick = onAddTransaction,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "Expense",
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        FilledTonalButton(
+            onClick = onSnapReceipt,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(Icons.Default.PhotoCamera, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = "Receipt",
+                style = MaterialTheme.typography.labelMedium,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+        OutlinedButton(
+            onClick = onPunchShift,
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+            shape = RoundedCornerShape(12.dp),
+            modifier = Modifier.weight(1f)
+        ) {
+            Icon(
+                Icons.Default.AccessTime,
+                contentDescription = null,
+                tint = clockTint,
+                modifier = Modifier.size(16.dp)
+            )
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(
+                text = clockLabel,
+                style = MaterialTheme.typography.labelMedium,
+                color = clockTint,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
 
 @Composable
 fun DashboardStatusBanners(

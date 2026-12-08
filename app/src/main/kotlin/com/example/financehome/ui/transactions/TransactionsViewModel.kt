@@ -114,7 +114,11 @@ class TransactionsViewModel @Inject constructor(
                 selectedCategory.value = if (selectedCategory.value == event.category) null else event.category
             }
             is TransactionsUiEvent.UpdateTransactionCategory -> viewModelScope.launch {
-                transactionRepo.updateTransaction(event.transaction.copy(category = event.newCategory))
+                val updated = event.transaction.copy(category = event.newCategory)
+                travelRepo.updateTransactionWithTravelSync(updated)
+            }
+            is TransactionsUiEvent.UpdateTransactionDetails -> viewModelScope.launch {
+                travelRepo.updateTransactionWithTravelSync(event.transaction)
             }
             is TransactionsUiEvent.ToggleDiscretionary -> viewModelScope.launch {
                 transactionRepo.updateTransaction(event.transaction.copy(isDiscretionary = event.isDiscretionary))

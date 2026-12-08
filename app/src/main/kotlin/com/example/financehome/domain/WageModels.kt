@@ -31,7 +31,11 @@ data class WeeklyGrossBreakdown(
     val holidayHourlyPay: Double = 0.0,
     val holidayBonusAmount: Double = 0.0,
     val totalHolidayPay: Double = holidayHourlyPay + holidayBonusAmount,
-    val totalGrossPay: Double = regularPay + overtimePay + holidayHourlyPay + holidayBonusAmount
+    val sickHours: Double = 0.0,
+    val sickHourlyPay: Double = 0.0,
+    val sickBonusAmount: Double = 0.0,
+    val totalSickPay: Double = sickHourlyPay + sickBonusAmount,
+    val totalGrossPay: Double = regularPay + overtimePay + totalHolidayPay + totalSickPay
 )
 
 data class WageEstimate(
@@ -62,5 +66,17 @@ data class WorkPeriodShiftHistoryGroup(
     val totalHours: Double,
     val estimatedGrossPay: Double,
     val shifts: List<com.example.financehome.data.model.TimePunchEntity>,
-    val isWeeklySchedule: Boolean
+    val isWeeklySchedule: Boolean,
+    val week1HolidayHours: Double = 0.0,
+    val week1HolidayBonusAmount: Double = 0.0,
+    val week1SickHours: Double = 0.0,
+    val week1SickPayAmount: Double = 0.0,
+    val week2HolidayHours: Double = 0.0,
+    val week2HolidayBonusAmount: Double = 0.0,
+    val week2SickHours: Double = 0.0,
+    val week2SickPayAmount: Double = 0.0,
+    val totalHolidayHours: Double = 0.0,
+    val totalHolidayPay: Double = 0.0,
+    val totalSickHours: Double = 0.0,
+    val totalSickPay: Double = 0.0
 )

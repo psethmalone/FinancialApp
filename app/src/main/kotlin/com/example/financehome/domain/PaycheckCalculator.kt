@@ -199,8 +199,8 @@ object PaycheckCalculator {
     }
 
     /**
-     * Computes weekly gross wage components across worked regular/overtime hours and
-     * dedicated holiday hours/bonuses without altering standard overtime thresholds.
+     * Computes weekly gross wage components across worked regular/overtime hours,
+     * dedicated holiday hours/bonuses, and paid sick hours/pay without altering standard overtime thresholds.
      */
     fun calculateWeeklyGrossPay(
         workedHours: Double,
@@ -209,7 +209,10 @@ object PaycheckCalculator {
         holidayHours: Double = 0.0,
         holidayPayRate: Double = maxOf(0.0, hourlyRate) * maxOf(0.0, overtimeMultiplier),
         holidayBonusAmount: Double = 0.0,
-        overtimeThresholdHours: Double = 40.0
+        overtimeThresholdHours: Double = 40.0,
+        sickHours: Double = 0.0,
+        sickPayRate: Double = maxOf(0.0, hourlyRate),
+        sickBonusAmount: Double = 0.0
     ): WeeklyGrossBreakdown {
         val (regularHours, overtimeHours) = splitStandardAndOvertimeHours(workedHours, overtimeThresholdHours)
         val safeRate = maxOf(0.0, hourlyRate)
@@ -220,6 +223,12 @@ object PaycheckCalculator {
         val safeHolidayRate = maxOf(0.0, holidayPayRate)
         val holidayHourlyPay = safeHolidayHours * safeHolidayRate
         val safeHolidayBonus = maxOf(0.0, holidayBonusAmount)
+        val safeSickHours = maxOf(0.0, sickHours)
+        val safeSickRate = maxOf(0.0, sickPayRate)
+        val sickHourlyPay = safeSickHours * safeSickRate
+        val safeSickBonus = maxOf(0.0, sickBonusAmount)
+        val totalHolidayPay = holidayHourlyPay + safeHolidayBonus
+        val totalSickPay = sickHourlyPay + safeSickBonus
         return WeeklyGrossBreakdown(
             regularHours = regularHours,
             overtimeHours = overtimeHours,
@@ -228,8 +237,12 @@ object PaycheckCalculator {
             overtimePay = overtimePay,
             holidayHourlyPay = holidayHourlyPay,
             holidayBonusAmount = safeHolidayBonus,
-            totalHolidayPay = holidayHourlyPay + safeHolidayBonus,
-            totalGrossPay = regularPay + overtimePay + holidayHourlyPay + safeHolidayBonus
+            totalHolidayPay = totalHolidayPay,
+            sickHours = safeSickHours,
+            sickHourlyPay = sickHourlyPay,
+            sickBonusAmount = safeSickBonus,
+            totalSickPay = totalSickPay,
+            totalGrossPay = regularPay + overtimePay + totalHolidayPay + totalSickPay
         )
     }
 

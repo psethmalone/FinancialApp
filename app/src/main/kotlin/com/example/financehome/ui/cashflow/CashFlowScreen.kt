@@ -411,18 +411,28 @@ fun CashFlowScreen(
         CashFlowLogPastPeriodHoursDialog(
             paycheckConfig = uiState.paycheckConfig,
             existingHistoryGroups = uiState.shiftHistoryGroups,
+            wageConfig = uiState.wageConfig,
+            currencyFormat = currencyFormat,
             initialPeriod = initialPastPeriodForDialog,
             onDismiss = {
                 showLogPastPeriodDialog = false
                 initialPastPeriodForDialog = null
             },
-            onSave = { period, w1Hours, w2Hours, notes ->
+            onSave = { submission ->
                 viewModel.onEvent(
                     DebtsCashFlowUiEvent.SavePreviousPayPeriodHours(
-                        period = period,
-                        week1Hours = w1Hours,
-                        week2Hours = w2Hours,
-                        notes = notes
+                        period = submission.period,
+                        week1Hours = submission.week1Hours,
+                        week2Hours = submission.week2Hours,
+                        notes = submission.notes,
+                        week1HolidayHours = submission.week1HolidayHours,
+                        week1HolidayPayAmount = submission.week1HolidayPayAmount,
+                        week1SickHours = submission.week1SickHours,
+                        week1SickPayAmount = submission.week1SickPayAmount,
+                        week2HolidayHours = submission.week2HolidayHours,
+                        week2HolidayPayAmount = submission.week2HolidayPayAmount,
+                        week2SickHours = submission.week2SickHours,
+                        week2SickPayAmount = submission.week2SickPayAmount
                     )
                 )
                 showLogPastPeriodDialog = false

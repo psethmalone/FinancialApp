@@ -252,7 +252,11 @@ class TravelViewModel private constructor(
                     yardNumber = event.yardNumber,
                     notes = event.notes,
                     confirmationCode = event.confirmationCode,
-                    ticketNumber = event.ticketNumber
+                    ticketNumber = event.ticketNumber,
+                    merchant = event.merchant,
+                    amount = event.amount,
+                    category = event.category,
+                    expenseDateMillis = event.expenseDateMillis
                 )
             }
             is TravelUiEvent.UpdateRefundableStatus -> viewModelScope.launch {

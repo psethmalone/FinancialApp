@@ -12,6 +12,8 @@ import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.ExpandLess
+import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -851,17 +853,37 @@ fun CashFlowVerifyPaydayDialog(
 private fun anchorDateDisplay(date: LocalDate): String =
     date.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US))
 
+data class PastPeriodHoursSubmission(
+    val period: WorkPayPeriod,
+    val week1Hours: Double,
+    val week2Hours: Double?,
+    val notes: String? = null,
+    val week1HolidayHours: Double = 0.0,
+    val week1HolidayPayAmount: Double = 0.0,
+    val week1SickHours: Double = 0.0,
+    val week1SickPayAmount: Double = 0.0,
+    val week2HolidayHours: Double = 0.0,
+    val week2HolidayPayAmount: Double = 0.0,
+    val week2SickHours: Double = 0.0,
+    val week2SickPayAmount: Double = 0.0
+)
+
+private fun formatPositiveDecimal(value: Double?): String =
+    if (value != null && value > 0.0) String.format(Locale.US, "%.2f", value) else ""
+
 /**
- * Dialog allowing users to backfill or update Week 1 / Week 2 hours worked for any ended
- * previous pay period without modifying the currently active pay period estimate.
+ * Dialog allowing users to backfill or update Week 1 / Week 2 worked hours, holiday hours/pay,
+ * and sick hours/pay for any ended previous pay period without modifying the active cycle.
  */
 @Composable
 fun CashFlowLogPastPeriodHoursDialog(
     paycheckConfig: PaycheckConfig,
     existingHistoryGroups: List<WorkPeriodShiftHistoryGroup>,
+    wageConfig: WageConfig = WageConfig(),
+    currencyFormat: NumberFormat = NumberFormat.getCurrencyInstance(Locale.US),
     initialPeriod: WorkPayPeriod? = null,
     onDismiss: () -> Unit,
-    onSave: (WorkPayPeriod, Double, Double?, String?) -> Unit
+    onSave: (PastPeriodHoursSubmission) -> Unit
 ) {
     val pastPeriods = remember(paycheckConfig, initialPeriod) {
         val base = WageCalculator.previousWorkPeriods(paycheckConfig, count = 24).toMutableList()
@@ -884,28 +906,97 @@ fun CashFlowLogPastPeriodHoursDialog(
         }
     }
     var week1Text by remember(selectedPeriod, historyMatch) {
-        val initialW1 = historyMatch?.week1Hours
-        mutableStateOf(
-            if (initialW1 != null && initialW1 > 0.0) String.format(Locale.US, "%.2f", initialW1) else ""
-        )
+        mutableStateOf(formatPositiveDecimal(historyMatch?.week1Hours))
+    }
+    var week1HolHoursText by remember(selectedPeriod, historyMatch) {
+        mutableStateOf(formatPositiveDecimal(historyMatch?.week1HolidayHours))
+    }
+    var week1HolPayText by remember(selectedPeriod, historyMatch) {
+        mutableStateOf(formatPositiveDecimal(historyMatch?.week1HolidayBonusAmount))
+    }
+    var week1SickHoursText by remember(selectedPeriod, historyMatch) {
+        mutableStateOf(formatPositiveDecimal(historyMatch?.week1SickHours))
+    }
+    var week1SickPayText by remember(selectedPeriod, historyMatch) {
+        mutableStateOf(formatPositiveDecimal(historyMatch?.week1SickPayAmount))
     }
     var week2Text by remember(selectedPeriod, historyMatch) {
-        val initialW2 = historyMatch?.week2Hours
-        mutableStateOf(
-            if (initialW2 != null && initialW2 > 0.0) String.format(Locale.US, "%.2f", initialW2) else ""
-        )
+        mutableStateOf(formatPositiveDecimal(historyMatch?.week2Hours))
     }
-    var notesText by remember(selectedPeriod) { mutableStateOf("") }
+    var week2HolHoursText by remember(selectedPeriod, historyMatch) {
+        mutableStateOf(formatPositiveDecimal(historyMatch?.week2HolidayHours))
+    }
+    var week2HolPayText by remember(selectedPeriod, historyMatch) {
+        mutableStateOf(formatPositiveDecimal(historyMatch?.week2HolidayBonusAmount))
+    }
+    var week2SickHoursText by remember(selectedPeriod, historyMatch) {
+        mutableStateOf(formatPositiveDecimal(historyMatch?.week2SickHours))
+    }
+    var week2SickPayText by remember(selectedPeriod, historyMatch) {
+        mutableStateOf(formatPositiveDecimal(historyMatch?.week2SickPayAmount))
+    }
+    var notesText by remember(selectedPeriod, historyMatch) {
+        val existingNote = historyMatch?.shifts
+            ?.firstOrNull { !it.notes.isNullOrBlank() && !it.notes.startsWith("Logged Past Period") }
+            ?.notes
+            .orEmpty()
+        mutableStateOf(existingNote)
+    }
 
     val shortFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
     val isWeekly = paycheckConfig.frequency == PayFrequency.WEEKLY
-    val w1Parsed = if (week1Text.isBlank()) 0.0 else week1Text.toDoubleOrNull()
-    val w2Parsed = if (isWeekly || week2Text.isBlank()) 0.0 else week2Text.toDoubleOrNull()
-    val canSave = selectedPeriod != null && w1Parsed != null && w1Parsed >= 0.0 && w2Parsed != null && w2Parsed >= 0.0
+    fun parseOptionalNonNegative(raw: String): Double? =
+        if (raw.isBlank()) 0.0 else raw.trim().toDoubleOrNull()?.takeIf { it >= 0.0 }
+
+    val w1Parsed = parseOptionalNonNegative(week1Text)
+    val w1HolH = parseOptionalNonNegative(week1HolHoursText)
+    val w1HolPay = parseOptionalNonNegative(week1HolPayText)
+    val w1SickH = parseOptionalNonNegative(week1SickHoursText)
+    val w1SickPay = parseOptionalNonNegative(week1SickPayText)
+
+    val w2Parsed = if (isWeekly) 0.0 else parseOptionalNonNegative(week2Text)
+    val w2HolH = if (isWeekly) 0.0 else parseOptionalNonNegative(week2HolHoursText)
+    val w2HolPay = if (isWeekly) 0.0 else parseOptionalNonNegative(week2HolPayText)
+    val w2SickH = if (isWeekly) 0.0 else parseOptionalNonNegative(week2SickHoursText)
+    val w2SickPay = if (isWeekly) 0.0 else parseOptionalNonNegative(week2SickPayText)
+
+    val allValid = selectedPeriod != null &&
+        w1Parsed != null && w1HolH != null && w1HolPay != null && w1SickH != null && w1SickPay != null &&
+        w2Parsed != null && w2HolH != null && w2HolPay != null && w2SickH != null && w2SickPay != null
+
+    val w1Breakdown = remember(w1Parsed, w1HolH, w1HolPay, w1SickH, w1SickPay, wageConfig) {
+        PaycheckCalculator.calculateWeeklyGrossPay(
+            workedHours = w1Parsed ?: 0.0,
+            hourlyRate = wageConfig.hourlyWage,
+            overtimeMultiplier = wageConfig.overtimeMultiplier,
+            holidayHours = w1HolH ?: 0.0,
+            holidayPayRate = wageConfig.effectiveHolidayRate,
+            holidayBonusAmount = w1HolPay ?: 0.0,
+            overtimeThresholdHours = wageConfig.standardWeeklyHours,
+            sickHours = w1SickH ?: 0.0,
+            sickPayRate = wageConfig.hourlyWage,
+            sickBonusAmount = w1SickPay ?: 0.0
+        )
+    }
+    val w2Breakdown = remember(isWeekly, w2Parsed, w2HolH, w2HolPay, w2SickH, w2SickPay, wageConfig) {
+        if (isWeekly) null
+        else PaycheckCalculator.calculateWeeklyGrossPay(
+            workedHours = w2Parsed ?: 0.0,
+            hourlyRate = wageConfig.hourlyWage,
+            overtimeMultiplier = wageConfig.overtimeMultiplier,
+            holidayHours = w2HolH ?: 0.0,
+            holidayPayRate = wageConfig.effectiveHolidayRate,
+            holidayBonusAmount = w2HolPay ?: 0.0,
+            overtimeThresholdHours = wageConfig.standardWeeklyHours,
+            sickHours = w2SickH ?: 0.0,
+            sickPayRate = wageConfig.hourlyWage,
+            sickBonusAmount = w2SickPay ?: 0.0
+        )
+    }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Log Previous Pay Period Hours") },
+        title = { Text("Log Previous Pay Period") },
         text = {
             Column(
                 modifier = Modifier
@@ -914,7 +1005,7 @@ fun CashFlowLogPastPeriodHoursDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
                 Text(
-                    text = "Select a past work pay period to enter or fix forgotten hours. This saves into Time Clock History without changing your current cycle.",
+                    text = "Enter worked, holiday, and sick hours or flat pay for an ended period without changing your current active cycle.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -959,27 +1050,72 @@ fun CashFlowLogPastPeriodHoursDialog(
                     }
 
                     val w1Label = "${selectedPeriod.week1Start.format(shortFmt)}–${selectedPeriod.week1InclusiveEnd.format(shortFmt)}"
-                    OutlinedTextField(
-                        value = week1Text,
-                        onValueChange = { week1Text = it },
-                        label = { Text("Week 1 Hours ($w1Label)") },
-                        placeholder = { Text("e.g. 40.0") },
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
+                    PastWeekPayInputs(
+                        weekTitle = "Week 1 ($w1Label)",
+                        workedHoursText = week1Text,
+                        onWorkedHoursChange = { week1Text = it },
+                        holidayHoursText = week1HolHoursText,
+                        onHolidayHoursChange = { week1HolHoursText = it },
+                        holidayPayText = week1HolPayText,
+                        onHolidayPayChange = { week1HolPayText = it },
+                        sickHoursText = week1SickHoursText,
+                        onSickHoursChange = { week1SickHoursText = it },
+                        sickPayText = week1SickPayText,
+                        onSickPayChange = { week1SickPayText = it },
+                        wageConfig = wageConfig,
+                        currencyFormat = currencyFormat
                     )
 
                     if (!isWeekly && selectedPeriod.week2Start != null && selectedPeriod.week2InclusiveEnd != null) {
                         val w2Label = "${selectedPeriod.week2Start.format(shortFmt)}–${selectedPeriod.week2InclusiveEnd!!.format(shortFmt)}"
-                        OutlinedTextField(
-                            value = week2Text,
-                            onValueChange = { week2Text = it },
-                            label = { Text("Week 2 Hours ($w2Label)") },
-                            placeholder = { Text("e.g. 40.0") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth()
+                        PastWeekPayInputs(
+                            weekTitle = "Week 2 ($w2Label)",
+                            workedHoursText = week2Text,
+                            onWorkedHoursChange = { week2Text = it },
+                            holidayHoursText = week2HolHoursText,
+                            onHolidayHoursChange = { week2HolHoursText = it },
+                            holidayPayText = week2HolPayText,
+                            onHolidayPayChange = { week2HolPayText = it },
+                            sickHoursText = week2SickHoursText,
+                            onSickHoursChange = { week2SickHoursText = it },
+                            sickPayText = week2SickPayText,
+                            onSickPayChange = { week2SickPayText = it },
+                            wageConfig = wageConfig,
+                            currencyFormat = currencyFormat
                         )
+                    }
+
+                    val totalHolPay = w1Breakdown.totalHolidayPay + (w2Breakdown?.totalHolidayPay ?: 0.0)
+                    val totalSickPay = w1Breakdown.totalSickPay + (w2Breakdown?.totalSickPay ?: 0.0)
+                    val estGross = w1Breakdown.totalGrossPay + (w2Breakdown?.totalGrossPay ?: 0.0)
+                    if (estGross > 0.0 || totalHolPay > 0.0 || totalSickPay > 0.0) {
+                        Surface(
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = "Estimated Period Gross: ${currencyFormat.format(estGross)}",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary
+                                )
+                                if (totalHolPay > 0.0 || totalSickPay > 0.0) {
+                                    val parts = buildList {
+                                        if (totalHolPay > 0.0) add("Holiday: ${currencyFormat.format(totalHolPay)}")
+                                        if (totalSickPay > 0.0) add("Sick: ${currencyFormat.format(totalSickPay)}")
+                                    }
+                                    Text(
+                                        text = parts.joinToString(" • "),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
                     }
 
                     OutlinedTextField(
@@ -996,11 +1132,24 @@ fun CashFlowLogPastPeriodHoursDialog(
             Button(
                 onClick = {
                     val p = selectedPeriod ?: return@Button
-                    val w1 = w1Parsed ?: return@Button
-                    val w2 = if (isWeekly) null else (w2Parsed ?: 0.0)
-                    onSave(p, w1, w2, notesText.trim().ifBlank { null })
+                    onSave(
+                        PastPeriodHoursSubmission(
+                            period = p,
+                            week1Hours = w1Parsed ?: 0.0,
+                            week2Hours = if (isWeekly) null else (w2Parsed ?: 0.0),
+                            notes = notesText.trim().ifBlank { null },
+                            week1HolidayHours = w1HolH ?: 0.0,
+                            week1HolidayPayAmount = w1HolPay ?: 0.0,
+                            week1SickHours = w1SickH ?: 0.0,
+                            week1SickPayAmount = w1SickPay ?: 0.0,
+                            week2HolidayHours = if (isWeekly) 0.0 else (w2HolH ?: 0.0),
+                            week2HolidayPayAmount = if (isWeekly) 0.0 else (w2HolPay ?: 0.0),
+                            week2SickHours = if (isWeekly) 0.0 else (w2SickH ?: 0.0),
+                            week2SickPayAmount = if (isWeekly) 0.0 else (w2SickPay ?: 0.0)
+                        )
+                    )
                 },
-                enabled = canSave
+                enabled = allValid
             ) {
                 Text("Save History")
             }
@@ -1009,4 +1158,125 @@ fun CashFlowLogPastPeriodHoursDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+}
+
+@Composable
+private fun PastWeekPayInputs(
+    weekTitle: String,
+    workedHoursText: String,
+    onWorkedHoursChange: (String) -> Unit,
+    holidayHoursText: String,
+    onHolidayHoursChange: (String) -> Unit,
+    holidayPayText: String,
+    onHolidayPayChange: (String) -> Unit,
+    sickHoursText: String,
+    onSickHoursChange: (String) -> Unit,
+    sickPayText: String,
+    onSickPayChange: (String) -> Unit,
+    wageConfig: WageConfig,
+    currencyFormat: NumberFormat
+) {
+    val hasHolidayOrSick = holidayHoursText.isNotBlank() ||
+        holidayPayText.isNotBlank() ||
+        sickHoursText.isNotBlank() ||
+        sickPayText.isNotBlank()
+    var showExtraPay by remember(weekTitle, hasHolidayOrSick) { mutableStateOf(hasHolidayOrSick) }
+
+    Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.28f),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = workedHoursText,
+                onValueChange = onWorkedHoursChange,
+                label = { Text("$weekTitle Worked Hrs") },
+                placeholder = { Text("e.g. 40.0") },
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable { showExtraPay = !showExtraPay }
+                    .padding(vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = if (showExtraPay) "Holiday & Sick Pay" else "+ Add Holiday or Sick Pay",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = MaterialTheme.colorScheme.primary
+                )
+                Icon(
+                    imageVector = if (showExtraPay) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (showExtraPay) "Hide holiday and sick pay" else "Show holiday and sick pay",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            if (showExtraPay) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = holidayHoursText,
+                        onValueChange = onHolidayHoursChange,
+                        label = { Text("Holiday Hrs") },
+                        placeholder = { Text("0") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = holidayPayText,
+                        onValueChange = onHolidayPayChange,
+                        label = { Text("Hol Flat ($)") },
+                        placeholder = { Text("0") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    OutlinedTextField(
+                        value = sickHoursText,
+                        onValueChange = onSickHoursChange,
+                        label = { Text("Sick Hrs") },
+                        placeholder = { Text("0") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = sickPayText,
+                        onValueChange = onSickPayChange,
+                        label = { Text("Sick Flat ($)") },
+                        placeholder = { Text("0") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                if (wageConfig.hourlyWage > 0.0) {
+                    Text(
+                        text = "Holiday hrs @ ${currencyFormat.format(wageConfig.effectiveHolidayRate)}/hr • Sick hrs @ ${currencyFormat.format(wageConfig.hourlyWage)}/hr",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+        }
+    }
 }

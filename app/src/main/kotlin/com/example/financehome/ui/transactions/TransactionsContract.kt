@@ -24,6 +24,7 @@ sealed interface TransactionsUiEvent {
     data class UpdateSearchQuery(val query: String) : TransactionsUiEvent
     data class SelectCategory(val category: String?) : TransactionsUiEvent
     data class UpdateTransactionCategory(val transaction: Transaction, val newCategory: String) : TransactionsUiEvent
+    data class UpdateTransactionDetails(val transaction: Transaction) : TransactionsUiEvent
     data class ToggleDiscretionary(val transaction: Transaction, val isDiscretionary: Boolean) : TransactionsUiEvent
     data class ToggleReimbursable(val transaction: Transaction, val isReimbursable: Boolean) : TransactionsUiEvent
     data class SetReimbursementStatus(val transaction: Transaction, val newStatus: String) : TransactionsUiEvent

@@ -391,4 +391,66 @@ class WageRepositoryTimePunchTest {
         // W1: 40*30 + 2*45 = 1290; W2: 40*30 = 1200 -> 2490
         assertEquals(2490.0, firstGroup.estimatedGrossPay, 0.01)
     }
+
+    @Test
+    fun endedPayPeriodHolidayAndSickPayCalculateGrossAndPreserveActivePeriod() = runBlocking {
+        val dec11Payday = LocalDate.of(2026, 12, 11)
+        val nov22Start = PaycheckCalculator.suggestWorkPeriodStart(
+            anchorPayDate = dec11Payday,
+            frequency = PayFrequency.BI_WEEKLY,
+            weekEndDay = DayOfWeek.SATURDAY
+        )
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            anchorPayDateEpochDay = dec11Payday.toEpochDay(),
+            anchorWorkPeriodStartEpochDay = nov22Start.toEpochDay()
+        )
+        val dec8 = LocalDate.of(2026, 12, 8)
+        wageRepo.setHours(week1 = 16.0, week2 = 0.0)
+
+        val pastPeriod = WageCalculator.previousWorkPeriods(config, currentDate = dec8, count = 4).first()
+
+        // Week 1: 32h worked + 8h Holiday + $100 flat holiday bonus
+        // Week 2: 0h worked (all PTO!) + 16h Sick + $50 flat sick pay
+        wageRepo.savePreviousPayPeriodHours(
+            period = pastPeriod,
+            week1Hours = 32.0,
+            week2Hours = 0.0,
+            paycheckConfig = config,
+            activeToday = dec8,
+            notes = "Thanksgiving & flu recovery",
+            refreshWidgets = false,
+            week1HolidayHours = 8.0,
+            week1HolidayPayAmount = 100.0,
+            week2SickHours = 16.0,
+            week2SickPayAmount = 50.0
+        )
+
+        // Active cycle stays untouched
+        assertEquals(16.0, wageRepo.wageConfig.value.week1Hours, 0.01)
+        assertEquals(0.0, wageRepo.wageConfig.value.week2Hours, 0.01)
+
+        val history = WageCalculator.partitionPunchesByPayPeriod(
+            punches = db.wageDao().getAllTimePunchesList(),
+            paycheckConfig = config,
+            wageConfig = WageConfig(
+                hourlyWage = 30.0,
+                overtimeMultiplier = 1.5,
+                holidayPayMultiplier = 1.5,
+                standardWeeklyHours = 40.0
+            ),
+            currentDate = dec8
+        )
+        assertEquals(1, history.size)
+        val group = history.first()
+        assertEquals(2, group.shifts.size)
+        assertEquals(32.0, group.week1Hours, 0.01)
+        assertEquals(0.0, group.week2Hours, 0.01)
+        assertEquals(8.0, group.totalHolidayHours, 0.01)
+        assertEquals(460.0, group.totalHolidayPay, 0.01) // 8 * 45 + 100
+        assertEquals(16.0, group.totalSickHours, 0.01)
+        assertEquals(530.0, group.totalSickPay, 0.01) // 16 * 30 + 50
+        // Gross = (32*30 = 960) + Holiday 460 + Sick 530 = 1950
+        assertEquals(1950.0, group.estimatedGrossPay, 0.01)
+    }
 }

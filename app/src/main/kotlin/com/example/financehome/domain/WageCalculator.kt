@@ -171,36 +171,56 @@ object WageCalculator {
                 val w2Start = period.week2Start?.toEpochDay() ?: w1End
                 val w2End = period.week2End?.toEpochDay() ?: w1End
 
-                val w1Millis = periodPunches
-                    .filter { it.shiftDateEpochDay in w1Start until w1End }
-                    .sumOf { maxOf(0L, computeNetWorkedMillis(it)) }
-                val w2Millis = if (!isWeekly && w2End > w2Start) {
-                    periodPunches
-                        .filter { it.shiftDateEpochDay in w2Start until w2End }
-                        .sumOf { maxOf(0L, computeNetWorkedMillis(it)) }
+                val w1Punches = periodPunches.filter { it.shiftDateEpochDay in w1Start until w1End }
+                val w1Millis = w1Punches.sumOf { maxOf(0L, computeNetWorkedMillis(it)) }
+                val w1HolidayHours = (w1Punches.sumOf { maxOf(0.0, it.holidayHours) } * 100.0).roundToLong() / 100.0
+                val w1HolidayBonus = w1Punches.sumOf { maxOf(0.0, it.holidayPayAmount) }
+                val w1SickHours = (w1Punches.sumOf { maxOf(0.0, it.sickHours) } * 100.0).roundToLong() / 100.0
+                val w1SickBonus = w1Punches.sumOf { maxOf(0.0, it.sickPayAmount) }
+
+                val w2Punches = if (!isWeekly && w2End > w2Start) {
+                    periodPunches.filter { it.shiftDateEpochDay in w2Start until w2End }
                 } else {
-                    0L
+                    emptyList()
                 }
+                val w2Millis = w2Punches.sumOf { maxOf(0L, computeNetWorkedMillis(it)) }
+                val w2HolidayHours = (w2Punches.sumOf { maxOf(0.0, it.holidayHours) } * 100.0).roundToLong() / 100.0
+                val w2HolidayBonus = w2Punches.sumOf { maxOf(0.0, it.holidayPayAmount) }
+                val w2SickHours = (w2Punches.sumOf { maxOf(0.0, it.sickHours) } * 100.0).roundToLong() / 100.0
+                val w2SickBonus = w2Punches.sumOf { maxOf(0.0, it.sickPayAmount) }
 
                 val w1Hrs = (w1Millis / 3_600_000.0 * 100.0).roundToLong() / 100.0
                 val w2Hrs = (w2Millis / 3_600_000.0 * 100.0).roundToLong() / 100.0
                 val totalHrs = ((w1Hrs + w2Hrs) * 100.0).roundToLong() / 100.0
 
+                val holidayRate = wageConfig.effectiveHolidayRate
                 val w1Gross = PaycheckCalculator.calculateWeeklyGrossPay(
                     workedHours = w1Hrs,
                     hourlyRate = wageConfig.hourlyWage,
                     overtimeMultiplier = wageConfig.overtimeMultiplier,
-                    overtimeThresholdHours = wageConfig.standardWeeklyHours
-                ).totalGrossPay
+                    holidayHours = w1HolidayHours,
+                    holidayPayRate = holidayRate,
+                    holidayBonusAmount = w1HolidayBonus,
+                    overtimeThresholdHours = wageConfig.standardWeeklyHours,
+                    sickHours = w1SickHours,
+                    sickPayRate = wageConfig.hourlyWage,
+                    sickBonusAmount = w1SickBonus
+                )
                 val w2Gross = if (isWeekly) {
-                    0.0
+                    null
                 } else {
                     PaycheckCalculator.calculateWeeklyGrossPay(
                         workedHours = w2Hrs,
                         hourlyRate = wageConfig.hourlyWage,
                         overtimeMultiplier = wageConfig.overtimeMultiplier,
-                        overtimeThresholdHours = wageConfig.standardWeeklyHours
-                    ).totalGrossPay
+                        holidayHours = w2HolidayHours,
+                        holidayPayRate = holidayRate,
+                        holidayBonusAmount = w2HolidayBonus,
+                        overtimeThresholdHours = wageConfig.standardWeeklyHours,
+                        sickHours = w2SickHours,
+                        sickPayRate = wageConfig.hourlyWage,
+                        sickBonusAmount = w2SickBonus
+                    )
                 }
 
                 WorkPeriodShiftHistoryGroup(
@@ -210,12 +230,24 @@ object WageCalculator {
                     week1Hours = w1Hrs,
                     week2Hours = w2Hrs,
                     totalHours = totalHrs,
-                    estimatedGrossPay = w1Gross + w2Gross,
+                    estimatedGrossPay = w1Gross.totalGrossPay + (w2Gross?.totalGrossPay ?: 0.0),
                     shifts = periodPunches.sortedWith(
                         compareByDescending<TimePunchEntity> { it.shiftDateEpochDay }
                             .thenByDescending { it.clockInTime ?: it.updatedAtMillis }
                     ),
-                    isWeeklySchedule = isWeekly
+                    isWeeklySchedule = isWeekly,
+                    week1HolidayHours = w1HolidayHours,
+                    week1HolidayBonusAmount = w1HolidayBonus,
+                    week1SickHours = w1SickHours,
+                    week1SickPayAmount = w1SickBonus,
+                    week2HolidayHours = w2HolidayHours,
+                    week2HolidayBonusAmount = w2HolidayBonus,
+                    week2SickHours = w2SickHours,
+                    week2SickPayAmount = w2SickBonus,
+                    totalHolidayHours = ((w1HolidayHours + w2HolidayHours) * 100.0).roundToLong() / 100.0,
+                    totalHolidayPay = w1Gross.totalHolidayPay + (w2Gross?.totalHolidayPay ?: 0.0),
+                    totalSickHours = ((w1SickHours + w2SickHours) * 100.0).roundToLong() / 100.0,
+                    totalSickPay = w1Gross.totalSickPay + (w2Gross?.totalSickPay ?: 0.0)
                 )
             }
     }

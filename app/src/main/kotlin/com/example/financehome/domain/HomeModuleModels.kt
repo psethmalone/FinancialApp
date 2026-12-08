@@ -1,5 +1,10 @@
 package com.example.financehome.domain
 
+enum class HomeViewMode(val label: String) {
+    DAILY("Daily"),
+    OVERVIEW("Overview")
+}
+
 enum class HomeModuleType(
     val title: String,
     val description: String,
@@ -8,12 +13,12 @@ enum class HomeModuleType(
     MONTHLY_OUTLOOK_HERO(
         title = "Monthly Buffer & Cash Runway",
         description = "Projected month-end buffer, live cash balance, inflows, and upcoming obligations",
-        defaultEnabled = true
+        defaultEnabled = false
     ),
     ACTION_ALERTS(
         title = "Pending Actions",
         description = "Uncategorized swipe badge and missing receipt quick-scanner",
-        defaultEnabled = true
+        defaultEnabled = false
     ),
     CASH_BUFFER_QUICK(
         title = "Cash Buffer & Money",
@@ -21,34 +26,34 @@ enum class HomeModuleType(
         defaultEnabled = false
     ),
     SAFE_TO_SPEND(
-        title = "Safe-to-Spend Gauge",
-        description = "Remaining discretionary cushion this paycheck and daily spending pace",
+        title = "Safe-to-Spend & Cash Hero",
+        description = "Remaining paycheck safe-to-spend, daily pace, live cash balance, and month runway",
         defaultEnabled = true
     ),
     BILLS_THIS_CHECK(
         title = "Bills This Paycheck",
-        description = "Bills and debt minimums due on your active check with 1-tap Mark Paid",
+        description = "Next due bills and debt minimums this check with 1-tap Mark Paid",
         defaultEnabled = true
     ),
     STOCK_PRICES_PORTFOLIO(
         title = "Stock Prices & Watchlist",
         description = "Live stock & ETF quotes (SPY, VOO, QQQ, etc.) plus portfolio value",
-        defaultEnabled = true
+        defaultEnabled = false
     ),
     PROJECTED_VALUES(
         title = "Projected Values & Wealth",
         description = "Monthly surplus savings forecast and 5-year / 10-year growth projection",
-        defaultEnabled = true
+        defaultEnabled = false
     ),
     QUICK_STATS_SPEND_DEBT(
         title = "Monthly Spend vs. Debt",
         description = "Side-by-side summary of this month's spending and total active debt",
-        defaultEnabled = true
+        defaultEnabled = false
     ),
     TOP_CATEGORIES(
         title = "Top Spending Categories",
         description = "Interactive category breakdown chips for your top expenses",
-        defaultEnabled = true
+        defaultEnabled = false
     ),
     DEBT_PROGRESS(
         title = "Debt Payoff Focus",
@@ -57,7 +62,7 @@ enum class HomeModuleType(
     ),
     WORK_TRAVEL(
         title = "Work Travel & Per Diem",
-        description = "Per diem, editable weekly bonuses, refundable expenses, and pinned ticket/airline vault",
+        description = "Per diem, editable weekly bonuses, refundable expenses, and collapsible vault codes",
         defaultEnabled = true
     ),
     WORK_TIME_CLOCK(

@@ -104,6 +104,12 @@ class SwipeCategorizeViewModel @Inject constructor(
         }
     }
 
+    fun updateTransactionDetails(transaction: Transaction) {
+        viewModelScope.launch {
+            transactionRepo.updateTransaction(transaction)
+        }
+    }
+
     fun toggleDiscretionary(transaction: Transaction, isDiscretionary: Boolean) {
         viewModelScope.launch {
             transactionRepo.updateTransaction(transaction.copy(isDiscretionary = isDiscretionary))

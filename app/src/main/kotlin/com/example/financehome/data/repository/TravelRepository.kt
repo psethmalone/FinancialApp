@@ -460,8 +460,15 @@ class TravelRepository @Inject constructor(
         yardNumber: String?,
         notes: String?,
         confirmationCode: String? = expense.confirmationCode,
-        ticketNumber: String? = expense.ticketNumber
+        ticketNumber: String? = expense.ticketNumber,
+        merchant: String = expense.merchant,
+        amount: Double = expense.amount,
+        category: String = expense.category,
+        expenseDateMillis: Long = expense.expenseDateMillis
     ) {
+        val cleanMerchant = merchant.trim().ifBlank { expense.merchant }
+        val cleanAmount = maxOf(0.0, amount)
+        val cleanCategory = category.trim().ifBlank { expense.category }
         val cleanTrip = tripName.trim().ifBlank { "Work Trip" }
         val cleanYard = yardNumber?.trim()?.ifEmpty { null }
         val cleanNotes = notes?.trim()?.ifEmpty { null }
@@ -469,17 +476,54 @@ class TravelRepository @Inject constructor(
         val cleanTicket = ticketNumber?.trim()?.ifEmpty { null }
         travelDao.upsertRefundableExpense(
             expense.copy(
+                merchant = cleanMerchant,
+                amount = cleanAmount,
+                category = cleanCategory,
+                expenseDateMillis = expenseDateMillis,
                 tripName = cleanTrip,
                 yardNumber = cleanYard,
                 notes = cleanNotes,
                 confirmationCode = cleanConf,
-                ticketNumber = cleanTicket
+                ticketNumber = cleanTicket,
+                reimbursedAmount = if (expense.status == RefundableStatus.REIMBURSED) cleanAmount else expense.reimbursedAmount
             )
         )
         expense.linkedTransactionId?.let { linkedTxId ->
             transactionDao.getTransactionById(linkedTxId)?.let { tx ->
-                transactionDao.updateTransaction(tx.copy(yardNumber = cleanYard))
+                transactionDao.updateTransaction(
+                    tx.copy(
+                        merchant = cleanMerchant,
+                        amount = cleanAmount,
+                        category = cleanCategory,
+                        timestampMillis = expenseDateMillis,
+                        yardNumber = cleanYard,
+                        notes = if (cleanNotes != expense.notes) cleanNotes else tx.notes
+                    )
+                )
             }
+        }
+    }
+
+    suspend fun updateTransactionWithTravelSync(updatedTransaction: Transaction) {
+        transactionDao.updateTransaction(updatedTransaction)
+        val existingExpense = updatedTransaction.linkedTravelExpenseId?.let { travelDao.getRefundableById(it) }
+            ?: travelDao.getRefundableByTransactionId(updatedTransaction.id)
+        if (existingExpense != null) {
+            travelDao.upsertRefundableExpense(
+                existingExpense.copy(
+                    merchant = updatedTransaction.merchant,
+                    amount = updatedTransaction.amount,
+                    category = updatedTransaction.category,
+                    expenseDateMillis = updatedTransaction.timestampMillis,
+                    yardNumber = updatedTransaction.yardNumber,
+                    notes = updatedTransaction.notes,
+                    reimbursedAmount = if (existingExpense.status == RefundableStatus.REIMBURSED) {
+                        updatedTransaction.amount
+                    } else {
+                        existingExpense.reimbursedAmount
+                    }
+                )
+            )
         }
     }
 

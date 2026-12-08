@@ -38,6 +38,10 @@ data class TimePunchEntity(
     val clockOutTime: Long? = null,
     val status: String = ShiftStatus.CLOCKED_OUT.name,
     val netWorkedMillis: Long = 0L,
+    val holidayHours: Double = 0.0,
+    val holidayPayAmount: Double = 0.0,
+    val sickHours: Double = 0.0,
+    val sickPayAmount: Double = 0.0,
     val notes: String? = null,
     val updatedAtMillis: Long = System.currentTimeMillis()
 )
