@@ -1,3 +1,43 @@
+/**
+ * ============================================================================
+ * CashFlowHeroCard.kt — Safe-to-Spend Hero, Cycle Bills Card & Quick Clock Strip
+ * ============================================================================
+ *
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * This file draws three of the main cards you see right on the Cash Flow tab:
+ * 1. `CashFlowHeroCard`: The big top "Safe to Spend" card showing your next
+ *    payday countdown, expected deposit, health badge (HEALTHY / LOW / DEFICIT),
+ *    a color-coded bar splitting your paycheck into Bills, Buffer, Spent, and
+ *    Remaining, plus three quick-glance summary tiles.
+ * 2. `CashFlowCycleObligationsCard`: The checklist card at the bottom listing
+ *    every bill and debt minimum due during the active pay cycle so you can
+ *    check them off as paid.
+ * 3. `CashFlowQuickClockAndPayStrip`: The compact Time Clock bar right under
+ *    the hero card with a single smart button that advances through the 4 shift
+ *    states (Punch In -> Start Lunch -> End Lunch -> Clock Out) and opens the
+ *    full Hours & Paycheck Estimator sheet when tapped.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Receives pre-calculated totals from `DebtsViewModel` (via `CashFlowScreen`)
+ *   such as `PaycheckBreakdown`, `SafeToSpendStatus`, `CycleFinancialSummary`,
+ *   and `WageEstimate`.
+ * - Calls `PaycheckCalculator.getActiveWorkPeriod(paycheckConfig)` inside
+ *   `CashFlowQuickClockAndPayStrip` to figure out whether today falls in Week 1
+ *   or Week 2 of your work period.
+ * - Sends user taps (`onEditPaycheck`, `onOpenBreakdown`, `onPunchShift`,
+ *   `onToggleObligationPaid`) back up to `CashFlowScreen`, which forwards them
+ *   to `DebtsViewModel`.
+ *
+ * SAFE FOR BEGINNERS TO EDIT:
+ * - Card corner roundness (`RoundedCornerShape(...)`), padding, spacing,
+ *   button/badge text labels ("Safe to Spend", "All paid ✓", "Manage All →"),
+ *   and color accents (`ColorIncome`, `ColorWarning`, `ColorExpense`).
+ *
+ * LEAVE ALONE UNLESS YOU KNOW KOTLIN/COMPOSE:
+ * - Fraction math (`billsFraction`, `bufferFraction`, `spentFraction`,
+ *   `remainingFraction`) and `ShiftStatus` state mapping.
+ * ============================================================================
+ */
 package com.example.financehome.ui.cashflow
 
 import androidx.compose.foundation.background
@@ -56,6 +96,17 @@ import java.util.Locale
 /**
  * Unified Paycheck & Cycle Hero Card merging summary metrics, segmented paycheck allocation
  * progress bar, and progressive-disclosure pill triggers into [SafeToSpendBreakdownSheet].
+ *
+ * Inputs:
+ * - [breakdown]: Paycheck math for the current window (next pay date, reserve, bills due).
+ * - [config]: Your pay schedule settings (weekly/biweekly, anchor payday).
+ * - [wageEstimate]: Calculated earnings including any overtime or holiday hours.
+ * - [safeToSpendStatus]: Remaining discretionary cash, daily pace, and alert status.
+ * - [cycleSummary]: Spending totals for whichever date filter is active.
+ * - [spendingAlertConfig]: Your custom low-cushion warning dollar threshold.
+ * - [travelExtraIncluded]: Extra travel/per-diem pay added into this paycheck.
+ * - [onEditPaycheck], [onOpenBreakdown], [onResetCycleFilter], [onEditCustomRange]:
+ *   Callbacks handled by `CashFlowScreen` / `DebtsViewModel`.
  */
 @Composable
 fun CashFlowHeroCard(
@@ -73,9 +124,11 @@ fun CashFlowHeroCard(
     onEditCustomRange: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    // `remember` caches the date formatter so it isn't recreated on every screen redraw.
     val dtf = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
     val nextPayDateStr = remember(breakdown.currentPayDate, dtf) { breakdown.currentPayDate.format(dtf) }
 
+    // Choose badge color and text based on whether your cushion is healthy, low, or in deficit.
     val safeColor = when (safeToSpendStatus.alertLevel) {
         SafeToSpendAlertLevel.DEFICIT_STOP -> MaterialTheme.colorScheme.error
         SafeToSpendAlertLevel.LOW_WARNING -> ColorWarning
@@ -93,7 +146,8 @@ fun CashFlowHeroCard(
     val bufferTarget = maxOf(breakdown.recommendedBuffer, spendingAlertConfig.lowCushionThreshold)
     val cycleSpent = cycleSummary.discretionarySpent
 
-    // Segmented paycheck split values
+    // Segmented paycheck split values: convert each dollar slice into a 0..1 fraction
+    // of the total bar width so the 4 colored segments sit proportionally side-by-side.
     val billsSegment = maxOf(0.0, breakdown.perPaycheckReserve)
     val bufferSegment = maxOf(0.0, spendingAlertConfig.lowCushionThreshold)
     val spentSegment = maxOf(0.0, cycleSpent)
@@ -110,6 +164,7 @@ fun CashFlowHeroCard(
     val spentColor = if (safeToSpendStatus.alertLevel == SafeToSpendAlertLevel.DEFICIT_STOP) ColorExpense else ColorWarning
     val remainingColor = ColorIncome
 
+    // Tapping anywhere on the card opens `SafeToSpendBreakdownSheet` (`onOpenBreakdown`).
     Card(
         onClick = onOpenBreakdown,
         modifier = modifier.fillMaxWidth(),
@@ -213,6 +268,8 @@ fun CashFlowHeroCard(
                 }
             }
 
+            // Banner shown only when viewing a non-default window (Calendar Month or Custom Range),
+            // giving a 1-tap "X" button to jump back to the default Pay Period view.
             if (cycleSummary.mode != CycleFilterMode.PAY_PERIOD) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -421,6 +478,9 @@ fun CashFlowHeroCard(
     }
 }
 
+/**
+ * Small colored dot + label used in the legend under the Hero card's split bar.
+ */
 @Composable
 private fun HeroSegmentLegend(label: String, color: Color) {
     Row(
@@ -441,6 +501,10 @@ private fun HeroSegmentLegend(label: String, color: Color) {
     }
 }
 
+/**
+ * One of the 3 compact rounded tiles ("Bills Remaining", "Buffer Target", "Cycle Spent")
+ * at the bottom of [CashFlowHeroCard]. Tapping any tile opens the full formula sheet.
+ */
 @Composable
 private fun HeroMetricPill(
     label: String,
@@ -495,6 +559,12 @@ private fun HeroMetricPill(
 /**
  * Concise list of scheduled bills and debt minimums for the active pay cycle,
  * rendered beneath [CashFlowCalendarCard] with a direct shortcut to Bills & Debt management.
+ *
+ * Inputs:
+ * - [breakdown]: Supplies `obligationsDueInPeriod` and `unpaidWindowObligationsTotal`.
+ * - [onToggleObligationPaid]: Called when tapping a row or checkbox; routes to `DebtsViewModel`
+ *   to mark a bill paid or open the debt payment dialog.
+ * - [onManageAllObligations]: Optional callback for the "Manage All →" link to the Debts/Bills tab.
  */
 @Composable
 fun CashFlowCycleObligationsCard(
@@ -654,6 +724,18 @@ fun CashFlowCycleObligationsCard(
 /**
  * Compact inline strip providing 1-tap 4-state Time Clock punching and opening the full
  * Paycheck, Hours & Travel Estimator modal sheet without nesting secondary tabs.
+ *
+ * Why it calls [PaycheckCalculator.getActiveWorkPeriod]:
+ * Your workweek might end a few days before payday, so this asks [PaycheckCalculator]
+ * which work period contains today and whether today's punches count toward Week 1 or Week 2.
+ *
+ * Inputs:
+ * - [activeShift]: Currently open shift (null if you are clocked out).
+ * - [recentPunches]: Saved shifts used to show your last clock-out time when clocked out.
+ * - [todayWorkedHours]: Hours worked so far today.
+ * - [onPunchShift]: Sends `AdvanceShiftPunch` to `DebtsViewModel` (cycles through
+ *   Punch In -> Start Lunch -> End Lunch -> Clock Out).
+ * - [onOpenFullEstimator]: Opens the full [CashFlowWageHoursCard] bottom sheet.
  */
 @Composable
 fun CashFlowQuickClockAndPayStrip(
@@ -669,6 +751,7 @@ fun CashFlowQuickClockAndPayStrip(
     onOpenFullEstimator: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Convert the database status string (or null) into one of the 4 ShiftStatus states.
     val status = ShiftStatus.fromString(activeShift?.status)
     val latestShift = recentPunches.firstOrNull()
     val timeFmt = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.US) }
@@ -676,6 +759,7 @@ fun CashFlowQuickClockAndPayStrip(
         Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
     } ?: "--"
 
+    // Pick the action button text, button color, and status badge color for the current state.
     val (buttonLabel, buttonColor, badgeColor) = when (status) {
         ShiftStatus.CLOCKED_OUT -> Triple("Punch In", ColorIncome, MaterialTheme.colorScheme.outline)
         ShiftStatus.WORKING -> Triple("Start Lunch", ColorWarning, ColorIncome)
@@ -683,6 +767,7 @@ fun CashFlowQuickClockAndPayStrip(
         ShiftStatus.POST_LUNCH -> Triple("Clock Out", ColorExpense, ColorIncome)
     }
 
+    // Short status line shown next to the clock icon (e.g., "In 8:00 AM" or "Last out 5:02 PM").
     val punchSummary = when (status) {
         ShiftStatus.CLOCKED_OUT -> latestShift?.clockOutTime?.let { "Last out ${fmtTs(it)}" } ?: "Ready to clock in"
         ShiftStatus.WORKING -> "In ${fmtTs(activeShift?.clockInTime)}"
@@ -690,6 +775,7 @@ fun CashFlowQuickClockAndPayStrip(
         ShiftStatus.POST_LUNCH -> "Back ${fmtTs(activeShift?.lunchInTime)}"
     }
 
+    // Ask `PaycheckCalculator` for the active work period so we can label Week 1 vs Week 2 accurately.
     val workPeriod = remember(paycheckConfig) {
         PaycheckCalculator.getActiveWorkPeriod(paycheckConfig)
     }
@@ -703,6 +789,7 @@ fun CashFlowQuickClockAndPayStrip(
         String.format(Locale.US, "W1 %.1fh • W2 %.1fh%s", wageConfig.week1Hours, wageConfig.week2Hours, wkTag)
     }
 
+    // Combine take-home wage pay with any extra travel/per-diem income for this paycheck.
     val combinedPayout = wageEstimate.effectiveTakeHomePay + travelCompensation.totalExtraIncome
 
     Surface(

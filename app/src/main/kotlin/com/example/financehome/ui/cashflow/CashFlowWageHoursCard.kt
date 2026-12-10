@@ -1,3 +1,45 @@
+/**
+ * ============================================================================
+ * CashFlowWageHoursCard.kt — Time Clock, Wage Hours Editor & Shift History
+ * ============================================================================
+ *
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * This is the full control panel inside the "Paycheck, Hours & Time Clock"
+ * bottom sheet. It brings together:
+ * 1. Paycheck Summary: Shows either your verified actual bank deposit or your
+ *    live estimated take-home pay (with overtime and holiday hours), plus a
+ *    "Verify Payday" button to lock in what actually landed in your bank.
+ * 2. 4-State Time Clock (`WorkShiftClockPanel`): Tracks your live shift
+ *    step-by-step (Punch In -> Start Lunch -> End Lunch -> Clock Out), shows
+ *    today's and the cycle's worked hours, and lets you fix or reset a shift.
+ * 3. Work Period Alignment Banner: Shows the exact start/end dates of your
+ *    work period and which week (Week 1 or Week 2) today's punches go into.
+ * 4. Week 1 & Week 2 Hours Editors (`CashFlowHoursRow`): Type worked hours,
+ *    holiday hours, and flat holiday bonuses—or tap -1h / +1h / +5h buttons.
+ * 5. Travel & Anticipated Payout (`PayPeriodTravelAndCombinedPayoutPanel`):
+ *    Combines wages, holiday pay, travel per diem, and travel bonuses.
+ * 6. Hours & Clock History (`PayPeriodHoursHistorySection`): Expandable list
+ *    of past ended pay periods (showing individual shifts, holiday/sick PTO)
+ *    with "Log Past" and "Edit Period Hours" buttons.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Calls `PaycheckCalculator.getActiveWorkPeriod(...)` to determine workweek
+ *   boundaries and whether today is Week 1 or Week 2.
+ * - Sends every button tap and typed hour edit up to `CashFlowScreen`, which
+ *   forwards events (`AdvanceShiftPunch`, `AdjustWeek1Hours`,
+ *   `SetWeekHoursDirect`, `SetWeekHolidayInputs`, `SavePreviousPayPeriodHours`)
+ *   to `DebtsViewModel` for saving and recalculation.
+ *
+ * SAFE FOR BEGINNERS TO EDIT:
+ * - Card labels, button text ("Punch In", "Start Lunch", "End Lunch",
+ *   "Clock Out", "Log Past"), colors (like `ShiftAmber`), and padding/spacing.
+ *
+ * LEAVE ALONE UNLESS YOU KNOW KOTLIN/COMPOSE:
+ * - The 350ms `LaunchedEffect` + `delay(350L)` debounce logic in
+ *   `CashFlowHoursRow` (prevents jittery saves while you are still typing).
+ * - `ShiftStatus` transitions and `PaycheckCalculator.getActiveWorkPeriod` calls.
+ * ============================================================================
+ */
 package com.example.financehome.ui.cashflow
 
 import androidx.compose.foundation.BorderStroke
@@ -50,8 +92,22 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+// Warm amber highlight color used for the "Start Lunch" / "ON LUNCH" Time Clock state.
 private val ShiftAmber = Color(0xFFF59E0B)
 
+/**
+ * Full Paycheck, Hours, 4-State Time Clock, Travel Payout, and Past-Period History card.
+ *
+ * Inputs:
+ * - [wageConfig]: Saved hourly wage, multipliers, holiday rates, and Week 1/Week 2 hours.
+ * - [wageEstimate], [baselineEstimate]: Live vs. baseline paycheck calculations from `DebtsViewModel`.
+ * - [paycheckConfig]: Pay frequency and work period start anchor.
+ * - [travelCompensation]: Travel per-diem and bonus earnings matching this pay period.
+ * - [activeShift], [recentPunches]: Current open shift (if any) and recent clock entries.
+ * - [shiftHistoryGroups]: Past ended pay periods grouped with their shifts and PTO.
+ * - Callback parameters (`onEditWage`, `onAdjustW1`, `onPunchShift`, `onLogPastPeriodHours`, etc.)
+ *   forward user actions to `DebtsViewModel` via `CashFlowScreen`.
+ */
 @Composable
 fun CashFlowWageHoursCard(
     wageConfig: WageConfig,
@@ -81,9 +137,11 @@ fun CashFlowWageHoursCard(
     shiftHistoryGroups: List<WorkPeriodShiftHistoryGroup> = emptyList(),
     onLogPastPeriodHours: (WorkPayPeriod?) -> Unit = {}
 ) {
+    // Combine wage pay with travel per-diem/bonuses for gross and take-home totals.
     val combinedGrossPayout = wageEstimate.grossPay + travelCompensation.totalExtraIncome
     val combinedNetPayout = wageEstimate.effectiveTakeHomePay + travelCompensation.totalExtraIncome
     val today = LocalDate.now()
+    // Ask `PaycheckCalculator` for the active work period dates so Week 1 / Week 2 labels match your employer's workweek.
     val workPeriod = remember(paycheckConfig, today) {
         PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, today)
     }
@@ -150,6 +208,7 @@ fun CashFlowWageHoursCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
+            // Toggle between the green "Payday Verified" locked banner and the live "Estimated Take-Home Pay" banner.
             if (wageConfig.isPaycheckVerified) {
                 Surface(
                     shape = RoundedCornerShape(10.dp),
@@ -388,6 +447,12 @@ fun CashFlowWageHoursCard(
     }
 }
 
+/**
+ * Draws the 4-state Time Clock panel inside [CashFlowWageHoursCard].
+ * Clicking the primary button steps through:
+ *   CLOCKED_OUT ("Punch In") -> WORKING ("Start Lunch") -> ON_LUNCH ("End Lunch") -> POST_LUNCH ("Clock Out").
+ * Also provides "Edit / Fix" to adjust timestamps/PTO and a trash/reset icon to clear an active shift.
+ */
 @Composable
 private fun WorkShiftClockPanel(
     activeShift: TimePunchEntity?,
@@ -512,6 +577,10 @@ private fun WorkShiftClockPanel(
     }
 }
 
+/**
+ * Displays the itemized Anticipated Payout panel combining Regular + Overtime wages,
+ * Holiday Pay, Travel Per Diem, and Travel Bonuses into Gross and Est. Take-Home totals.
+ */
 @Composable
 private fun PayPeriodTravelAndCombinedPayoutPanel(
     wageEstimate: WageEstimate,
@@ -613,6 +682,9 @@ private fun PayPeriodTravelAndCombinedPayoutPanel(
     }
 }
 
+/**
+ * Single label-and-amount line inside [PayPeriodTravelAndCombinedPayoutPanel].
+ */
 @Composable
 private fun PayoutBreakdownLine(label: String, value: String) {
     Row(
@@ -633,6 +705,12 @@ private fun PayoutBreakdownLine(label: String, value: String) {
     }
 }
 
+/**
+ * Interactive editor row for one workweek (Week 1 or Week 2).
+ * Supports quick -1h / +1h / +5h tap buttons as well as direct typing for
+ * Worked Hours, Holiday Hours, and Flat Holiday Bonus ($), plus a live gross
+ * pay summary at the bottom.
+ */
 @Composable
 fun CashFlowHoursRow(
     label: String,
@@ -647,12 +725,15 @@ fun CashFlowHoursRow(
     onDirectWorkedHoursChange: (Double) -> Unit = { onDelta(it - hours) },
     onHolidayInputsChange: (Double, Double) -> Unit = { _, _ -> }
 ) {
+    // Keep a local text copy of worked hours so typing decimals like "42." feels smooth.
     var workedText by remember { mutableStateOf(formatHoursField(hours)) }
+    // If hours change externally (e.g., from a Time Clock punch or +1h button), update the text box.
     LaunchedEffect(hours) {
         if (!workedText.endsWith(".") && workedText.toDoubleOrNull() != hours) {
             workedText = formatHoursField(hours)
         }
     }
+    // Debounce: wait 350ms after the user stops typing before saving to `DebtsViewModel`.
     LaunchedEffect(workedText) {
         val parsed = workedText.toDoubleOrNull()?.takeIf { it >= 0.0 } ?: return@LaunchedEffect
         if (kotlin.math.abs(parsed - hours) > 0.0001) {
@@ -675,6 +756,7 @@ fun CashFlowHoursRow(
         }
     }
 
+    // Debounce holiday hours & bonus text edits by 350ms before pushing to `DebtsViewModel`.
     LaunchedEffect(holidayHoursText, holidayBonusText) {
         val holH = if (holidayHoursText.isBlank()) 0.0 else holidayHoursText.toDoubleOrNull()
         val holB = if (holidayBonusText.isBlank()) 0.0 else holidayBonusText.toDoubleOrNull()
@@ -871,6 +953,10 @@ fun CashFlowHoursRow(
     }
 }
 
+/**
+ * Formats an hours/dollar number cleanly: shows 1 decimal place for whole numbers (e.g. "40.0")
+ * or 2 decimal places when fractional (e.g. "38.75").
+ */
 private fun formatHoursField(value: Double): String =
     if (value == value.toLong().toDouble()) {
         String.format(Locale.US, "%.1f", value)
@@ -878,6 +964,16 @@ private fun formatHoursField(value: Double): String =
         String.format(Locale.US, "%.2f", value)
     }
 
+/**
+ * Collapsible list of past ended pay periods showing total worked hours, holiday/sick PTO,
+ * estimated gross pay, and individual shifts. Includes "Log Past" to backfill an older period
+ * and "Edit Period Hours" inside each expanded period.
+ *
+ * Why it calls [PaycheckCalculator.getActiveWorkPeriod]:
+ * When the user taps "Edit Period Hours" on an expanded history group, this reconstructs the
+ * exact [WorkPayPeriod] date boundaries for that historical start date so the edit dialog
+ * opens pre-selected on that exact period.
+ */
 @Composable
 private fun PayPeriodHoursHistorySection(
     historyGroups: List<WorkPeriodShiftHistoryGroup>,

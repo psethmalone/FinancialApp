@@ -1,3 +1,43 @@
+/**
+ * ============================================================================
+ * CashFlowCalendarCard.kt — Interactive Payday, Bills & Debts Calendar
+ * ============================================================================
+ *
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * This file draws the monthly calendar card on the Cash Flow tab. On each
+ * day square you can see colored dots for Paydays (green), Bills (amber), and
+ * Debt due dates (red), plus a green ring when a bank notification or
+ * transaction automatically matched and paid a bill ("Auto-Paid").
+ * - Next to the month title ("May 2026") sits a clickable number pill showing
+ *   how many months are left until your next "bonus" month (a 3-Paycheck month
+ *   for biweekly schedules, or a 5-Paycheck month for weekly schedules). Tapping
+ *   that pill opens an info popup explaining the countdown and letting you jump
+ *   straight to that bonus month.
+ * - Tapping any day highlights it and shows the bills, debts, and expected
+ *   payday deposit for that date underneath, where you can tap a row to mark
+ *   it paid/unpaid.
+ * - At the bottom is an "Upcoming Paychecks" strip; tapping any paycheck opens
+ *   `ForwardPaycheckScheduleSheet` listing the bills assigned to that check.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Calls `PaycheckCalculator.getPayDatesForMonth(...)` to highlight paydays on
+ *   the calendar grid, and `PaycheckCalculator.calculateThreePaycheckCountdown(...)`
+ *   to compute the clickable months-left countdown pill.
+ * - Sends taps on bills, debts, and upcoming obligations (`onToggleBillPaid`,
+ *   `onToggleDebtPaid`, `onToggleObligationPaid`) up to `CashFlowScreen` ->
+ *   `DebtsViewModel` so payment status is saved to phone storage.
+ *
+ * SAFE FOR BEGINNERS TO EDIT:
+ * - Legend labels ("Payday", "Bills", "Debts", "Auto-Paid"), popup copy,
+ *   day-circle sizes (`36.dp`), dot sizes (`4.dp`), and card corner shapes.
+ *
+ * LEAVE ALONE UNLESS YOU KNOW KOTLIN/COMPOSE:
+ * - Grid offset math (`firstDayOfWeek`, `totalCells`) that aligns days of the
+ *   month under S M T W T F S.
+ * - `occurrenceMap` lookup keys (`bill.id to dayEpoch`) and `PaycheckCalculator`
+ *   method calls.
+ * ============================================================================
+ */
 package com.example.financehome.ui.cashflow
 
 import androidx.compose.foundation.BorderStroke
@@ -46,6 +86,21 @@ import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/**
+ * Interactive monthly Cash Flow calendar card with:
+ * 1. Month `<` / `>` switcher and a clickable months-left bonus paycheck countdown pill.
+ * 2. 7-column calendar grid showing Payday, Bill, Debt, and Auto-Paid indicators.
+ * 3. Selected-day agenda listing bills, debts, and estimated payday deposit.
+ * 4. Upcoming paychecks strip that opens [ForwardPaycheckScheduleSheet].
+ *
+ * Inputs:
+ * - [bills], [debts], [occurrences]: Saved bills, debts, and individual bill-date
+ *   occurrence records (used to check manual paid toggles and auto-matched bank payments).
+ * - [paycheckConfig]: Supplies the anchor payday and pay frequency.
+ * - [breakdown], [safeToSpendStatus], [wageEstimate]: Pre-computed paycheck figures.
+ * - [onToggleBillPaid], [onToggleDebtPaid], [onToggleObligationPaid]: Callbacks
+ *   forwarded to `DebtsViewModel` when you tap an obligation to mark it paid.
+ */
 @Composable
 fun CashFlowCalendarCard(
     bills: List<Bill>,
@@ -61,10 +116,13 @@ fun CashFlowCalendarCard(
     onToggleObligationPaid: (UpcomingObligationItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Tracks which month is currently visible, which day number is tapped,
+    // and which upcoming paycheck sheet (if any) is open.
     var displayedMonth by remember { mutableStateOf(YearMonth.now()) }
     var selectedDay by remember { mutableStateOf<Int?>(LocalDate.now().dayOfMonth) }
     var selectedSchedulePeriodIdx by remember { mutableStateOf<Int?>(null) }
 
+    // Index occurrences by (billId, dueDateEpochDay) for fast lookup while drawing each day cell.
     val occurrenceMap = remember(occurrences) {
         occurrences.associateBy { it.billId to it.dueDateEpochDay }
     }
@@ -74,6 +132,7 @@ fun CashFlowCalendarCard(
     val today = LocalDate.now()
     val monthHeaderFormatter = remember { DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US) }
     val dayDetailFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
+    // Ask `PaycheckCalculator` which day numbers in `displayedMonth` are paydays.
     val payDays = remember(displayedMonth, anchorDate, paycheckConfig.frequency) {
         PaycheckCalculator.getPayDatesForMonth(
             year = displayedMonth.year,
@@ -82,6 +141,7 @@ fun CashFlowCalendarCard(
             frequency = paycheckConfig.frequency
         )
     }
+    // Group all recurring bills by the day-of-month they fall on in `displayedMonth`.
     val billDays = remember(bills, displayedMonth) {
         val map = mutableMapOf<Int, MutableList<Bill>>()
         for (bill in bills) {
@@ -92,14 +152,17 @@ fun CashFlowCalendarCard(
         }
         map
     }
+    // Group active debts (with positive balance and minimum payment) by their due day.
     val debtDays = remember(debts, displayedMonth) {
         val daysInMonth = displayedMonth.lengthOfMonth()
         debts.filter { it.currentBalance > 0.0 && it.minimumPayment > 0.0 }
             .groupBy { minOf(it.dueDayOfMonth.coerceIn(1, 31), daysInMonth) }
     }
+    // Ask `PaycheckCalculator` how many months remain until the next 3-paycheck (or 5-paycheck) month.
     val threeCheckCountdown = remember(anchorDate, paycheckConfig.frequency) {
         PaycheckCalculator.calculateThreePaycheckCountdown(anchorDate, paycheckConfig.frequency)
     }
+    // Controls whether the countdown explanation popup is open.
     var showThreeCheckInfoDialog by remember { mutableStateOf(false) }
 
     Card(
@@ -133,6 +196,7 @@ fun CashFlowCalendarCard(
                         text = displayedMonth.format(monthHeaderFormatter),
                         style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
                     )
+                    // Clickable countdown pill showing months remaining until the next 3-paycheck (or 5-paycheck) month.
                     if (threeCheckCountdown != null) {
                         val isActiveOrTarget = threeCheckCountdown.isCurrentMonth || displayedMonth == threeCheckCountdown.targetYearMonth
                         val pillBg = if (isActiveOrTarget) ColorIncome.copy(alpha = 0.16f) else MaterialTheme.colorScheme.primaryContainer
@@ -191,10 +255,13 @@ fun CashFlowCalendarCard(
                 }
             }
 
+            // Calculate which weekday column (0=Sunday .. 6=Saturday) the 1st of the month lands on,
+            // and how many total grid cells (full weeks x 7 days) we need to draw.
             val firstDayOfWeek = displayedMonth.atDay(1).dayOfWeek.value % 7
             val daysInMonth = displayedMonth.lengthOfMonth()
             val totalCells = ((firstDayOfWeek + daysInMonth + 6) / 7) * 7
 
+            // Draw each calendar week as a `Row` of 7 day cells.
             for (week in 0 until (totalCells / 7)) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceAround) {
                     for (dayOfWeek in 0..6) {
@@ -285,6 +352,7 @@ fun CashFlowCalendarCard(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
+            // Selected-day agenda section below the divider: shows payday deposit + all bills/debts due that day.
             selectedDay?.let { day ->
                 val clampedDay = day.coerceIn(1, displayedMonth.lengthOfMonth())
                 val isPayday = payDays.contains(clampedDay)
@@ -386,6 +454,7 @@ fun CashFlowCalendarCard(
         }
     }
 
+    // Bottom sheet showing the full list of bills/debts for whichever upcoming paycheck was tapped.
     val activePeriod = breakdown.upcomingPayPeriods.find { it.periodIndex == selectedSchedulePeriodIdx }
     if (activePeriod != null) {
         ForwardPaycheckScheduleSheet(
@@ -397,6 +466,7 @@ fun CashFlowCalendarCard(
         )
     }
 
+    // Info popup opened by tapping the months-left countdown pill next to the month title.
     if (showThreeCheckInfoDialog && threeCheckCountdown != null) {
         val checkTypeLabel = if (paycheckConfig.frequency == PayFrequency.WEEKLY) "5-Paycheck" else "3-Paycheck"
         val monthsLeft = threeCheckCountdown.monthsRemaining
@@ -452,6 +522,9 @@ fun CashFlowCalendarCard(
     }
 }
 
+/**
+ * Draws one legend item (colored circle or outline ring + short text) above the calendar grid.
+ */
 @Composable
 private fun CalendarLegendDot(
     label: String,
@@ -475,6 +548,10 @@ private fun CalendarLegendDot(
     }
 }
 
+/**
+ * Draws one tappable bill or debt row inside the selected-day detail section.
+ * Shows a check circle, optional PAID / AUTO-MATCHED badges, and strikes through when paid.
+ */
 @Composable
 private fun CalendarDayObligationRow(
     title: String,
@@ -553,6 +630,10 @@ private fun CalendarDayObligationRow(
     }
 }
 
+/**
+ * Horizontal row of upcoming paycheck tiles ("Next", "Pay #2", "Pay #3") at the bottom
+ * of [CashFlowCalendarCard]. Tapping any tile opens [ForwardPaycheckScheduleSheet].
+ */
 @Composable
 private fun ForwardPaycheckStrip(
     breakdown: PaycheckBreakdown,
@@ -613,6 +694,10 @@ private fun ForwardPaycheckStrip(
     }
 }
 
+/**
+ * Modal bottom sheet listing every bill and debt scheduled within a single upcoming
+ * pay period. Only the current/next period allows toggling items paid directly.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ForwardPaycheckScheduleSheet(

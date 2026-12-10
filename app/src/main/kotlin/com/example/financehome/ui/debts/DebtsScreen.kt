@@ -1,3 +1,24 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the main **Bills & Debt** tab (`DebtsScreen`). It gives you one unified checklist of
+ * every recurring bill and debt minimum payment, sorted by due date with unpaid items on top and
+ * settled items tucked into a collapsible "Settled This Cycle" section—plus a toggleable
+ * **"What-If Projections"** mode for simulating budget changes safely.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Reads live `DebtsCashFlowUiState` from `DebtsViewModel` (the same ViewModel used by Cash Flow).
+ * - Uses `BillCardItem` / `DebtCardItem` (`DebtsObligationCards.kt`), `DebtPayoffOptimizerCard`
+ *   (`DebtPayoffOptimizerCard.kt`), `BillDetailBottomSheet` (`BillDetailBottomSheet.kt`),
+ *   `ProjectedHeroCard` / `ProjectedScenarioItemCard` (`ProjectedScenarioComponents.kt`), and
+ *   the add/edit/pay/delete popups (`DebtsDialogs.kt`).
+ * - Tapping a debt card calls `onDebtSelected(debt)` to navigate to `DebtDetailScreen`.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: Filter chip labels (`"All"`, `"Before Payday"`, `"Bills"`, `"Debts"`), button labels,
+ *   and spacing/corner radii.
+ * - LEAVE ALONE: `BackHandler` for leaving What-If mode, unique `LazyColumn` `key = { ... }` values
+ *   (changing keys breaks smooth list animations), and `viewModel.onEvent(...)` wiring.
+ */
 package com.example.financehome.ui.debts
 
 import androidx.activity.compose.BackHandler
@@ -34,12 +55,18 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/** Filter tabs across the top of the Bills & Debt screen. */
 private enum class ObligationFilter { ALL, BEFORE_PAYDAY, BILLS, DEBTS }
 
+/**
+ * Wrapper ("sealed class") that lets bills and debts sit together in one combined sorted list
+ * while keeping their distinct `BillCycleStatus` and `DebtCycleStatus` details intact.
+ */
 sealed class UnifiedObligation {
     data class BillObligation(val status: BillCycleStatus) : UnifiedObligation()
     data class DebtObligation(val status: DebtCycleStatus) : UnifiedObligation()
 
+    /** Unique stable ID used as the `LazyColumn` item key (`bill_<id>` or `debt_<id>`). */
     val id: String
         get() = when (this) {
             is BillObligation -> "bill_${status.bill.id}"
@@ -71,6 +98,12 @@ sealed class UnifiedObligation {
         }
 }
 
+/**
+ * Root composable for the **Bills & Debt** screen.
+ *
+ * Watches `viewModel.uiState`, manages temporary dialog/sheet state locally with `remember`, and
+ * switches cleanly between the normal Obligations list and the "What-If Projections" sandbox.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DebtsScreen(
@@ -78,8 +111,10 @@ fun DebtsScreen(
     onDebtSelected: (Debt) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Collects live updates from DebtsViewModel whenever bills, debts, occurrences, or paychecks change.
     val uiState by viewModel.uiState.collectAsState()
 
+    // Local screen-only UI states (which filter tab is active, whether What-If mode is open, and which popup is visible).
     var activeFilter by remember { mutableStateOf(ObligationFilter.ALL) }
     var showProjectionsView by remember { mutableStateOf(false) }
     var showSettledSection by remember { mutableStateOf(true) }
@@ -103,10 +138,12 @@ fun DebtsScreen(
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
     val summary = uiState.obligationsSummary
 
+    // Intercept the Android system Back gesture when in What-If Projections so it returns to Bills & Debt.
     BackHandler(enabled = showProjectionsView) {
         showProjectionsView = false
     }
 
+    // Merge bills and debts into one list sorted: unpaid first (0) before settled (1), then earliest due date, then A-Z.
     val allObligations = remember(uiState.billStatuses, uiState.debtStatuses) {
         val b = uiState.billStatuses.map { UnifiedObligation.BillObligation(it) }
         val d = uiState.debtStatuses.map { UnifiedObligation.DebtObligation(it) }
@@ -123,6 +160,7 @@ fun DebtsScreen(
         allObligations.filter { it.isDueBeforeNextPaycheck }
     }
 
+    // Resolve the live BillCycleStatus for the open bottom sheet so paying/marking it updates the sheet immediately.
     val selectedBillStatusForSheet = remember(selectedBillIdForSheet, uiState.billStatuses) {
         selectedBillIdForSheet?.let { id -> uiState.billStatuses.firstOrNull { it.bill.id == id } }
     }
@@ -151,6 +189,7 @@ fun DebtsScreen(
             }
         },
         floatingActionButton = {
+            // Context-aware '+' button: adds a hypothetical item in What-If mode, or a bill/debt in normal mode.
             FloatingActionButton(
                 onClick = {
                     if (showProjectionsView) {
@@ -190,6 +229,7 @@ fun DebtsScreen(
             verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
             if (!showProjectionsView) {
+                // --- NORMAL BILLS & DEBT VIEW ---
                 item {
                     Spacer(modifier = Modifier.height(4.dp))
                     ObligationsHeroCard(
@@ -200,6 +240,7 @@ fun DebtsScreen(
                     )
                 }
 
+                // Filter chip strip + "What-If" sandbox toggle button
                 item {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -252,6 +293,7 @@ fun DebtsScreen(
                     }
                 }
 
+                // Local helper composable to draw either a BillCardItem or a DebtCardItem cleanly.
                 @Composable
                 fun ObligationRow(item: UnifiedObligation) {
                     when (item) {
@@ -318,6 +360,7 @@ fun DebtsScreen(
                         }
                     }
                 } else {
+                    // On the Debts filter, show the interactive Snowball vs. Avalanche optimizer card at the top.
                     if (activeFilter == ObligationFilter.DEBTS) {
                         item {
                             DebtPayoffOptimizerCard(
@@ -333,6 +376,7 @@ fun DebtsScreen(
                         }
                     }
 
+                    // Split visible items into unpaid active obligations and already-settled items.
                     val keyPrefix = activeFilter.name.lowercase(Locale.US)
                     val activeItems = filteredItems.filter { !it.isPaidOrSettled }
                     val settledItems = filteredItems.filter { it.isPaidOrSettled }
@@ -357,6 +401,7 @@ fun DebtsScreen(
                     }
                 }
             } else {
+                // --- WHAT-IF PROJECTIONS SANDBOX VIEW ---
                 item {
                     ProjectedHeroCard(
                         summary = uiState.projectedSummary,
@@ -425,6 +470,7 @@ fun DebtsScreen(
         }
     }
 
+    // Bottom sheet & popup dialogs controlled by the state variables above
     selectedBillStatusForSheet?.let { status ->
         BillDetailBottomSheet(
             status = status,
@@ -618,6 +664,11 @@ fun DebtsScreen(
     }
 }
 
+/**
+ * Top summary hero card on `DebtsScreen`: shows total monthly fixed obligations ("Fixed Nut"),
+ * monthly bills vs. debt minimums split, this month's settlement progress bar, per-check reserve,
+ * and total remaining debt balance.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ObligationsHeroCard(
@@ -655,6 +706,7 @@ private fun ObligationsHeroCard(
                         .weight(1f)
                         .padding(end = 8.dp)
                 )
+                // Tapping this urgency pill jumps directly to the "Before Payday" filter tab.
                 Surface(
                     shape = RoundedCornerShape(8.dp),
                     color = when {
@@ -836,6 +888,10 @@ private fun ObligationsHeroCard(
     }
 }
 
+/**
+ * Clickable accordion header that expands or collapses the "Settled This Cycle" section at the
+ * bottom of the obligations list.
+ */
 @Composable
 private fun SettledGroupHeader(
     count: Int,

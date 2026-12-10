@@ -1,3 +1,35 @@
+/**
+ * ============================================================================
+ * CashFlowPlannerCards.kt — Monthly Financial Outlook & Paycheck Allocation Cards
+ * ============================================================================
+ *
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * This file contains two planning cards:
+ * 1. `CashFlowMonthlyOutlookCard`: A month-by-month "bird's-eye view" card
+ *    with `<` / `>` arrows to browse past or future months. It shows estimated
+ *    monthly income (counting how many paydays land in that month), total bills,
+ *    total debt minimums, whether the month ends in a surplus or deficit, and
+ *    a progress bar of how much of the month's bills are settled.
+ * 2. `CashFlowPaycheckPlannerCard`: Shows how much cash is needed from the
+ *    current paycheck for upcoming bills/debts ("Cash Needed This Check") vs
+ *    your equalized "Steady Fixed Reserve", plus a checkable list of bills due.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Calls `PaycheckCalculator.calculateMonthlyGlimpse(...)` inside
+ *   `CashFlowMonthlyOutlookCard` so switching months immediately recalculates
+ *   paydays, bills, debts, and net surplus for that month.
+ * - Calls `onEditPaycheck` and `onToggleObligationPaid`, which connect back to
+ *   `DebtsViewModel` in the parent screen.
+ *
+ * SAFE FOR BEGINNERS TO EDIT:
+ * - Card titles, badge wording ("NET SURPLUS", "NET DEFICIT", "All settled"),
+ *   spacing, padding, and color accents.
+ *
+ * LEAVE ALONE UNLESS YOU KNOW KOTLIN/COMPOSE:
+ * - Arguments passed into `PaycheckCalculator.calculateMonthlyGlimpse(...)`
+ *   and `settlementProgress` division logic.
+ * ============================================================================
+ */
 package com.example.financehome.ui.cashflow
 
 import androidx.compose.foundation.background
@@ -39,6 +71,21 @@ import java.time.YearMonth
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/**
+ * Displays a month-by-month income vs. bills/debts forecast with `<` / `>` month
+ * navigation and a "Today" shortcut pill.
+ *
+ * Why it calls [PaycheckCalculator.calculateMonthlyGlimpse]:
+ * Some months have 3 biweekly paychecks (or 5 weekly paychecks), and bills can
+ * recur weekly, biweekly, or monthly. [PaycheckCalculator] counts the exact
+ * paydays and obligations inside [displayedMonth] so this card stays accurate
+ * when you flip months.
+ *
+ * Inputs:
+ * - [bills], [debts]: All recurring bills and active debts from `DebtsViewModel`.
+ * - [paycheckConfig]: Your pay frequency and anchor payday.
+ * - [wageEstimate]: Used to estimate each paycheck's take-home deposit.
+ */
 @Composable
 fun CashFlowMonthlyOutlookCard(
     bills: List<Bill>,
@@ -48,11 +95,14 @@ fun CashFlowMonthlyOutlookCard(
     currencyFormat: NumberFormat,
     modifier: Modifier = Modifier
 ) {
+    // Keeps track of which month the user is currently browsing (starts on the current month).
     var displayedMonth by remember { mutableStateOf(YearMonth.now()) }
     val anchorDate = remember(paycheckConfig.anchorPayDateEpochDay) {
         LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
     }
 
+    // Recomputes the month's income, bills, debts, and net surplus whenever the
+    // selected month, bills, debts, or paycheck settings change.
     val monthlyGlimpse = remember(displayedMonth, bills, debts, paycheckConfig, anchorDate, wageEstimate) {
         PaycheckCalculator.calculateMonthlyGlimpse(
             year = displayedMonth.year,
@@ -69,6 +119,7 @@ fun CashFlowMonthlyOutlookCard(
     val isNetPositive = monthlyGlimpse.netSurplus >= 0
     val totalObligations = monthlyGlimpse.totalObligations
     val settledObligations = (totalObligations - monthlyGlimpse.unpaidObligations).coerceAtLeast(0.0)
+    // Convert settled / total into a 0.0..1.0 percentage for the progress bar.
     val settlementProgress = if (totalObligations > 0.0) {
         (settledObligations / totalObligations).toFloat().coerceIn(0f, 1f)
     } else 1f
@@ -214,6 +265,10 @@ fun CashFlowMonthlyOutlookCard(
     }
 }
 
+/**
+ * Small white tile inside [CashFlowMonthlyOutlookCard] displaying one metric
+ * ("Est. Income", "Total Bills", or "Total Debts") with a colored indicator dot.
+ */
 @Composable
 private fun OutlookMetricTile(
     title: String,
@@ -240,6 +295,15 @@ private fun OutlookMetricTile(
     }
 }
 
+/**
+ * Displays your paycheck allocation: how much cash is needed from this paycheck for
+ * unpaid bills/debts vs. your steady per-paycheck reserve, plus checkable obligations.
+ *
+ * Inputs:
+ * - [breakdown]: Pre-computed totals from `PaycheckCalculator` via `DebtsViewModel`.
+ * - [onEditPaycheck]: Opens the Pay Schedule Settings dialog.
+ * - [onToggleObligationPaid]: Marks a bill/debt paid or opens payment confirmation.
+ */
 @Composable
 fun CashFlowPaycheckPlannerCard(
     breakdown: PaycheckBreakdown,

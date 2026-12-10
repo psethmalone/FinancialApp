@@ -1,3 +1,26 @@
+/**
+ * PLAIN-ENGLISH OVERVIEW:
+ * This file is the app's "Debt Payoff Simulator & Amortization Engine." It calculates how long
+ * it takes to pay off loans/credit cards, how much interest you'll pay, how much faster a
+ * one-time lump-sum payment gets you debt-free, and compares two classic payoff strategies:
+ * - **AVALANCHE** (highest APR interest rate first): saves the most money mathematically.
+ * - **SNOWBALL** (smallest balance first): knocks out small debts fastest for quick wins & momentum.
+ *
+ * WHY IT LIVES SEPARATELY FROM UI SCREENS ("MATH ENGINE"):
+ * Simulating 600 months of compound interest and payment rollovers takes pure, careful math.
+ * Keeping it in `domain` prevents UI freezes/clutter and lets automated tests verify every cent.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - `ObligationInsightsCalculator` calls `DebtCalculator.prioritizeActiveDebts(debts, strategy)`
+ *   to badge which debt is your #1 priority target.
+ * - `BillsDebtsViewModel` / Debt Payoff screens call `compareMultiDebtPayoff`, `amortizationSchedule`,
+ *   and `estimateLumpSumPaymentImpact`.
+ *
+ * SAFE VS. UNSAFE TO EDIT:
+ * - SAFE: Nothing normally needs editing here.
+ * - LEAVE ALONE: Logarithmic payoff formulas, `maxMonths = 600` (50-year infinite-loop safeguard),
+ *   and rollover logic in `simulateStrategy`.
+ */
 package com.example.financehome.domain
 
 import com.example.financehome.data.model.Debt
@@ -5,6 +28,10 @@ import java.util.Calendar
 import kotlin.math.ln
 import kotlin.math.roundToInt
 
+/**
+ * One monthly line in a loan/debt amortization table showing how a payment splits into
+ * principal (balance reduction) vs. interest (bank fee).
+ */
 data class AmortizationRow(
     val month: Int,
     val payment: Double,
@@ -13,11 +40,19 @@ data class AmortizationRow(
     val remainingBalance: Double
 )
 
+/**
+ * Multi-debt payoff priority methods:
+ * - `AVALANCHE`: Attack the highest interest rate (APR) first to minimize total interest paid.
+ * - `SNOWBALL`: Attack the lowest dollar balance first to eliminate individual bills quickly.
+ */
 enum class PayoffStrategy {
     AVALANCHE, // Highest APR first - mathematically minimizes total interest paid
     SNOWBALL   // Lowest balance first - maximizes psychological momentum
 }
 
+/**
+ * Records the exact month and date when one specific debt reaches $0 during a multi-debt simulation.
+ */
 data class DebtPayoffMilestone(
     val debtId: String,
     val debtName: String,
@@ -26,6 +61,9 @@ data class DebtPayoffMilestone(
     val totalInterestPaid: Double
 )
 
+/**
+ * Summary outcome of running a multi-debt payoff simulation for one [strategy].
+ */
 data class StrategyPayoffResult(
     val strategy: PayoffStrategy,
     val totalMonths: Int,
@@ -35,6 +73,9 @@ data class StrategyPayoffResult(
     val milestones: List<DebtPayoffMilestone>
 )
 
+/**
+ * Side-by-side comparison showing Minimums-Only vs. Avalanche vs. Snowball for the user's debts.
+ */
 data class MultiDebtComparison(
     val minimumOnlyTotalMonths: Int,
     val minimumOnlyDebtFreeDateMillis: Long,
@@ -44,6 +85,9 @@ data class MultiDebtComparison(
     val extraMonthlyPayment: Double
 )
 
+/**
+ * Shows the "before vs. after" benefit of making a one-time [paymentAmount] toward a single debt.
+ */
 data class LumpSumPaymentImpact(
     val newBalance: Double,
     val extraOverMinimum: Double,
@@ -53,25 +97,32 @@ data class LumpSumPaymentImpact(
     val paysOffInFull: Boolean
 )
 
+/**
+ * Pure financial math engine for single-loan payoff, amortization schedules, Snowball vs. Avalanche
+ * simulations, and lump-sum payment estimators.
+ */
 object DebtCalculator {
 
     /**
-     * Calculates the number of months required to pay off a debt with fixed monthly payment.
-     * Formula: -ln(1 - (r * P) / A) / ln(1 + r)
-     * where r = monthlyRate (annualApr / 12), P = balance, A = monthlyPayment.
+     * Calculates the number of months required to pay off a debt with a fixed [monthlyPayment].
+     *
+     * Formula: `-ln(1 - (r * P) / A) / ln(1 + r)`
+     * where `r = monthlyRate (annualApr / 12)`, `P = balance`, `A = monthlyPayment`.
+     * Note: `annualApr` is expected as a decimal (e.g., `0.18` for 18% APR).
      */
     fun monthsToPayoff(balance: Double, annualApr: Double, monthlyPayment: Double): Double {
         if (balance <= 0.0) return 0.0
         if (monthlyPayment <= 0.0) return Double.MAX_VALUE
 
         val monthlyRate = annualApr / 12.0
+        // At 0% APR, no interest accrues, so months = simple division.
         if (monthlyRate <= 0.0) {
             return balance / monthlyPayment
         }
 
         val monthlyInterest = balance * monthlyRate
         if (monthlyPayment <= monthlyInterest) {
-            // Payment doesn't even cover interest; balance will never be paid off
+            // Payment doesn't even cover monthly interest; balance will never be paid off
             return Double.MAX_VALUE
         }
 
@@ -81,7 +132,8 @@ object DebtCalculator {
     }
 
     /**
-     * Calculates total interest paid over the life of the debt.
+     * Calculates total interest paid over the life of a single debt.
+     * Calls [monthsToPayoff] to find how many payments occur, then subtracts the original principal.
      */
     fun totalInterestPaid(balance: Double, annualApr: Double, monthlyPayment: Double): Double {
         val months = monthsToPayoff(balance, annualApr, monthlyPayment)
@@ -93,7 +145,8 @@ object DebtCalculator {
     }
 
     /**
-     * Calculates how many months earlier the debt will be paid off with an extra payment.
+     * Calculates how many months earlier a single debt will be paid off when adding [extraPayment]
+     * every month on top of [minPayment]. Calls [monthsToPayoff] twice and compares.
      */
     fun monthsSavedWithExtraPayment(
         balance: Double,
@@ -110,7 +163,8 @@ object DebtCalculator {
     }
 
     /**
-     * Calculates interest saved by adding extra monthly principal payments.
+     * Calculates total interest dollars saved by adding [extraPayment] monthly.
+     * Calls [totalInterestPaid] for baseline vs. accelerated payments and subtracts.
      */
     fun interestSavedWithExtraPayment(
         balance: Double,
@@ -127,7 +181,8 @@ object DebtCalculator {
     }
 
     /**
-     * Generates a month-by-month amortization schedule up to 360 months (30 years).
+     * Generates a month-by-month amortization schedule (up to `maxMonths = 600`, or 50 years)
+     * showing each month's interest charge, principal reduction, and remaining balance.
      */
     fun amortizationSchedule(
         balance: Double,
@@ -144,6 +199,7 @@ object DebtCalculator {
 
         while (remaining > 0.001 && month <= maxMonths) {
             val interest = remaining * monthlyRate
+            // On the final month, don't overpay past remaining balance + interest.
             val actualPayment = if (remaining + interest < monthlyPayment) remaining + interest else monthlyPayment
             val principal = (actualPayment - interest).coerceAtLeast(0.0)
             remaining = (remaining - principal).coerceAtLeast(0.0)
@@ -159,7 +215,7 @@ object DebtCalculator {
             )
 
             if (principal <= 0.0) {
-                // Payment doesn't cover interest
+                // Payment doesn't cover interest, so stop to avoid an infinite loop
                 break
             }
             month++
@@ -169,7 +225,8 @@ object DebtCalculator {
     }
 
     /**
-     * Estimates payoff timestamp in epoch milliseconds from current time.
+     * Estimates the calendar payoff timestamp in epoch milliseconds by adding [monthsToPayoff]
+     * (and fractional days approximated at 30 days/month) to today's date.
      */
     fun payoffDateMillis(monthsToPayoff: Double): Long {
         if (monthsToPayoff == Double.MAX_VALUE || monthsToPayoff.isInfinite() || monthsToPayoff.isNaN()) {
@@ -186,8 +243,15 @@ object DebtCalculator {
     }
 
     /**
-     * Simulates payoff across multiple debts using either Avalanche (highest APR first)
-     * or Snowball (lowest balance first), rolling over eliminated minimum payments.
+     * Simulates payoff month-by-month across multiple [debts] using either:
+     * - [PayoffStrategy.AVALANCHE]: throws all extra money at the highest-APR debt first
+     * - [PayoffStrategy.SNOWBALL]: throws all extra money at the lowest-balance debt first
+     *
+     * HOW ROLLOVER ("SNOWBALLING") WORKS IN BOTH STRATEGIES:
+     * Each month, every active debt gets its required minimum payment. Once a debt hits $0,
+     * its old minimum payment is freed up starting next month and added ("rolled over") into the
+     * extra payment pool attacking the next target debt!
+     * Calls [payoffDateMillis] to stamp each debt-free milestone date.
      */
     fun simulateStrategy(
         debts: List<Debt>,
@@ -206,6 +270,7 @@ object DebtCalculator {
             )
         }
 
+        // Local mutable tracker for each debt during the month-by-month simulation.
         class SimDebt(
             val debt: Debt,
             var balance: Double,
@@ -257,7 +322,7 @@ object DebtCalculator {
             val freedMinimums = simDebts.filter { it.wasPaidAtStartOfMonth }.sumOf { it.debt.minimumPayment }
             var availableExtra = extraMonthlyPayment + freedMinimums
 
-            // 4. Allocate rollover money according to strategy
+            // 4. Allocate rollover money according to strategy (re-picking the next target if one gets paid off mid-month)
             while (availableExtra > 0.001 && simDebts.any { !it.isPaid }) {
                 val unpaid = simDebts.filter { !it.isPaid }
                 val target = when (strategy) {
@@ -288,7 +353,7 @@ object DebtCalculator {
                 }
             }
 
-            // Update start-of-month flag for the next cycle
+            // Update start-of-month flag so any debt finished this month frees its minimum next month
             for (d in simDebts) {
                 if (d.isPaid) {
                     d.wasPaidAtStartOfMonth = true
@@ -312,6 +377,8 @@ object DebtCalculator {
 
     /**
      * Simulates payoff paying ONLY the minimum payment independently on each debt (no rollover, no extra).
+     * Calls [monthsToPayoff], [totalInterestPaid], and [payoffDateMillis] for each active debt so we
+     * have a baseline to measure how much interest Avalanche and Snowball save.
      */
     fun simulateMinimumsOnly(debts: List<Debt>): StrategyPayoffResult {
         val activeDebts = debts.filter { it.currentBalance > 0.01 }
@@ -365,7 +432,9 @@ object DebtCalculator {
     }
 
     /**
-     * Generates a side-by-side comparison of Minimums Only vs Avalanche vs Snowball.
+     * Generates a side-by-side comparison of Minimums Only vs. Avalanche vs. Snowball.
+     * Calls [simulateMinimumsOnly] and [simulateStrategy] for both strategies, then populates
+     * `totalInterestSavedVsMinimum` on each result.
      */
     fun compareMultiDebtPayoff(debts: List<Debt>, extraMonthlyPayment: Double): MultiDebtComparison {
         val minResult = simulateMinimumsOnly(debts)
@@ -389,7 +458,8 @@ object DebtCalculator {
     }
 
     /**
-     * Returns active debts sorted by target priority for the chosen [strategy].
+     * Returns active debts sorted by target priority for the chosen [strategy]
+     * (used by `ObligationInsightsCalculator` to rank debts 1, 2, 3...).
      */
     fun prioritizeActiveDebts(debts: List<Debt>, strategy: PayoffStrategy): List<Debt> {
         val active = debts.filter { it.currentBalance > 0.01 }
@@ -406,6 +476,9 @@ object DebtCalculator {
     /**
      * Estimates future interest and timeline savings when making a one-time [paymentAmount]
      * toward [balance], compared against paying only [minimumPayment].
+     *
+     * Calls [totalInterestPaid] and [monthsToPayoff] on the post-minimum balance vs. the
+     * post-lump-sum balance to show exact months shaved and interest saved.
      */
     fun estimateLumpSumPaymentImpact(
         balance: Double,

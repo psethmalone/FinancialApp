@@ -1,3 +1,23 @@
+/**
+ * WHAT THIS FILE IS:
+ * This file holds every popup dialog (`AlertDialog` / `DatePickerDialog`) used to create, edit,
+ * pay, or delete recurring bills and debt accounts on the Bills & Debt and Debt Detail screens.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Called by `DebtsScreen` and `DebtDetailScreen` when the user taps `+`, `Edit`, `Pay Bill`,
+ *   `Pay Debt`, or `Delete`.
+ * - Each dialog keeps temporary form typing inside `remember { mutableStateOf(...) }` until the
+ *   user taps Save/Confirm, then hands the clean values back via a callback (`onSave`, `onConfirm`)
+ *   so `DebtsViewModel` can persist them.
+ * - `PayDebtDialog` calls `DebtCalculator.estimateLumpSumPaymentImpact(...)` live as you type so
+ *   you can immediately preview how much interest or time a lump-sum payment saves!
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: `billCategories` list, placeholder examples (`"e.g. Rent, Electric, Geico"`), quick
+ *   debt extra amounts (`+25.0`, `+50.0`, `+100.0`), and button text labels.
+ * - LEAVE ALONE: Validation rules (`1..31`, `> 0.0`), UTC epoch-day date conversion in
+ *   `BillEditorDialog` (Material's `DatePicker` works in UTC midnight), and callback signatures.
+ */
 package com.example.financehome.ui.debts
 
 import androidx.compose.foundation.clickable
@@ -27,6 +47,7 @@ import com.example.financehome.data.model.DebtType
 import com.example.financehome.domain.DebtCalculator
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
+import com.example.financehome.ui.transactions.AddCustomCategoryDialog
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.LocalDate
@@ -35,6 +56,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 
+// Preset category chips shown inside AddBillDialog and EditBillDialog.
 private val billCategories = listOf(
     "Housing",
     "Utilities",
@@ -44,6 +66,9 @@ private val billCategories = listOf(
     "Other"
 )
 
+/**
+ * Popup form for creating a brand-new recurring bill (delegates to shared [BillEditorDialog]).
+ */
 @Composable
 fun AddBillDialog(
     onDismiss: () -> Unit,
@@ -74,6 +99,9 @@ fun AddBillDialog(
     )
 }
 
+/**
+ * Popup form for editing an existing [bill] (pre-fills all fields and optionally shows Delete).
+ */
 @Composable
 fun EditBillDialog(
     bill: Bill,
@@ -107,6 +135,12 @@ fun EditBillDialog(
     )
 }
 
+/**
+ * Shared bill form dialog used by both [AddBillDialog] and [EditBillDialog].
+ *
+ * Supports Monthly bills (day 1-31) as well as Weekly, Bi-Weekly, and Yearly bills (which use
+ * an exact Next Due Date calendar picker and display a monthly reserve average preview).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun BillEditorDialog(
@@ -133,14 +167,23 @@ private fun BillEditorDialog(
     ) -> Unit,
     onDelete: (() -> Unit)? = null
 ) {
+    // Temporary text/toggle state kept while the user fills out the popup form.
     var name by remember { mutableStateOf(initialName) }
     var amountText by remember {
         mutableStateOf(initialAmount?.let { String.format(Locale.US, "%.2f", it) }.orEmpty())
     }
     var dueDayText by remember { mutableStateOf(initialDueDay?.toString().orEmpty()) }
-    var selectedCategory by remember {
-        mutableStateOf(if (billCategories.contains(initialCategory)) initialCategory else "Other")
+    var customBillCategories by remember {
+        mutableStateOf(
+            if (initialCategory.isNotBlank() && billCategories.none { it.equals(initialCategory, ignoreCase = true) }) {
+                listOf(initialCategory)
+            } else emptyList()
+        )
     }
+    var selectedCategory by remember {
+        mutableStateOf(initialCategory.ifBlank { "Other" })
+    }
+    var showAddBillCategoryDialog by remember { mutableStateOf(false) }
     var isAutoPay by remember { mutableStateOf(initialAutoPay) }
     var notes by remember { mutableStateOf(initialNotes) }
     var selectedRecurrence by remember { mutableStateOf(initialRecurrence) }
@@ -157,8 +200,10 @@ private fun BillEditorDialog(
         selectedNextDueDate.dayOfMonth
     }
     val isDueDayValid = selectedRecurrence != BillRecurrence.MONTHLY || (dueDayText.toIntOrNull() ?: 1) in 1..31
+    // Only enable the Save/Add button once name, positive amount, and valid due day are entered.
     val isValid = name.isNotBlank() && (amountVal ?: 0.0) > 0.0 && isDueDayValid
 
+    // Preview how much this bill costs per month on average (e.g., bi-weekly = 26 checks / 12 months).
     val monthlyNormalizedPreview = remember(amountVal, selectedRecurrence) {
         val raw = amountVal ?: 0.0
         when (selectedRecurrence) {
@@ -209,6 +254,7 @@ private fun BillEditorDialog(
                     }
                 }
 
+                // Frequency chips (Monthly, Bi-Weekly, Weekly, Yearly) laid out 2 per row
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Frequency", style = MaterialTheme.typography.labelMedium)
                     BillRecurrence.entries.chunked(2).forEach { rowRecs ->
@@ -239,6 +285,7 @@ private fun BillEditorDialog(
                     }
                 }
 
+                // Non-monthly bills need an exact Next Due Date anchor so the app knows which week/year to count.
                 if (selectedRecurrence != BillRecurrence.MONTHLY) {
                     OutlinedCard(
                         onClick = { showDueDatePicker = true },
@@ -265,8 +312,17 @@ private fun BillEditorDialog(
                 }
 
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("Category", style = MaterialTheme.typography.labelMedium)
-                    billCategories.chunked(2).forEach { rowCats ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Category", style = MaterialTheme.typography.labelMedium)
+                        TextButton(onClick = { showAddBillCategoryDialog = true }) {
+                            Text("+ Custom", style = MaterialTheme.typography.labelSmall)
+                        }
+                    }
+                    (billCategories + customBillCategories).chunked(2).forEach { rowCats ->
                         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             rowCats.forEach { cat ->
                                 FilterChip(
@@ -283,8 +339,26 @@ private fun BillEditorDialog(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
+                            if (rowCats.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
+                }
+
+                if (showAddBillCategoryDialog) {
+                    AddCustomCategoryDialog(
+                        existingCategoryNames = billCategories + customBillCategories,
+                        showDiscretionarySwitch = false,
+                        onDismiss = { showAddBillCategoryDialog = false },
+                        onConfirm = { newName, _, _ ->
+                            if ((billCategories + customBillCategories).none { it.equals(newName, ignoreCase = true) }) {
+                                customBillCategories = customBillCategories + newName
+                            }
+                            selectedCategory = newName
+                            showAddBillCategoryDialog = false
+                        }
+                    )
                 }
 
                 Row(
@@ -352,6 +426,8 @@ private fun BillEditorDialog(
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 
+    // Material's DatePicker stores dates at UTC midnight, so we convert to/from ZoneOffset.UTC
+    // to prevent off-by-one-day timezone shifts.
     if (showDueDatePicker) {
         val initialUtcMillis = remember(selectedNextDueDate) {
             selectedNextDueDate.atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
@@ -378,6 +454,7 @@ private fun BillEditorDialog(
     }
 }
 
+/** Confirmation popup before permanently removing [billName] from recurring bills. */
 @Composable
 fun DeleteBillConfirmDialog(
     billName: String,
@@ -398,6 +475,9 @@ fun DeleteBillConfirmDialog(
     )
 }
 
+/**
+ * Popup form for adding a new debt account (name, balance, APR %, minimum payment, due day, type).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddDebtDialog(
@@ -466,6 +546,12 @@ fun AddDebtDialog(
     )
 }
 
+/**
+ * Confirmation popup for paying a recurring [bill] for [dueDate].
+ *
+ * Lets the user type the actual amount paid (helpful for fluctuating electric/water bills), shows
+ * the variance against the budgeted amount, and optionally updates the saved recurring default.
+ */
 @Composable
 fun ConfirmPayBillDialog(
     bill: Bill,
@@ -522,6 +608,7 @@ fun ConfirmPayBillDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                // If the user typed a different amount, show a variance banner + option to update default.
                 if (hasDiff) {
                     Surface(
                         shape = RoundedCornerShape(8.dp),
@@ -586,6 +673,9 @@ fun ConfirmPayBillDialog(
     )
 }
 
+/**
+ * Popup form for editing an existing [debt] (balance, original balance, APR %, minimum, due day, type).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditDebtDialog(
@@ -671,6 +761,7 @@ fun EditDebtDialog(
     )
 }
 
+/** Confirmation popup before permanently removing [debtName] from tracked debts. */
 @Composable
 fun DeleteDebtConfirmDialog(
     debtName: String,
@@ -690,6 +781,12 @@ fun DeleteDebtConfirmDialog(
     )
 }
 
+/**
+ * Payment popup for making a minimum, extra, or full-balance payment toward [debt].
+ *
+ * Calls `DebtCalculator.estimateLumpSumPaymentImpact` whenever the user changes the payment
+ * amount so they can immediately see their new remaining balance and estimated interest savings.
+ */
 @Composable
 fun PayDebtDialog(
     debt: Debt,
@@ -699,6 +796,7 @@ fun PayDebtDialog(
 ) {
     var paymentAmountText by remember { mutableStateOf(String.format(Locale.US, "%.2f", debt.minimumPayment)) }
     val paymentAmount = paymentAmountText.toDoubleOrNull() ?: 0.0
+    // Live-calculates the new balance, months shaved, and interest saved for the typed payment.
     val impact = remember(debt, paymentAmount) {
         DebtCalculator.estimateLumpSumPaymentImpact(
             balance = debt.currentBalance,
@@ -733,6 +831,7 @@ fun PayDebtDialog(
                     }
                 }
                 Text("Quick Payment Options", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold))
+                // Preset FilterChips to quickly populate Min, +$25, +$50, +$100, or Full Balance.
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         FilterChip(
@@ -815,6 +914,10 @@ fun PayDebtDialog(
     )
 }
 
+/**
+ * Chooser popup shown when tapping `+` on the "All" or "Before Payday" filter tabs, letting the
+ * user pick whether they want to add a Recurring Bill or a Debt / Loan.
+ */
 @Composable
 fun AddObligationChoiceDialog(
     onDismiss: () -> Unit,

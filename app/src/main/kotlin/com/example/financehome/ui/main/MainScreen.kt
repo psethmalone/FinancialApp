@@ -1,3 +1,17 @@
+/**
+ * PLAIN-ENGLISH OVERVIEW OF THIS FILE:
+ * (a) What this file is:
+ *     A starter "template" screen left over from the initial Android project setup. It shows how
+ *     a Compose screen watches a ViewModel's StateFlow and displays Loading, Success, or Error.
+ *     (The real app's main screen with the 5 tabs is in Navigation.kt and ui/dashboard/.)
+ * (b) How it connects to the rest of the app:
+ *     - Reads live state from MainScreenViewModel.kt using collectAsStateWithLifecycle().
+ *     - Uses FinanceHomeTheme (from ui/theme/Theme.kt) inside MainScreenPreview() so Android
+ *       Studio can render a design preview without running the full app.
+ * (c) What is safe for a beginner to edit vs. leave alone:
+ *     - Safe to edit: button text ("OK"), spacing values (8.dp, 24.dp), or preview sample data.
+ *     - Leave alone: function signatures if any tests or previews reference them.
+ */
 package com.example.financehome.ui.main
 
 import androidx.compose.foundation.layout.Arrangement
@@ -27,15 +41,25 @@ import com.example.financehome.R
 import com.example.financehome.data.DefaultDataRepository
 import com.example.financehome.ui.theme.FinanceHomeTheme
 
+/**
+ * Stateful starter composable that connects to [MainScreenViewModel] and switches between
+ * a spinning loader, the main list, or an error message.
+ *
+ * @param onItemClick Callback triggered with a [NavKey] when an item is tapped.
+ * @param modifier Standard Compose modifier for sizing/padding.
+ * @param viewModel Data holder that supplies [MainScreenUiState].
+ */
 @Composable
 fun MainScreen(
   onItemClick: (NavKey) -> Unit,
   modifier: Modifier = Modifier,
   viewModel: MainScreenViewModel = viewModel { MainScreenViewModel(DefaultDataRepository()) },
 ) {
+  // Watches the ViewModel's StateFlow safely while the screen is visible on phone.
   val uiState by viewModel.uiState.collectAsStateWithLifecycle()
   when (val state = uiState) {
     MainScreenUiState.Loading -> {
+      // Box centers the spinning progress indicator in the middle of the screen.
       Box(
         modifier = modifier.fillMaxSize(),
         contentAlignment = Alignment.Center
@@ -44,6 +68,7 @@ fun MainScreen(
       }
     }
     is MainScreenUiState.Success -> {
+      // Once data arrives, render the stateless UI version of MainScreen below.
       MainScreen(data = state.data, modifier = modifier)
     }
     is MainScreenUiState.Error -> {
@@ -52,9 +77,16 @@ fun MainScreen(
   }
 }
 
+/**
+ * Stateless template layout showing a top app bar, a vertical list of greetings, and a button.
+ *
+ * @param data List of text names to display on screen.
+ * @param modifier Standard Compose modifier.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 internal fun MainScreen(data: List<String>, modifier: Modifier = Modifier) {
+  // Scaffold provides a standard top bar slot and safe innerPadding for the body below it.
   Scaffold(
     modifier = modifier,
     topBar = {
@@ -70,6 +102,7 @@ internal fun MainScreen(data: List<String>, modifier: Modifier = Modifier) {
 
     // App Content
 
+    // Column stacks each item vertically from top to bottom with 8.dp gaps.
     Column(
       modifier = Modifier.padding(innerPadding),
       verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -88,6 +121,9 @@ internal fun MainScreen(data: List<String>, modifier: Modifier = Modifier) {
   }
 }
 
+/**
+ * Small reusable text widget that displays "Hello <name> !" using the theme's bodyLarge style.
+ */
 @Composable
 fun Greeting(name: String, modifier: Modifier = Modifier) {
   Text(
@@ -97,6 +133,10 @@ fun Greeting(name: String, modifier: Modifier = Modifier) {
   )
 }
 
+/**
+ * Android Studio design-time preview wrapped in [FinanceHomeTheme] so you can inspect the layout
+ * in the editor without launching an emulator.
+ */
 @Preview(showBackground = true, showSystemUi = true)
 @Composable
 fun MainScreenPreview() {

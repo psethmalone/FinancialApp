@@ -1,3 +1,42 @@
+/**
+ * ============================================================================
+ * CashFlowScreen.kt — The Main "Cash Flow" Tab Coordinator
+ * ============================================================================
+ *
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * Think of this file as the main stage manager for the Cash Flow tab. Instead
+ * of drawing every calendar square, paycheck slider, or time-clock button
+ * itself, it arranges the cards from the other files in this folder in top-to-
+ * bottom order and opens the right popup dialog or bottom sheet whenever you
+ * tap something. It also lets you switch between the "Cash Flow" planner view
+ * and the "Transactions" list view using the top tabs.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Talks to `DebtsViewModel` (the brain that holds live financial data in a
+ *   `StateFlow` and saves changes to phone storage). Whenever you tap a button,
+ *   toggle a bill paid, or clock in/out, this screen sends an event to
+ *   `DebtsViewModel.onEvent(...)`, which recalculates everything in the
+ *   background and pushes fresh numbers back to the screen automatically.
+ * - Talks to `TransactionsViewModel` when you switch to the "Transactions"
+ *   sub-tab or tap a transaction to inspect/edit its details.
+ * - Coordinates all the specialized cards and sheets in this folder:
+ *   `CashFlowHeroCard`, `CashFlowQuickClockAndPayStrip`, `CashFlowCalendarCard`,
+ *   `CashFlowCycleObligationsCard`, `CashFlowWageHoursCard`,
+ *   `SafeToSpendBreakdownSheet`, `UnrecognizedNotificationsSheet`, and all the
+ *   dialogs in `CashFlowDialogs.kt`.
+ *
+ * SAFE FOR BEGINNERS TO EDIT:
+ * - Card spacing (`Arrangement.spacedBy(12.dp)`), screen padding (`16.dp`),
+ *   menu item text labels, and icon choices.
+ * - Reordering the `item(key = ...)` cards inside the `LazyColumn` if you want
+ *   cards stacked in a different order.
+ *
+ * LEAVE ALONE UNLESS YOU KNOW KOTLIN/COMPOSE:
+ * - `viewModel.onEvent(...)` calls and `uiState.collectAsState()` wiring.
+ * - Popup visibility booleans (`showEditPaycheckDialog`, etc.) and their
+ *   callback connections.
+ * ============================================================================
+ */
 package com.example.financehome.ui.cashflow
 
 import androidx.compose.foundation.layout.*
@@ -34,11 +73,29 @@ import java.time.LocalDate
 import java.time.ZoneId
 import java.util.Locale
 
+/**
+ * Defines the two sub-tabs shown at the top of the Cash Flow screen:
+ * 1. CASH_FLOW: The paycheck, Safe-to-Spend, time clock, and bill calendar planner.
+ * 2. TRANSACTIONS: The searchable list of logged expenses and income.
+ * Safe to edit the display text labels ("Cash Flow", "Transactions") or icons.
+ */
 enum class CashFlowScreenTab(val label: String, val icon: ImageVector) {
     CASH_FLOW("Cash Flow", Icons.Default.CalendarMonth),
     TRANSACTIONS("Transactions", Icons.Default.ReceiptLong)
 }
 
+/**
+ * The top-level Composable screen for the Cash Flow tab.
+ *
+ * Inputs:
+ * - [viewModel]: `DebtsViewModel`, which supplies the live `uiState` (paycheck
+ *   math, bills, debts, time punches, notifications) and handles user actions.
+ * - [transactionsViewModel]: Supplies and edits the full transaction history
+ *   shown on the Transactions sub-tab and when tapping a transaction row.
+ * - [onNavigateToAddTransaction], [onNavigateToTravel], [onNavigateToDebts]:
+ *   Navigation callbacks provided by the app's main router to jump to other screens.
+ * - [initialTab]: Lets the caller open directly on Cash Flow or Transactions.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CashFlowScreen(
@@ -50,14 +107,21 @@ fun CashFlowScreen(
     initialTab: CashFlowScreenTab = CashFlowScreenTab.CASH_FLOW,
     modifier: Modifier = Modifier
 ) {
+    // `remember { mutableStateOf(...) }` keeps temporary on-screen UI choices
+    // (like which sub-tab is active) alive while Compose redraws the screen.
     var selectedScreenTab by remember { mutableStateOf(initialTab) }
+    // `LaunchedEffect(initialTab)` syncs the tab if the app asks to switch tabs externally.
     LaunchedEffect(initialTab) {
         selectedScreenTab = initialTab
     }
     var selectedTransactionForEdit by remember { mutableStateOf<Transaction?>(null) }
 
+    // Subscribes to `DebtsViewModel`'s `StateFlow`. Whenever data changes in the
+    // database (a bill is paid, a shift is punched, a rule is saved), `uiState`
+    // updates automatically and Compose redraws only the affected cards.
     val uiState by viewModel.uiState.collectAsState()
 
+    // Temporary "on/off" switches controlling which popup dialog or bottom sheet is visible.
     var showEditPaycheckDialog by remember { mutableStateOf(false) }
     var showEditWageDialog by remember { mutableStateOf(false) }
     var showEditShiftDialog by remember { mutableStateOf(false) }
@@ -74,6 +138,9 @@ fun CashFlowScreen(
     var showTopBarEditMenu by remember { mutableStateOf(false) }
     var payingDebtTarget by remember { mutableStateOf<Pair<Debt, LocalDate?>?>(null) }
 
+    // Shared tap handler for bills and debts across the Hero breakdown, Calendar,
+    // and Upcoming Obligations cards. Bills toggle paid/unpaid immediately in
+    // `DebtsViewModel`; unpaid debts open `PayDebtDialog` so you can confirm the amount.
     val handleObligationTap: (UpcomingObligationItem) -> Unit = { item ->
         if (item.type == ObligationType.BILL && item.originalBill != null) {
             viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.originalBill, item.dueDate))
@@ -86,8 +153,11 @@ fun CashFlowScreen(
         }
     }
 
+    // Formats dollar amounts cleanly (for example, "$1,250.00").
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
 
+    // `Scaffold` provides the standard page frame (here holding the floating "+"
+    // button on the Transactions tab and padding around the main content).
     Scaffold(
         floatingActionButton = {
             if (selectedScreenTab == CashFlowScreenTab.TRANSACTIONS) {
@@ -102,11 +172,13 @@ fun CashFlowScreen(
         },
         modifier = modifier
     ) { innerPadding ->
+        // `Column` stacks the tab bar, the filter/action bar, and the scrollable cards top-to-bottom.
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
+            // Top segmented switcher between "Cash Flow" and "Transactions".
             TabRow(
                 selectedTabIndex = selectedScreenTab.ordinal,
                 containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -121,6 +193,7 @@ fun CashFlowScreen(
                         selected = selectedScreenTab == tab,
                         onClick = { selectedScreenTab = tab },
                         text = {
+                            // `Row` places the tab icon and label side-by-side.
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(6.dp)
@@ -137,6 +210,9 @@ fun CashFlowScreen(
             }
 
             if (selectedScreenTab == CashFlowScreenTab.CASH_FLOW) {
+                // Action toolbar directly below the tabs:
+                // Left side = Cycle Filter chip (Pay Period / Calendar Month / Custom Range).
+                // Right side = Notification review bell, Work Travel button, Settings menu, and "+" Add Transaction.
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -162,6 +238,7 @@ fun CashFlowScreen(
                             },
                             label = { Text(cycleLabel, style = MaterialTheme.typography.labelMedium) }
                         )
+                        // Dropdown lets you tell `DebtsViewModel` which date window to analyze.
                         DropdownMenu(
                             expanded = showCycleFilterMenu,
                             onDismissRequest = { showCycleFilterMenu = false }
@@ -212,6 +289,7 @@ fun CashFlowScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        // Bell icon shows a red count badge when bank alerts need manual review.
                         IconButton(onClick = { showUnrecognizedSheet = true }) {
                             if (uiState.unresolvedNotificationCount > 0) {
                                 BadgedBox(
@@ -232,10 +310,12 @@ fun CashFlowScreen(
                             }
                         }
 
+                        // Airplane icon jumps to the Work Travel & Per Diem tracker screen.
                         IconButton(onClick = onNavigateToTravel) {
                             Icon(Icons.Default.FlightTakeoff, contentDescription = "Work Travel & Per Diem")
                         }
 
+                        // Sliders icon opens a quick menu for Pay Schedule, Wage/Hours, and Spending Alert settings.
                         Box {
                             IconButton(onClick = { showTopBarEditMenu = true }) {
                                 Icon(Icons.Default.Tune, contentDescription = "Paycheck & Budget Settings")
@@ -280,6 +360,8 @@ fun CashFlowScreen(
 
             when (selectedScreenTab) {
                 CashFlowScreenTab.CASH_FLOW -> {
+                    // `LazyColumn` is a scrollable vertical list that only draws the cards
+                    // currently visible on screen, keeping scrolling smooth.
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
@@ -369,6 +451,7 @@ fun CashFlowScreen(
         }
     }
 
+    // Bottom sheet for viewing/editing any transaction tapped in the Transactions tab or breakdown sheets.
     TransactionDetailSheetHost(
         transaction = selectedTransactionForEdit,
         viewModel = transactionsViewModel,
@@ -376,17 +459,20 @@ fun CashFlowScreen(
         onTransactionUpdated = { selectedTransactionForEdit = it }
     )
 
+    // Popup to change pay frequency, typical take-home pay, anchor payday, and workweek start dates.
     if (showEditPaycheckDialog) {
         CashFlowEditPaycheckDialog(
             currentConfig = uiState.paycheckConfig,
             onDismiss = { showEditPaycheckDialog = false },
             onSave = { newConfig ->
+                // Sends the updated schedule to `DebtsViewModel` so all pay periods recalculate.
                 viewModel.onEvent(DebtsCashFlowUiEvent.UpdatePaycheckConfig(newConfig))
                 showEditPaycheckDialog = false
             }
         )
     }
 
+    // Popup to configure hourly rate, overtime, holiday pay, taxes, and current period hours.
     if (showEditWageDialog) {
         CashFlowEditWageDialog(
             currentConfig = uiState.wageConfig,
@@ -399,6 +485,7 @@ fun CashFlowScreen(
         )
     }
 
+    // Popup to manually add, fix, or delete a Time Clock shift (clock in/lunch/clock out + PTO).
     if (showEditShiftDialog) {
         CashFlowEditShiftDialog(
             initialPunch = editingShiftPunch,
@@ -415,6 +502,7 @@ fun CashFlowScreen(
         )
     }
 
+    // Popup to backfill or edit hours, holiday pay, and sick pay for an older ended pay period.
     if (showLogPastPeriodDialog) {
         CashFlowLogPastPeriodHoursDialog(
             paycheckConfig = uiState.paycheckConfig,
@@ -449,6 +537,7 @@ fun CashFlowScreen(
         )
     }
 
+    // Popup to lock in the actual net paycheck deposited into your bank account.
     if (showVerifyPaydayDialog) {
         CashFlowVerifyPaydayDialog(
             estimatedNet = uiState.wageEstimate.effectiveTakeHomePay,
@@ -461,6 +550,7 @@ fun CashFlowScreen(
         )
     }
 
+    // Popup to set low-cushion warning dollar thresholds and test budget alerts.
     if (showSpendingThresholdDialog) {
         SpendingThresholdDialog(
             currentConfig = uiState.spendingAlertConfig,
@@ -475,6 +565,7 @@ fun CashFlowScreen(
         )
     }
 
+    // Full-screen-width bottom sheet showing the Safe-to-Spend math step-by-step.
     if (showSafeToSpendBreakdown) {
         SafeToSpendBreakdownSheet(
             summary = uiState.cycleFinancialSummary,
@@ -497,6 +588,7 @@ fun CashFlowScreen(
         )
     }
 
+    // Full Paycheck, Hours & Time Clock bottom sheet opened by tapping the quick clock strip.
     if (showPaycheckHoursSheet) {
         ModalBottomSheet(
             onDismissRequest = { showPaycheckHoursSheet = false },
@@ -526,6 +618,7 @@ fun CashFlowScreen(
                     }
                 }
 
+                // Hosts the full Wage & Hours editor, Time Clock controls, Travel payout, and Shift History.
                 CashFlowWageHoursCard(
                     wageConfig = uiState.wageConfig,
                     wageEstimate = uiState.wageEstimate,
@@ -565,6 +658,7 @@ fun CashFlowScreen(
         }
     }
 
+    // Bottom sheet for reviewing bank/card notifications that couldn't be auto-categorized.
     if (showUnrecognizedSheet) {
         UnrecognizedNotificationsSheet(
             notifications = uiState.unrecognizedNotifications,
@@ -582,6 +676,7 @@ fun CashFlowScreen(
         )
     }
 
+    // Popup shown when tapping an unpaid debt so you can enter/confirm the payment amount.
     payingDebtTarget?.let { (debt, targetDate) ->
         PayDebtDialog(
             debt = debt,
@@ -594,6 +689,7 @@ fun CashFlowScreen(
         )
     }
 
+    // Calendar date-range picker shown when "Custom Range..." is chosen in the Cycle Filter menu.
     if (showCustomDateRangePicker) {
         val initialStartMillis = uiState.cycleFilterState.customStartDate?.let {
             DateTimeUtils.toStartOfDayMillis(it, ZoneId.of("UTC"))

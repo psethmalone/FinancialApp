@@ -1,3 +1,24 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the "Stock & ETF Price Manager" (a Repository). It fetches live and historical stock
+ * prices from Yahoo Finance over the internet, saves ("caches") them in the phone's local
+ * database so we don't hit the network repeatedly, and computes "what-if I invested this purchase
+ * instead" numbers (`getPhantomPnL`).
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Uses `YahooFinanceApi` (internet) to download chart prices and `MarketPriceDao` (phone Room
+ *   database) to cache prices by ticker symbol and calendar day.
+ * - `PortfolioRepository` calls `getCurrentPrice` when an incoming brokerage notification gives
+ *   only a dollar total and needs a share price.
+ * - Opportunity-cost / "Phantom Investment" UI cards call `getPhantomPnL` to show what a past
+ *   purchase would be worth today if invested in an index like SPY or VOO.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: You can update or add ticker entries in `FALLBACK_PRICES` (used only when offline or
+ *   when Yahoo Finance fails).
+ * - LEAVE ALONE: The UTC epoch-day date math and 5-day lookup window (needed for weekends and
+ *   stock market holidays).
+ */
 package com.example.financehome.data.repository
 
 import android.util.Log
@@ -7,6 +28,10 @@ import com.example.financehome.data.remote.YahooFinanceApi
 import java.time.LocalDate
 import java.time.ZoneOffset
 
+/**
+ * Repository that coordinates stock-price lookups across local Room cache (`marketPriceDao`),
+ * Yahoo Finance (`api`), and offline `FALLBACK_PRICES`.
+ */
 class MarketDataRepository(
     private val api: YahooFinanceApi,
     private val marketPriceDao: MarketPriceDao,
@@ -15,7 +40,7 @@ class MarketDataRepository(
     companion object {
         private const val TAG = "MarketDataRepository"
 
-        // Reliable fallback prices when offline or market closed
+        // Reliable fallback prices when offline or market closed (safe to update manually).
         val FALLBACK_PRICES = mapOf(
             "SPY" to 732.92,
             "VOO" to 672.84,
@@ -31,9 +56,15 @@ class MarketDataRepository(
         )
     }
 
+    /**
+     * Returns the closing stock price for [ticker] on [dateEpochDay] (days since Jan 1, 1970).
+     * Checks local cache first; if missing, asks Yahoo Finance for a 5-day window so weekends and
+     * holidays still find the most recent market close, and caches the result for future calls.
+     */
     suspend fun getClosePrice(ticker: String, dateEpochDay: Long): Double? {
         val symbol = ticker.uppercase().trim()
 
+        // Fast path: return locally cached price if we already fetched this date earlier.
         val cached = marketPriceDao.getPrice(symbol, dateEpochDay)
         if (cached != null) {
             return cached.closePrice
@@ -64,6 +95,7 @@ class MarketDataRepository(
                 ?: response.chart.result?.firstOrNull()?.meta?.regularMarketPrice
 
             if (closePrice != null) {
+                // Save to Room cache so we don't need another network call for this date.
                 marketPriceDao.insert(
                     MarketPrice(
                         ticker = symbol,
@@ -82,6 +114,10 @@ class MarketDataRepository(
         }
     }
 
+    /**
+     * Returns today's market price for [ticker]. Uses today's cached price unless [forceRefresh]
+     * is `true`, otherwise calls Yahoo Finance and falls back to the latest cached or default price.
+     */
     suspend fun getCurrentPrice(ticker: String, forceRefresh: Boolean = false): Double? {
         val symbol = ticker.uppercase().trim()
         val today = LocalDate.now(ZoneOffset.UTC)
@@ -124,12 +160,17 @@ class MarketDataRepository(
         }
     }
 
+    /** Instantly returns the newest locally cached price for [ticker], or [FALLBACK_PRICES], with zero network calls. */
     suspend fun getCachedOrFallbackPrice(ticker: String): Double? {
         val symbol = ticker.uppercase().trim()
         val latest = marketPriceDao.getLatestPrice(symbol)
         return latest?.closePrice ?: FALLBACK_PRICES[symbol]
     }
 
+    /**
+     * Calculates "Phantom Investment" what-if math: if [amount] dollars had been invested in [ticker]
+     * on [spendDateEpochDay], returns `Pair(currentValue, gainLoss)`, or `null` if prices are unavailable.
+     */
     suspend fun getPhantomPnL(
         amount: Double,
         ticker: String,
@@ -139,11 +180,14 @@ class MarketDataRepository(
 
         val symbol = ticker.uppercase().trim()
 
+        // Step 1: Look up what 1 share cost on the day the money was spent.
         val buyPrice = getClosePrice(symbol, spendDateEpochDay) ?: return null
         if (buyPrice <= 0.0) return null
 
+        // Step 2: Look up what 1 share is worth today.
         val currentPrice = getCurrentPrice(symbol) ?: return null
 
+        // Step 3: Compute hypothetical shares bought, today's value, and dollar gain/loss.
         val shares = amount / buyPrice
         val currentValue = shares * currentPrice
         val gainLoss = currentValue - amount

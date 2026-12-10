@@ -1,3 +1,27 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the full-screen detail view (`DebtDetailScreen`) that opens when you tap any debt
+ * card (credit card, auto loan, student loan, mortgage). It shows:
+ * - Current balance, paydown progress bar, APR, and monthly interest cost.
+ * - An interactive "Extra Principal Payment Simulator" slider + chips to test how extra monthly
+ *   dollars shrink your payoff timeline and total interest.
+ * - Recent payment history and a month-by-month Amortization Breakdown table.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Collects live `uiState` from `DebtsViewModel` so making a payment or editing the debt updates
+ *   this screen immediately.
+ * - Calls `viewModel.simulatePayoff(...)` (backed by `DebtCalculator`) whenever you drag the
+ *   extra-payment slider, and dispatches `EditDebt`, `PayDebt`, and `DeleteDebt` events back to
+ *   `DebtsViewModel.onEvent(...)`.
+ * - Reuses `DetailStatTile` and `ObligationPaymentHistoryRow` from `BillDetailBottomSheet.kt`,
+ *   plus `PayDebtDialog`, `EditDebtDialog`, and `DeleteDebtConfirmDialog` from `DebtsDialogs.kt`.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: `detailExtraPresets` chip amounts (`0.0, 50.0, 100.0, 250.0, 500.0`), APR warning color
+ *   cutoffs (`20.0`, `10.0`), and card spacing/labels.
+ * - LEAVE ALONE: `simulatePayoff` calls, `progressFraction` / `monthlyInterestBurn` math, and
+ *   `viewModel.onEvent(...)` wiring.
+ */
 package com.example.financehome.ui.debts
 
 import androidx.compose.foundation.background
@@ -32,8 +56,15 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
+// Preset extra-payment chip amounts shown above the simulator slider.
 private val detailExtraPresets = listOf(0.0, 50.0, 100.0, 250.0, 500.0)
 
+/**
+ * Full-screen detail, extra-principal simulator, payment history, and amortization schedule for [debt].
+ *
+ * Always reads the latest matching account from `viewModel.uiState` (`liveDebt`) so edits or
+ * payments made here appear immediately without leaving the screen.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DebtDetailScreen(
@@ -42,7 +73,9 @@ fun DebtDetailScreen(
     onBack: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Subscribes to live DebtsViewModel state; screen redraws automatically whenever Room data changes.
     val uiState by viewModel.uiState.collectAsState()
+    // Look up the freshest copy of this debt from uiState (falls back to the passed-in debt snapshot).
     val liveDebt = remember(uiState.debts, debt) {
         uiState.debts.firstOrNull { it.id == debt.id } ?: debt
     }
@@ -55,6 +88,7 @@ fun DebtDetailScreen(
     val shortDateFormatter = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
     val fullDateFormatter = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
 
+    // Temporary UI states for the simulator slider, table expand toggle, and confirmation popups.
     var extraMonthlyPayment by remember { mutableStateOf(50.0) }
     var showAllAmortization by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
@@ -62,28 +96,34 @@ fun DebtDetailScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showCustomExtraDialog by remember { mutableStateOf(false) }
 
+    // Re-run the payoff simulation only when the debt balance/APR or slider amount changes.
     val simulation = remember(liveDebt, extraMonthlyPayment) {
         viewModel.simulatePayoff(liveDebt, extraMonthlyPayment)
     }
 
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
+    // Convert decimal APR (e.g. 0.2199) back to percentage (21.99%) for display and color coding.
     val aprPercent = liveDebt.apr * 100.0
     val aprColor = when {
         aprPercent >= 20.0 -> ColorExpense
         aprPercent >= 10.0 -> ColorWarning
         else -> ColorIncome
     }
+    // Estimated interest accruing this month = current balance * (annual APR / 12 months).
     val monthlyInterestBurn = if (liveDebt.currentBalance > 0.0) liveDebt.currentBalance * liveDebt.apr / 12.0 else 0.0
+    // Paydown progress from original starting balance down to $0, clamped between 0.0 (0%) and 1.0 (100%).
     val progressFraction = if (liveDebt.originalBalance > 0.01) {
         ((liveDebt.originalBalance - liveDebt.currentBalance) / liveDebt.originalBalance).coerceIn(0.0, 1.0).toFloat()
     } else if (liveDebt.currentBalance <= 0.01) 1f else 0f
     val paidPercent = (progressFraction * 100f).roundToInt()
 
+    // Slider scales up for large debts (at least $1,000, or ~1/6th of current balance).
     val sliderMax = remember(liveDebt.currentBalance) {
         maxOf(1000f, ((liveDebt.currentBalance / 6.0).coerceAtLeast(1000.0)).toFloat())
     }
     val isCustomAmount = detailExtraPresets.none { abs(it - extraMonthlyPayment) < 0.01 }
 
+    // Scaffold provides the standard top app bar and scrolling body area.
     Scaffold(
         topBar = {
             TopAppBar(
@@ -105,6 +145,7 @@ fun DebtDetailScreen(
         },
         modifier = modifier
     ) { innerPadding ->
+        // LazyColumn renders only visible rows on screen for smooth scrolling even with long 360-month tables.
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
@@ -187,6 +228,7 @@ fun DebtDetailScreen(
                                             daysUntilDue = st.daysUntilDue
                                         )
                                     }
+                                    // Highlight if this debt is the #1 focus in the user's selected Avalanche/Snowball plan.
                                     if (st.isPriorityTarget && !st.isSettledInFull) {
                                         val tag = if (uiState.selectedPayoffStrategy == PayoffStrategy.AVALANCHE) "#1 Avalanche" else "#1 Snowball"
                                         Surface(
@@ -369,6 +411,7 @@ fun DebtDetailScreen(
                             }
                         }
 
+                        // Snap slider steps to the nearest $10 so dragging feels clean and predictable.
                         Slider(
                             value = extraMonthlyPayment.toFloat().coerceIn(0f, sliderMax),
                             onValueChange = { extraMonthlyPayment = (it / 10).roundToInt() * 10.0 },
@@ -537,6 +580,7 @@ fun DebtDetailScreen(
                 }
             }
 
+            // Show only the first 12 months by default so the screen stays compact unless "Show All" is tapped.
             val displayedRows = if (showAllAmortization) simulation.amortizationRows
             else simulation.amortizationRows.take(12)
 
@@ -548,6 +592,7 @@ fun DebtDetailScreen(
         }
     }
 
+    // Popups below only appear while their boolean state flag is `true`.
     if (showCustomExtraDialog) {
         CustomExtraPaymentDialog(
             title = "Custom Extra Principal",
@@ -602,6 +647,10 @@ fun DebtDetailScreen(
     }
 }
 
+/**
+ * Draws one month's row in the Amortization Breakdown table: month number, total payment,
+ * principal reduction (green), interest charged (red), and ending balance.
+ */
 @Composable
 fun AmortizationTableRow(
     row: AmortizationRow,
@@ -650,6 +699,10 @@ fun AmortizationTableRow(
     }
 }
 
+/**
+ * Converts a future payoff timestamp ([millis]) into a friendly `"MMM yyyy"` label (e.g. `"Aug 2028"`),
+ * or `"Never"` when `Long.MAX_VALUE` indicates the payment cannot keep up with monthly interest.
+ */
 fun formatPayoffDate(millis: Long): String {
     if (millis == Long.MAX_VALUE) return "Never"
     val instant = Instant.ofEpochMilli(millis)

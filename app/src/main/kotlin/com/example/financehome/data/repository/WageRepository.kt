@@ -1,3 +1,26 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the app's "Hourly Wage, Time-Clock & Pay-Period Hours Manager" (a Repository). It
+ * handles your hourly pay rate, overtime/holiday multipliers, estimated tax/deduction percent,
+ * the live 4-step work shift punch clock (Clock In -> Lunch Out -> Lunch In -> Clock Out),
+ * and backfilling past pay periods.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Reads and writes `TimePunchEntity` and `PayPeriodWageEntity` rows in Room via `WageDao`.
+ * - Loads and saves default wage preferences in `SharedPreferences` (`"finance_wage_prefs"`):
+ *   see `loadWageConfig()` at the bottom of this file for defaults like `$25/hr` (`25f`),
+ *   `1.5x` overtime (`1.5f`), `18%` estimated deductions (`18f`), and `40` standard weekly
+ *   hours (`40f`).
+ * - Calls `PaycheckCalculator.getActiveWorkPeriod` (from `domain`) to figure out which punches
+ *   belong to Week 1 vs. Week 2 of your active pay cycle.
+ * - Calls `WidgetUpdateHelper.refreshAllWidgets(context)` whenever you punch the clock or change
+ *   wage settings so the home-screen widget reflects your live shift status and hours.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: Default fallback numbers inside `loadWageConfig()` (`25f`, `1.5f`, `18f`, `40f`).
+ * - LEAVE ALONE: `computeNetWorkedMillis`, `syncLoggedShiftHoursToPayPeriod`, and
+ *   `resyncAfterPayScheduleChange` time-bucket math, plus `KEY_*` preference keys.
+ */
 package com.example.financehome.data.repository
 
 import android.content.Context
@@ -23,11 +46,16 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.roundToLong
 
+/**
+ * Singleton Repository managing hourly wage settings (`wageConfig`), shift time-clock punches
+ * (`TimePunchEntity`), and Week 1 / Week 2 hour totals synced into the paycheck planner.
+ */
 @Singleton
 class WageRepository @Inject constructor(
     @param:ApplicationContext private val context: Context,
     private val wageDao: WageDao
 ) {
+    // Key-value storage file on the phone for hourly wage, multipliers, hours, and verification state.
     private val prefs: SharedPreferences =
         context.getSharedPreferences("finance_wage_prefs", Context.MODE_PRIVATE)
 
@@ -48,14 +76,21 @@ class WageRepository @Inject constructor(
         private const val KEY_WEEK2_HOLIDAY_HOURS = "wage_week2_holiday_hours"
         private const val KEY_WEEK1_HOLIDAY_BONUS = "wage_week1_holiday_bonus"
         private const val KEY_WEEK2_HOLIDAY_BONUS = "wage_week2_holiday_bonus"
+        // Number of milliseconds in 1 hour (60 * 60 * 1000) used to convert shift spans into hours.
         private const val MILLIS_PER_HOUR = 3_600_000.0
     }
 
+    // Live StateFlow of wage settings, loaded immediately from SharedPreferences on startup.
     private val _wageConfig = MutableStateFlow(loadWageConfig())
     val wageConfig = _wageConfig.asStateFlow()
 
+    /** Live stream of every time-clock shift punch saved in Room. */
     val allTimePunches: Flow<List<TimePunchEntity>> = wageDao.getAllTimePunches()
 
+    /**
+     * Writes [config] to `SharedPreferences`, updates the live `wageConfig` `StateFlow`, and
+     * optionally refreshes Android home-screen widgets via `WidgetUpdateHelper`.
+     */
     fun updateWageConfig(config: WageConfig, refreshWidgets: Boolean = true) {
         prefs.edit()
             .putFloat(KEY_HOURLY_WAGE, config.hourlyWage.toFloat())
@@ -81,20 +116,24 @@ class WageRepository @Inject constructor(
         }
     }
 
+    /** Saves [config] both to `SharedPreferences` and as a snapshot row in Room (`wageDao.upsertWagePeriod`). */
     suspend fun saveWageConfig(config: WageConfig, refreshWidgets: Boolean = true) {
         updateWageConfig(config, refreshWidgets = refreshWidgets)
         wageDao.upsertWagePeriod(config.toPayPeriodEntity())
     }
 
+    /** Persists the current in-memory `wageConfig` to Room so backup/history stays up to date. */
     suspend fun persistActiveWageSnapshot() {
         wageDao.upsertWagePeriod(_wageConfig.value.toPayPeriodEntity())
     }
 
+    /** Quickly updates Week 1 and Week 2 hours (clamped `>= 0.0`) and refreshes widgets. */
     fun setHours(week1: Double, week2: Double) {
         val current = _wageConfig.value
         updateWageConfig(current.copy(week1Hours = maxOf(0.0, week1), week2Hours = maxOf(0.0, week2)))
     }
 
+    /** Updates holiday hours and flat holiday bonus amounts for Week 1 and Week 2. */
     fun setHolidayInputs(
         week1HolidayHours: Double = _wageConfig.value.week1HolidayHours,
         week2HolidayHours: Double = _wageConfig.value.week2HolidayHours,
@@ -112,6 +151,7 @@ class WageRepository @Inject constructor(
         )
     }
 
+    /** Locks in the user's [actualNetPay] from a real paystub so projections match what hit the bank. */
     fun verifyPaycheck(actualNetPay: Double) {
         val current = _wageConfig.value
         updateWageConfig(
@@ -123,6 +163,7 @@ class WageRepository @Inject constructor(
         )
     }
 
+    /** Resets hours back to `standardWeeklyHours` and clears holiday/verified flags for a fresh pay cycle. */
     fun resetForNextPayPeriod() {
         val current = _wageConfig.value
         updateWageConfig(
@@ -139,6 +180,7 @@ class WageRepository @Inject constructor(
         )
     }
 
+    /** Live stream of all time punches falling inside the pay cycle containing [referenceDate]. */
     fun observePunchesForCycle(
         paycheckConfig: PaycheckConfig,
         referenceDate: LocalDate = LocalDate.now()
@@ -150,13 +192,17 @@ class WageRepository @Inject constructor(
         )
     }
 
+    /** Returns the currently open (not yet clocked-out) shift, or `null` if off the clock. */
     suspend fun getActiveShiftSync(): TimePunchEntity? = wageDao.getActiveShiftSync()
 
+    /** Returns the most recently updated shift punch (open or closed). */
     suspend fun getLatestShiftSync(): TimePunchEntity? = wageDao.getLatestShiftSync()
 
+    /** Returns all punches recorded on calendar day [date]. */
     suspend fun getPunchesForDaySync(date: LocalDate = LocalDate.now()): List<TimePunchEntity> =
         wageDao.getPunchesForDaySync(date.toEpochDay())
 
+    /** One-shot list of punches inside the active work pay period for [referenceDate]. */
     suspend fun getPunchesForCycleSync(
         paycheckConfig: PaycheckConfig,
         referenceDate: LocalDate = LocalDate.now()
@@ -190,6 +236,10 @@ class WageRepository @Inject constructor(
         return (grossSpan - lunchDuration).coerceAtLeast(0L)
     }
 
+    /**
+     * Computes net worked hours on [today] (clipping overnight shifts at midnight so only hours
+     * actually worked during [today]'s 24-hour window count, minus any overlapping lunch break).
+     */
     suspend fun getTodayWorkedHoursSync(
         today: LocalDate = LocalDate.now(),
         nowMillis: Long = System.currentTimeMillis()
@@ -225,6 +275,7 @@ class WageRepository @Inject constructor(
         return roundHours(millis / MILLIS_PER_HOUR)
     }
 
+    /** Sums net worked hours across all shifts in the current pay cycle (including any live shift). */
     suspend fun getCycleWorkedHoursSync(
         paycheckConfig: PaycheckConfig,
         referenceDate: LocalDate = LocalDate.now(),
@@ -345,6 +396,7 @@ class WageRepository @Inject constructor(
         return withNet
     }
 
+    /** Deletes [punch] from Room and re-totals Week 1 / Week 2 hours if it belonged to the active cycle. */
     suspend fun deleteTimePunch(
         punch: TimePunchEntity,
         paycheckConfig: PaycheckConfig,
@@ -470,6 +522,7 @@ class WageRepository @Inject constructor(
         }
     }
 
+    /** Cancels and deletes an in-progress (not yet clocked-out) shift punch and refreshes widgets. */
     suspend fun resetActiveShift(refreshWidgets: Boolean = true) {
         val active = wageDao.getActiveShiftSync() ?: return
         wageDao.deleteTimePunch(active)
@@ -583,9 +636,11 @@ class WageRepository @Inject constructor(
         )
     }
 
+    /** Rounds [hours] cleanly to 2 decimal places (e.g., `39.75`), never returning a negative number. */
     private fun roundHours(hours: Double): Double =
         (maxOf(0.0, hours) * 100.0).roundToLong() / 100.0
 
+    /** Converts our in-memory [WageConfig] into a Room [PayPeriodWageEntity] snapshot row. */
     private fun WageConfig.toPayPeriodEntity(): PayPeriodWageEntity = PayPeriodWageEntity(
         hourlyWage = hourlyWage,
         overtimeMultiplier = overtimeMultiplier,
@@ -606,6 +661,12 @@ class WageRepository @Inject constructor(
         updatedAtMillis = System.currentTimeMillis()
     )
 
+    /**
+     * Loads saved wage settings from `SharedPreferences` (`"finance_wage_prefs"`).
+     * If this is a brand-new install, uses built-in defaults: `$25.00/hr` hourly wage (`25f`),
+     * `1.5x` overtime (`1.5f`), `18%` estimated deductions (`18f`), and `40.0` standard weekly
+     * hours (`40f`) for Week 1 and Week 2.
+     */
     private fun loadWageConfig(): WageConfig {
         val wage = prefs.getFloat(KEY_HOURLY_WAGE, 25f).toDouble()
         val otMult = prefs.getFloat(KEY_OT_MULTIPLIER, 1.5f).toDouble()

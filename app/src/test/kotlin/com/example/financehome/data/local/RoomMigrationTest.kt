@@ -237,4 +237,22 @@ class RoomMigrationTest {
             statements.any { it.contains("ALTER TABLE time_punches ADD COLUMN sickPayAmount REAL NOT NULL DEFAULT 0.0") }
         )
     }
+
+    @Test
+    fun testMigration19To20AddsAutoIncrementColumnsToTravelWeeks() {
+        val recorder = RecordingDatabase()
+        val db = recorder.createProxy()
+
+        AppDatabase.MIGRATION_19_20.migrate(db)
+
+        val statements = recorder.executedSql
+        assertTrue(
+            "Must add autoIncrementDays to travel_weeks",
+            statements.any { it.contains("ALTER TABLE travel_weeks ADD COLUMN autoIncrementDays INTEGER NOT NULL DEFAULT 0") }
+        )
+        assertTrue(
+            "Must add tripStartEpochDay to travel_weeks",
+            statements.any { it.contains("ALTER TABLE travel_weeks ADD COLUMN tripStartEpochDay INTEGER") }
+        )
+    }
 }

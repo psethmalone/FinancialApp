@@ -1,3 +1,24 @@
+/**
+ * WHAT THIS FILE IS:
+ * The pop-up bottom sheet (`TransactionDetailSheetHost` + `TransactionDetailSheet`) that opens whenever
+ * you tap a transaction anywhere in the app. From here you can edit details, toggle Discretionary or
+ * Refundable Work Expense status, tag/untag a Bill or Debt, attach/scan/zoom a receipt photo, and add,
+ * edit, or delete itemized receipt items.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - `TransactionDetailSheetHost` connects the sheet to `TransactionsViewModel`, watching live updates
+ *   from Room (`uiState.transactions` and `getReceiptItems(...)`) and forwarding every button tap as a
+ *   `TransactionsUiEvent`.
+ * - Tagging a Bill/Debt or deleting the transaction routes through `TransactionsViewModel` ->
+ *   `ObligationTransactionSyncHelper` so Bills and Debts stay synchronized.
+ * - Changing details, reimbursement status, or receipt photos on a work expense routes through
+ *   `TransactionsViewModel` -> `TravelRepository` so Travel Reimbursements stay synchronized.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: labels, helper descriptions, dialog button text, and card corner radii/padding.
+ * - Leave alone: `TransactionDetailSheetHost`'s `TransactionsUiEvent` wiring, the receipt camera/gallery
+ *   launchers, and `ReceiptDatePickerRow`'s timestamp conversion math.
+ */
 package com.example.financehome.ui.transactions
 
 import android.app.DatePickerDialog
@@ -53,6 +74,11 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 
+/**
+ * Smart "bridge" composable that plugs `TransactionDetailSheet` into `TransactionsViewModel`.
+ * Using this host means Dashboard, Transactions, Receipts, and Swipe Categorize can all share
+ * the exact same detail sheet without duplicating ViewModel wiring.
+ */
 @Composable
 fun TransactionDetailSheetHost(
     transaction: Transaction?,
@@ -66,9 +92,11 @@ fun TransactionDetailSheetHost(
 
     val uiState by viewModel.uiState.collectAsState()
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
+    // Look up the latest version of this transaction in `uiState.transactions` so edits/scans update live while open.
     val liveTransaction = remember(transaction, uiState.transactions) {
         uiState.transactions.find { it.id == transaction.id } ?: transaction
     }
+    // Live list of itemized receipt rows (groceries, fuel, tax, etc.) stored for this transaction.
     val receiptItems by viewModel.getReceiptItems(liveTransaction.id)
         .collectAsState(initial = emptyList<ReceiptItem>())
 
@@ -79,6 +107,16 @@ fun TransactionDetailSheetHost(
         currencyFormat = currencyFormat,
         bills = uiState.bills,
         debts = uiState.debts,
+        availableCategories = uiState.availableCategories,
+        onAddCustomCategory = { name, icon, defaultDisc ->
+            viewModel.onEvent(
+                TransactionsUiEvent.AddCustomCategory(
+                    name = name,
+                    icon = icon,
+                    defaultIsDiscretionary = defaultDisc
+                )
+            )
+        },
         initialOpenReceiptCapture = initialOpenReceiptCapture,
         onClearReceiptCapture = onClearReceiptCapture,
         onDismiss = onDismiss,
@@ -166,6 +204,10 @@ fun TransactionDetailSheetHost(
     )
 }
 
+/**
+ * The visual ModalBottomSheet for inspecting and editing a single transaction, its bill/debt link,
+ * its work reimbursement status, and its attached receipt & itemized line items.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TransactionDetailSheet(
@@ -194,11 +236,16 @@ fun TransactionDetailSheet(
     onSetReimbursementStatus: ((String) -> Unit)? = null,
     onUpdateTransaction: ((Transaction) -> Unit)? = null,
     initialOpenReceiptCapture: Boolean = false,
-    onClearReceiptCapture: () -> Unit = {}
+    onClearReceiptCapture: () -> Unit = {},
+    availableCategories: List<String> = PREDEFINED_CATEGORIES,
+    onAddCustomCategory: ((name: String, icon: String, defaultIsDiscretionary: Boolean) -> Unit)? = null
 ) {
+    // Temporary popup & inline-editor states kept while this sheet is open.
     var showZoomImage by remember { mutableStateOf(false) }
     var showAddItemDialog by remember { mutableStateOf(false) }
     var showLinkDialog by remember { mutableStateOf(false) }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
+    var addCategoryFromEdit by remember { mutableStateOf(false) }
     var showEditDetails by remember(transaction.id) { mutableStateOf(false) }
     var editMerchant by remember(transaction.id, transaction.merchant) { mutableStateOf(transaction.merchant) }
     var editAmountText by remember(transaction.id, transaction.amount) {
@@ -226,6 +273,7 @@ fun TransactionDetailSheet(
             .format(dateFmt)
     }
 
+    // Launches the Android camera and attaches the resulting photo (triggering OCR).
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
@@ -234,6 +282,7 @@ fun TransactionDetailSheet(
         }
     }
 
+    // Launches the Android photo gallery and copies the chosen image into private app storage.
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -253,6 +302,7 @@ fun TransactionDetailSheet(
         }
     }
 
+    // If the user opened this sheet specifically via a "Snap Receipt" button, auto-launch the camera once.
     LaunchedEffect(transaction.id, initialOpenReceiptCapture) {
         if (initialOpenReceiptCapture && onCreateCaptureUri != null) {
             onClearReceiptCapture()
@@ -266,6 +316,7 @@ fun TransactionDetailSheet(
         )
     }
 
+    // Pre-compute category totals from the itemized receipt lines for the summary chips.
     val groceryTotal = receiptItems.filter { it.category == ReceiptItemCategory.GROCERY }.sumOf { it.price }
     val fuelItems = receiptItems.filter { it.category == ReceiptItemCategory.FUEL }
     val fuelTotal = fuelItems.sumOf { it.price }
@@ -356,11 +407,11 @@ fun TransactionDetailSheet(
 
             if (showEditDetails && onUpdateTransaction != null) {
                 val parsedAmount = editAmountText.toDoubleOrNull()
-                val categoryOptions = remember(editCategory, transaction.isReimbursable) {
+                val categoryOptions = remember(editCategory, transaction.isReimbursable, availableCategories) {
                     val base = if (transaction.isReimbursable) {
-                        PREDEFINED_CATEGORIES + listOf("Gas", "Airfare", "Laundry", "Hotel", "Rental Car", "Meals", "Mileage", "Supplies", "Work Travel")
+                        availableCategories + listOf("Gas", "Airfare", "Laundry", "Hotel", "Rental Car", "Meals", "Mileage", "Supplies", "Work Travel")
                     } else {
-                        PREDEFINED_CATEGORIES
+                        availableCategories
                     }
                     (base + editCategory).filter { it.isNotBlank() }.distinct()
                 }
@@ -421,6 +472,15 @@ fun TransactionDetailSheet(
                                     selected = editCategory.equals(cat, ignoreCase = true),
                                     onClick = { editCategory = cat },
                                     label = { Text(cat) }
+                                )
+                            }
+                            if (onAddCustomCategory != null) {
+                                AssistChip(
+                                    onClick = {
+                                        addCategoryFromEdit = true
+                                        showAddCategoryDialog = true
+                                    },
+                                    label = { Text("+ Custom") }
                                 )
                             }
                         }
@@ -543,13 +603,47 @@ fun TransactionDetailSheet(
             )
 
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(PREDEFINED_CATEGORIES) { cat ->
+                items(availableCategories) { cat ->
                     FilterChip(
                         selected = transaction.category == cat,
                         onClick = { onUpdateCategory(cat) },
                         label = { Text(cat) }
                     )
                 }
+                if (onAddCustomCategory != null) {
+                    item {
+                        AssistChip(
+                            onClick = {
+                                addCategoryFromEdit = false
+                                showAddCategoryDialog = true
+                            },
+                            label = { Text("+ Custom") },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = "Add Custom Category",
+                                    modifier = Modifier.size(16.dp)
+                                )
+                            }
+                        )
+                    }
+                }
+            }
+
+            if (showAddCategoryDialog && onAddCustomCategory != null) {
+                AddCustomCategoryDialog(
+                    existingCategoryNames = availableCategories,
+                    onDismiss = { showAddCategoryDialog = false },
+                    onConfirm = { name, icon, defaultDisc ->
+                        onAddCustomCategory(name, icon, defaultDisc)
+                        if (addCategoryFromEdit) {
+                            editCategory = name
+                        } else {
+                            onUpdateCategory(name)
+                        }
+                        showAddCategoryDialog = false
+                    }
+                )
             }
 
             HorizontalDivider()
@@ -1069,6 +1163,11 @@ fun TransactionDetailSheet(
     }
 }
 
+/**
+ * Pop-up dialog letting the user pick an existing Bill or Debt to link to this transaction.
+ * Selecting one notifies `TransactionsViewModel` -> `ObligationTransactionSyncHelper` to mark the bill paid
+ * or reduce the debt balance automatically.
+ */
 @Composable
 private fun LinkObligationDialog(
     transactionAmount: Double,
@@ -1155,6 +1254,7 @@ private fun LinkObligationDialog(
     )
 }
 
+/** Single tappable row inside `LinkObligationDialog` showing a bill/debt name on the left and its amount on the right. */
 @Composable
 private fun ObligationChoiceRow(
     name: String,
@@ -1191,6 +1291,7 @@ private fun ObligationChoiceRow(
     }
 }
 
+/** Small colored pill showing the total for one receipt item category (e.g. Groceries, Fuel, Household, Tax). */
 @Composable
 fun CategoryBreakdownChip(
     emoji: String,
@@ -1231,6 +1332,7 @@ fun CategoryBreakdownChip(
     }
 }
 
+/** Displays a single itemized line from a scanned receipt (tapping opens `EditReceiptItemDialog`). */
 @Composable
 fun ReceiptItemRow(
     item: ReceiptItem,
@@ -1304,6 +1406,7 @@ fun ReceiptItemRow(
     }
 }
 
+/** Pop-up dialog for manually adding a new itemized line item to an attached receipt. */
 @Composable
 fun AddReceiptItemDialog(
     transactionId: String,
@@ -1360,6 +1463,7 @@ fun AddReceiptItemDialog(
     )
 }
 
+/** Pop-up dialog for editing or deleting an existing itemized line item on a receipt. */
 @Composable
 fun EditReceiptItemDialog(
     item: ReceiptItem,
@@ -1423,6 +1527,7 @@ fun EditReceiptItemDialog(
     )
 }
 
+/** Shared text inputs and category chips reused by both `AddReceiptItemDialog` and `EditReceiptItemDialog`. */
 @Composable
 private fun ReceiptItemFormFields(
     name: String,

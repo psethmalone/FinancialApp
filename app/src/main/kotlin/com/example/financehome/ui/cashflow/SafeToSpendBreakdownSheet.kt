@@ -1,3 +1,36 @@
+/**
+ * ============================================================================
+ * SafeToSpendBreakdownSheet.kt — Step-by-Step Safe-to-Spend Formula Sheet
+ * ============================================================================
+ *
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * When you tap the big "Safe to Spend" Hero card, this bottom sheet slides up
+ * to explain *exactly* how that number was calculated, line by line:
+ *   Starting Cushion + Expected Deposit - Fixed Obligations Reserve - Discretionary Spending = Safe-to-Spend
+ * Beneath the math formula, it also shows:
+ * - Bills Remaining & Buffer Targets (with checkable due bills/debts and any
+ *   upcoming 3-paycheck bonus months).
+ * - Cycle Spending Breakdown (Fixed vs Discretionary vs excluded Work Refunds,
+ *   plus the 8 most recent transactions in the window).
+ * - A plain-English guardrail note explaining why paying a budgeted bill does
+ *   not double-count against your Safe-to-Spend cash.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Opened by `CashFlowScreen` whenever `showSafeToSpendBreakdown` is true.
+ * - Displays `CycleFinancialSummary`, `SafeToSpendStatus`, and
+ *   `PaycheckBreakdown` supplied by `DebtsViewModel`.
+ * - Forwards taps (`onToggleObligationPaid`, `onTransactionClick`,
+ *   `onConfigureThreshold`, `onEditPaycheck`) back to `CashFlowScreen` ->
+ *   `DebtsViewModel`.
+ *
+ * SAFE FOR BEGINNERS TO EDIT:
+ * - Equation text, step descriptions, guardrail explanation text, padding,
+ *   spacing, and `take(8)` (how many recent transactions to preview).
+ *
+ * LEAVE ALONE UNLESS YOU KNOW KOTLIN/COMPOSE:
+ * - The `allWindowTxs` sorting/grouping logic and callback parameters.
+ * ============================================================================
+ */
 package com.example.financehome.ui.cashflow
 
 import androidx.compose.foundation.background
@@ -40,6 +73,18 @@ import java.time.format.DateTimeFormatter
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Modal bottom sheet showing the complete Safe-to-Spend math equation, itemized
+ * unpaid bills/debts, recent window transactions, and quick-jump buttons to
+ * edit Pay Schedule or Buffer Alert Thresholds.
+ *
+ * Inputs:
+ * - [summary], [status], [breakdown]: Pre-calculated cash flow figures from `DebtsViewModel`.
+ * - [spendingAlertConfig]: Used to display the effective buffer target floor.
+ * - [travelExtraIncluded]: Travel/per-diem dollars included in Expected Deposit.
+ * - [onTransactionClick], [onToggleObligationPaid], [onConfigureThreshold],
+ *   [onEditPaycheck]: Action callbacks routed through `CashFlowScreen`.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SafeToSpendBreakdownSheet(
@@ -55,6 +100,8 @@ fun SafeToSpendBreakdownSheet(
     onConfigureThreshold: (() -> Unit)? = null,
     onEditPaycheck: (() -> Unit)? = null
 ) {
+    // Combine Fixed, Discretionary, and Refundable Work transactions into one
+    // newest-first list so the "Recent Window Transactions" section can display them.
     val allWindowTxs = remember(
         summary.fixedTransactions,
         summary.discretionaryTransactions,
@@ -469,6 +516,10 @@ fun SafeToSpendBreakdownSheet(
     }
 }
 
+/**
+ * Compact white summary tile used inside [SafeToSpendBreakdownSheet] (e.g., "Unpaid Bills",
+ * "Buffer Target", "Fixed Spent", "Discretionary", "Work Refund").
+ */
 @Composable
 private fun BreakdownPillTile(
     label: String,
@@ -515,6 +566,10 @@ private fun BreakdownPillTile(
     }
 }
 
+/**
+ * Draws one row of the step-by-step budget equation (icon, title, explanation, and
+ * signed dollar amount like "+$1,800.00" or "-$450.00").
+ */
 @Composable
 private fun FormulaStepRow(
     icon: ImageVector,

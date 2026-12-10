@@ -1,3 +1,25 @@
+/**
+ * WHAT THIS FILE IS:
+ * The Tinder-style "Swipe Categorize" screen where you quickly sort uncategorized transactions.
+ * For each card, you pick a category tile (e.g. Groceries, Gas & Fuel) and either swipe right
+ * for NEED (essential), swipe left for WANT (discretionary / "What if I invested"), or tap
+ * the buttons at the bottom.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Reads the live queue of uncategorized transactions (`uncategorizedTransactions`) and batch
+ *   status toast (`batchMessage`) from `SwipeCategorizeViewModel`.
+ * - When you swipe or tap Need/Want, it calls `viewModel.categorizeTransaction(...)`, which both
+ *   updates all matching transactions from that merchant and teaches `AutoCategorizer` a new
+ *   saved `CategoryRule` so future purchases from that store are categorized automatically.
+ * - Tapping "Attach / Scan Receipt" opens `TransactionDetailSheetHost` (powered by `TransactionsViewModel`)
+ *   without leaving the swipe queue.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: category names/emojis/defaults in `CATEGORY_OPTIONS`, swipe instructions, and
+ *   button labels/colors.
+ * - Leave alone: the swipe threshold (`180f`), `Animatable` drag gesture math, and the call to
+ *   `viewModel.categorizeTransaction(...)`.
+ */
 package com.example.financehome.ui.categorize
 
 import androidx.compose.animation.AnimatedVisibility
@@ -36,6 +58,7 @@ import androidx.compose.ui.unit.sp
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.ui.dashboard.formatTimestamp
 import com.example.financehome.ui.theme.ColorExpense
+import com.example.financehome.ui.transactions.AddCustomCategoryDialog
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
 import com.example.financehome.ui.transactions.TransactionDetailSheetHost
@@ -45,6 +68,10 @@ import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/**
+ * Describes one selectable category tile inside the swipe card grid.
+ * `isRent` flags Rent/Mortgage so the rule can also tag the transaction as a recurring rent obligation.
+ */
 data class CategoryOption(
     val name: String,
     val icon: String,
@@ -52,6 +79,7 @@ data class CategoryOption(
     val isRent: Boolean = false
 )
 
+/** Preset 2-column grid of categories shown on every swipe card. */
 val CATEGORY_OPTIONS = listOf(
     CategoryOption("Groceries", "🛒", defaultIsDiscretionary = false),
     CategoryOption("Food & Dining", "🍔", defaultIsDiscretionary = true),
@@ -65,6 +93,10 @@ val CATEGORY_OPTIONS = listOf(
     CategoryOption("Personal & Other", "📦", defaultIsDiscretionary = true)
 )
 
+/**
+ * Top-level screen that hosts the swipe queue, the animated batch-rule toast banner,
+ * the empty "All Caught Up!" state, and the receipt detail bottom sheet.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SwipeCategorizeScreen(
@@ -74,7 +106,21 @@ fun SwipeCategorizeScreen(
     modifier: Modifier = Modifier
 ) {
     val uncategorized by viewModel.uncategorizedTransactions.collectAsState()
+    val customCategories by viewModel.customCategories.collectAsState()
     val batchMessage by viewModel.batchMessage.collectAsState()
+    val categoryOptions = remember(customCategories) {
+        val seen = CATEGORY_OPTIONS.map { it.name.lowercase() }.toMutableSet()
+        val extra = customCategories.mapNotNull { custom ->
+            if (seen.add(custom.name.lowercase())) {
+                CategoryOption(
+                    name = custom.name,
+                    icon = custom.icon,
+                    defaultIsDiscretionary = custom.defaultIsDiscretionary
+                )
+            } else null
+        }
+        CATEGORY_OPTIONS + extra
+    }
     val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)
     var selectedTransactionForReceipt by remember { mutableStateOf<Transaction?>(null) }
 
@@ -109,7 +155,7 @@ fun SwipeCategorizeScreen(
                 .padding(horizontal = 16.dp, vertical = 8.dp),
             contentAlignment = Alignment.Center
         ) {
-            // Batch notification toast
+            // Batch notification toast: slides down briefly after each swipe to confirm how many transactions & rules updated.
             AnimatedVisibility(
                 visible = batchMessage != null,
                 enter = slideInVertically() + fadeIn(),
@@ -146,6 +192,7 @@ fun SwipeCategorizeScreen(
             if (uncategorized.isEmpty()) {
                 AllCaughtUpView(onDone = onDone)
             } else {
+                // Always display the top uncategorized transaction; count how many others share its merchant name.
                 val currentTransaction = uncategorized.first()
                 val sameMerchantCount = uncategorized.count {
                     it.merchant.equals(currentTransaction.merchant, ignoreCase = true)
@@ -155,7 +202,12 @@ fun SwipeCategorizeScreen(
                     transaction = currentTransaction,
                     sameMerchantCount = sameMerchantCount,
                     currencyFormat = currencyFormat,
+                    categoryOptions = categoryOptions,
+                    onAddCustomCategory = { name, icon, defaultDisc ->
+                        viewModel.addCustomCategory(name, icon, defaultDisc)
+                    },
                     onClassified = { category, isDiscretionary, isRent ->
+                        // `rememberRule = true` saves a CategoryRule so AutoCategorizer handles this merchant automatically next time.
                         viewModel.categorizeTransaction(
                             transaction = currentTransaction,
                             category = category,
@@ -178,24 +230,33 @@ fun SwipeCategorizeScreen(
     )
 }
 
+/**
+ * Interactive draggable card for a single transaction.
+ * Dragging right (> 180px) marks it NEED (essential); dragging left (< -180px) marks it WANT (discretionary);
+ * releasing early springs the card smoothly back to center.
+ */
 @Composable
 fun CategoryFirstSwipeCard(
     transaction: Transaction,
     sameMerchantCount: Int,
     currencyFormat: NumberFormat,
+    categoryOptions: List<CategoryOption> = CATEGORY_OPTIONS,
+    onAddCustomCategory: ((name: String, icon: String, defaultIsDiscretionary: Boolean) -> Unit)? = null,
     onClassified: (category: String, isDiscretionary: Boolean, isRent: Boolean) -> Unit,
     onOpenReceipt: (Transaction) -> Unit = {}
 ) {
-    // Default selected category
+    // Default selected category (keyed by transaction.id so each new card resets cleanly).
     var selectedCategory by remember(transaction.id) {
-        mutableStateOf(CATEGORY_OPTIONS.first { it.name == "Food & Dining" })
+        mutableStateOf(categoryOptions.firstOrNull { it.name == "Food & Dining" } ?: categoryOptions.first())
     }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
 
     val coroutineScope = rememberCoroutineScope()
+    // `Animatable` tracks the card's horizontal pixel offset during finger drags and fling animations.
     val offsetX = remember(transaction.id) { Animatable(0f) }
     val dragLimit = 400f
 
-    // When card is dragged
+    // Tint the card green while dragging right (Need) or red while dragging left (Want).
     val dragProgress = (offsetX.value / dragLimit).coerceIn(-1f, 1f)
     val cardColor = when {
         dragProgress > 0.15f -> ColorIncome.copy(alpha = 0.12f * (dragProgress / 1f))
@@ -203,6 +264,7 @@ fun CategoryFirstSwipeCard(
         else -> MaterialTheme.colorScheme.surface
     }
 
+    // Animates the card off-screen, then notifies `onClassified` to save the category and rule.
     fun triggerCommit(isNeed: Boolean) {
         coroutineScope.launch {
             val targetX = if (isNeed) 1200f else -1200f
@@ -402,7 +464,7 @@ fun CategoryFirstSwipeCard(
                             .fillMaxWidth()
                             .heightIn(max = 240.dp)
                     ) {
-                        items(CATEGORY_OPTIONS) { cat ->
+                        items(categoryOptions) { cat ->
                             val isSelected = cat.name == selectedCategory.name
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
@@ -431,6 +493,51 @@ fun CategoryFirstSwipeCard(
                                 }
                             }
                         }
+                        if (onAddCustomCategory != null) {
+                            item {
+                                Surface(
+                                    shape = RoundedCornerShape(12.dp),
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clickable { showAddCategoryDialog = true }
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Default.Add,
+                                            contentDescription = "Add Category",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(16.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(6.dp))
+                                        Text(
+                                            text = "Add Category",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if (showAddCategoryDialog && onAddCustomCategory != null) {
+                        AddCustomCategoryDialog(
+                            existingCategoryNames = categoryOptions.map { it.name },
+                            onDismiss = { showAddCategoryDialog = false },
+                            onConfirm = { name, icon, defaultDisc ->
+                                onAddCustomCategory(name, icon, defaultDisc)
+                                selectedCategory = CategoryOption(
+                                    name = name,
+                                    icon = icon,
+                                    defaultIsDiscretionary = defaultDisc
+                                )
+                                showAddCategoryDialog = false
+                            }
+                        )
                     }
                 }
 
@@ -481,6 +588,9 @@ fun CategoryFirstSwipeCard(
     }
 }
 
+/**
+ * Shown when every transaction in the queue has been categorized.
+ */
 @Composable
 fun AllCaughtUpView(onDone: () -> Unit) {
     Column(

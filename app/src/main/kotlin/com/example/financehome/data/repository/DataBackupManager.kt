@@ -1,3 +1,25 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the app's "Backup, Restore & Factory Reset Manager". It bundles everything in your
+ * app—every database table (transactions, bills, debts, travel weeks, time punches, receipts,
+ * portfolio), receipt image files (Base64-encoded), and all settings—into a single `.json`
+ * backup file, and can restore from that file or reset the app cleanly.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Reads directly from `AppDatabase` DAOs and all preference Repositories (`BillRepository`,
+ *   `WageRepository`, `SpendingAlertRepository`, `NotificationFilterRepository`,
+ *   `HomeModulesRepository`, `TravelRepository`).
+ * - Critically, `restoreFromJson` wraps all database clearing + re-inserting inside
+ *   `db.withTransaction { ... }`! That guarantees an "all-or-nothing" database swap: if any
+ *   part of a backup file is corrupt or crashes mid-restore, SQLite automatically rolls back
+ *   everything so you never end up with a half-wiped, broken database.
+ * - Also checks/stores whether first-time onboarding has been completed (`hasCompletedOnboarding`).
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: Nothing UI-facing here except the summary string returned after restore.
+ * - LEAVE ALONE: `db.withTransaction { ... }`, `AppBackupData` field names (changing them breaks
+ *   older backup files), and the receipt URI remapping logic.
+ */
 package com.example.financehome.data.repository
 
 import android.content.Context
@@ -19,6 +41,7 @@ import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.data.model.TravelWeekEntity
 import com.example.financehome.data.model.UnrecognizedNotification
+import com.example.financehome.domain.CustomCategory
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.PayoffStrategy
 import com.example.financehome.domain.SpendingAlertConfig
@@ -38,6 +61,10 @@ import java.util.Locale
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * Complete snapshot of all app tables, settings, and receipt photos serialized to/from a backup JSON file.
+ * Do not rename fields here, or older exported backup files won't match.
+ */
 data class AppBackupData(
     val version: Int = 1,
     val timestampMillis: Long = System.currentTimeMillis(),
@@ -70,9 +97,14 @@ data class AppBackupData(
     val extraPayoffBudget: Double? = null,
     val emergencyFundGoal: Double? = null,
     val requireDollarSignForSms: Boolean = true,
+    val customCategories: List<CustomCategory> = emptyList(),
     val receiptFilesBase64: Map<String, String> = emptyMap()
 )
 
+/**
+ * Singleton coordinator for exporting full JSON backups, restoring backups safely inside a Room
+ * transaction, wiping app data on reset, and tracking first-run onboarding state.
+ */
 @Singleton
 class DataBackupManager @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -82,11 +114,18 @@ class DataBackupManager @Inject constructor(
     private val spendingAlertRepo: SpendingAlertRepository,
     private val notificationFilterRepo: NotificationFilterRepository,
     private val homeModulesRepo: HomeModulesRepository,
-    private val travelRepo: TravelRepository
+    private val travelRepo: TravelRepository,
+    private val customCategoryRepo: CustomCategoryRepository
 ) {
+    // Pretty-printed JSON converter used for human-readable backup files.
     private val gson: Gson = GsonBuilder().disableHtmlEscaping().setPrettyPrinting().create()
 
+    /**
+     * Gathers every database table, receipt image file (up to 1.5 MB each, encoded as Base64 text),
+     * and repository preference into one [AppBackupData] snapshot on a background IO thread.
+     */
     suspend fun createBackup(): AppBackupData = withContext(Dispatchers.IO) {
+        // Pull one-shot snapshots of every Room database table.
         val txs = db.transactionDao().getAllTransactions().first()
         val bills = db.billDao().getAllBills().first()
         val debts = db.debtDao().getAllDebts().first()
@@ -103,6 +142,7 @@ class DataBackupManager @Inject constructor(
         val payPeriodWages = db.wageDao().getAllWagePeriodsList()
         val unrecognizedNotifications = db.unrecognizedNotificationDao().getAllList()
 
+        // Encode receipt photos as Base64 strings so images travel inside the single JSON file.
         val receiptsDir = File(context.filesDir, "receipts")
         val encodedReceiptFiles = if (receiptsDir.exists() && receiptsDir.isDirectory) {
             receiptsDir.listFiles()
@@ -115,6 +155,7 @@ class DataBackupManager @Inject constructor(
             emptyMap()
         }
 
+        // Read the current in-memory preference values from each repository.
         val paycheck = billRepo.paycheckConfig.value
         val cashBalance = billRepo.currentCashBalance.value
         val wage = wageRepo.wageConfig.value
@@ -157,15 +198,18 @@ class DataBackupManager @Inject constructor(
             extraPayoffBudget = billRepo.extraPayoffBudget.value,
             emergencyFundGoal = billRepo.emergencyFundGoal.value,
             requireDollarSignForSms = filterConfig.requireDollarSignForSms,
+            customCategories = customCategoryRepo.customCategories.value,
             receiptFilesBase64 = encodedReceiptFiles
         )
     }
 
+    /** Converts [createBackup] into a formatted JSON string ready to share or write to disk. */
     suspend fun exportBackupJson(): String = withContext(Dispatchers.IO) {
         val data = createBackup()
         gson.toJson(data)
     }
 
+    /** Writes the JSON backup to a timestamped file in the app's `backups/` folder and returns it. */
     suspend fun exportBackupToFile(): File = withContext(Dispatchers.IO) {
         val json = exportBackupJson()
         val timeStamp = SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(Date())
@@ -177,11 +221,20 @@ class DataBackupManager @Inject constructor(
         file
     }
 
+    /**
+     * Restores all data from [jsonString].
+     *
+     * Why `db.withTransaction` matters: clearing and re-populating 15 tables takes multiple steps.
+     * Wrapping them in `db.withTransaction { ... }` makes the whole restore atomic—if anything throws
+     * an error halfway through, Room automatically undoes the partial restore so your previous
+     * data is never left half-deleted or corrupted.
+     */
     suspend fun restoreFromJson(jsonString: String): Result<String> = withContext(Dispatchers.IO) {
         try {
             val backup = gson.fromJson(jsonString, AppBackupData::class.java)
                 ?: return@withContext Result.failure(IllegalArgumentException("Invalid or empty backup JSON"))
 
+            // Step 1: Decode any Base64 receipt photos back into files inside the app's `receipts/` folder.
             val receiptsDir = File(context.filesDir, "receipts")
             val restoredFilesMap: Map<String, String>? = backup.receiptFilesBase64
             if (!restoredFilesMap.isNullOrEmpty()) {
@@ -197,6 +250,7 @@ class DataBackupManager @Inject constructor(
                 }
             }
 
+            // Rewrites old phone file paths (e.g. from another device) to point to this phone's receipts folder.
             fun remapReceiptUri(rawUri: String?): String? {
                 if (rawUri.isNullOrBlank()) return rawUri
                 val marker = "/receipts/"
@@ -209,12 +263,13 @@ class DataBackupManager @Inject constructor(
                 return rawUri
             }
 
-            // Atomically replace database tables so a failed restore rolls back safely
+            // Step 2: Atomically replace database tables so a failed restore rolls back safely.
             db.withTransaction {
                 db.clearAllTables()
 
                 val rawTxs: List<Transaction>? = backup.transactions
                 if (!rawTxs.isNullOrEmpty()) {
+                    // Fill missing reimbursementStatus on older v1 backups and fix receipt file paths.
                     val sanitizedTxs = rawTxs.map { tx ->
                         val status: String? = tx.reimbursementStatus
                         val remappedUri = remapReceiptUri(tx.receiptImageUri)
@@ -332,6 +387,10 @@ class DataBackupManager @Inject constructor(
                 homeModulesRepo.setModulesByNames(backup.activeHomeModules)
             }
 
+            // Note: nullable cast protects older JSON backup files that don't have `customCategories`.
+            val restoredCategories: List<CustomCategory> = (backup.customCategories as List<CustomCategory>?).orEmpty()
+            customCategoryRepo.replaceAll(restoredCategories)
+
             context.getSharedPreferences("finance_onboarding_prefs", Context.MODE_PRIVATE)
                 .edit()
                 .putBoolean("has_completed_onboarding", backup.hasCompletedOnboarding)
@@ -344,6 +403,11 @@ class DataBackupManager @Inject constructor(
         }
     }
 
+    /**
+     * Factory-resets the app: deletes all Room database rows, deletes receipt photos, clears
+     * `SharedPreferences` files (optionally preserving `keepMonitoredApps`), resets every
+     * Repository's live `StateFlow` back to defaults, and re-enables the onboarding wizard.
+     */
     suspend fun resetAllData(keepMonitoredApps: Boolean = false) = withContext(Dispatchers.IO) {
         // Clear Room DB & receipt image files
         db.clearAllTables()
@@ -356,6 +420,7 @@ class DataBackupManager @Inject constructor(
         context.getSharedPreferences("financehome_prefs", Context.MODE_PRIVATE).edit().clear().apply()
         context.getSharedPreferences("finance_onboarding_prefs", Context.MODE_PRIVATE).edit().clear().apply()
         travelRepo.resetPrefsToDefaults()
+        customCategoryRepo.resetToDefaults()
 
         if (!keepMonitoredApps) {
             context.getSharedPreferences("finance_notification_filter_prefs", Context.MODE_PRIVATE).edit().clear().apply()
@@ -378,6 +443,11 @@ class DataBackupManager @Inject constructor(
             .apply()
     }
 
+    /**
+     * Returns `true` if the user has already finished (or migrated past) the initial setup screen.
+     * Existing users upgrading from older versions without this flag are treated as completed
+     * if they already have paycheck preferences saved.
+     */
     fun hasCompletedOnboarding(): Boolean {
         val prefs = context.getSharedPreferences("finance_onboarding_prefs", Context.MODE_PRIVATE)
         if (!prefs.contains("has_completed_onboarding")) {
@@ -392,6 +462,7 @@ class DataBackupManager @Inject constructor(
         return prefs.getBoolean("has_completed_onboarding", false)
     }
 
+    /** Marks the first-launch onboarding flow as completed (or not completed). */
     fun setOnboardingCompleted(completed: Boolean = true) {
         context.getSharedPreferences("finance_onboarding_prefs", Context.MODE_PRIVATE)
             .edit()

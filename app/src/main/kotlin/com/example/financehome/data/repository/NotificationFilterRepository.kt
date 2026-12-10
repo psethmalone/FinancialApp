@@ -1,3 +1,21 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the "Notification & SMS Filter Manager" (a Repository). It decides which bank apps,
+ * payment apps, and text-message keywords the app is allowed to listen to when automatically
+ * capturing purchases from phone notifications.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Exposes `config` as a `StateFlow<NotificationFilterConfig>` so the Settings UI and the
+ *   background NotificationListenerService stay synchronized.
+ * - Saves your chosen app list, SMS toggle, and keyword list in `SharedPreferences`
+ *   (`"finance_notification_filter_prefs"`).
+ * - `DataBackupManager` exports and restores these filter preferences during backup/restore.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: Adding or removing entries in `DEFAULT_MONITORED_PACKAGES`, `DEFAULT_SMS_KEYWORDS`,
+ *   or `POPULAR_APPS` (for example, adding a local credit union's package ID or display name).
+ * - LEAVE ALONE: Preference key strings (`KEY_*`) and the logic combining `disabled` + `monitored`.
+ */
 package com.example.financehome.data.repository
 
 import android.content.Context
@@ -9,6 +27,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/** Snapshot of the user's notification-monitoring rules (which apps, SMS toggle, keywords). */
 data class NotificationFilterConfig(
     val monitoredPackages: Set<String>,
     val isSmsEnabled: Boolean,
@@ -16,6 +35,7 @@ data class NotificationFilterConfig(
     val requireDollarSignForSms: Boolean
 )
 
+/** Represents one app option shown in the "Monitored Apps" checklist screen. */
 data class InstalledAppOption(
     val packageName: String,
     val appName: String,
@@ -23,10 +43,15 @@ data class InstalledAppOption(
     val isPredefined: Boolean = false
 )
 
+/**
+ * Singleton Repository managing which Android app package names and SMS keywords trigger
+ * automatic transaction detection.
+ */
 @Singleton
 class NotificationFilterRepository @Inject constructor(
     @ApplicationContext private val context: Context
 ) {
+    // Key-value storage file on the phone for notification filter settings.
     private val prefs: SharedPreferences =
         context.getSharedPreferences("finance_notification_filter_prefs", Context.MODE_PRIVATE)
 
@@ -128,9 +153,11 @@ class NotificationFilterRepository @Inject constructor(
         )
     }
 
+    // Internal mutable StateFlow initialized from SharedPreferences; `config` is read-only for screens.
     private val _config = MutableStateFlow(loadConfig())
     val config: StateFlow<NotificationFilterConfig> = _config.asStateFlow()
 
+    /** Reads saved monitored apps, SMS settings, and keywords, using the default sets on first run. */
     private fun loadConfig(): NotificationFilterConfig {
         val packages = prefs.getStringSet(KEY_MONITORED_PACKAGES, null) ?: DEFAULT_MONITORED_PACKAGES
         val smsEnabled = prefs.getBoolean(KEY_SMS_ENABLED, true)
@@ -145,15 +172,22 @@ class NotificationFilterRepository @Inject constructor(
         )
     }
 
+    /** Returns the set of apps the user explicitly turned OFF (so auto-matching won't re-enable them). */
     private fun loadDisabledPackages(): Set<String> =
         prefs.getStringSet(KEY_DISABLED_PACKAGES, emptySet())?.toSet() ?: emptySet()
 
+    /**
+     * Checks whether incoming notifications from [packageName] should be inspected for purchases.
+     * Explicit user opt-outs (`disabled`) always win over default bank-name matching.
+     */
     fun isPackageMonitored(packageName: String): Boolean {
         val current = _config.value
         val disabled = loadDisabledPackages()
+        // Respect explicit opt-outs first so disabling a bank app really silences it.
         if (disabled.contains(packageName)) return false
         if (current.monitoredPackages.contains(packageName)) return true
         if (current.isSmsEnabled && isSmsApp(packageName)) return true
+        // Auto-allow common banking apps by package-name keyword unless explicitly disabled.
         if (packageName.contains("cash", ignoreCase = true) ||
             packageName.contains("ally", ignoreCase = true) ||
             packageName.contains("chase", ignoreCase = true) ||
@@ -169,6 +203,7 @@ class NotificationFilterRepository @Inject constructor(
         return false
     }
 
+    /** Returns `true` if [packageName] looks like a text-messaging / SMS app. */
     fun isSmsApp(packageName: String): Boolean {
         return DEFAULT_SMS_PACKAGES.contains(packageName) ||
                 packageName.contains("messaging", ignoreCase = true) ||
@@ -176,11 +211,13 @@ class NotificationFilterRepository @Inject constructor(
                 packageName.contains("mms", ignoreCase = true)
     }
 
+    /** Flips monitoring on or off for [packageName]. */
     fun togglePackageMonitored(packageName: String) {
         val currentlyEnabled = _config.value.monitoredPackages.contains(packageName)
         setPackageMonitored(packageName, !currentlyEnabled)
     }
 
+    /** Enables or disables [packageName] and updates the explicit opt-out set accordingly. */
     fun setPackageMonitored(packageName: String, enabled: Boolean) {
         val current = _config.value.monitoredPackages.toMutableSet()
         val disabled = loadDisabledPackages().toMutableSet()
@@ -195,16 +232,19 @@ class NotificationFilterRepository @Inject constructor(
         savePackages(current)
     }
 
+    /** Turns SMS text-message transaction scanning on or off. */
     fun setSmsEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_SMS_ENABLED, enabled).apply()
         _config.value = _config.value.copy(isSmsEnabled = enabled)
     }
 
+    /** Toggles whether SMS messages must contain a `$` dollar sign to avoid false positives. */
     fun setRequireDollarSignForSms(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_REQUIRE_DOLLAR_SMS, enabled).apply()
         _config.value = _config.value.copy(requireDollarSignForSms = enabled)
     }
 
+    /** Adds a custom lowercase SMS keyword (e.g., a bank name) to the monitored keyword set. */
     fun addSmsKeyword(keyword: String) {
         val trimmed = keyword.trim().lowercase()
         if (trimmed.isEmpty()) return
@@ -213,6 +253,7 @@ class NotificationFilterRepository @Inject constructor(
         saveKeywords(current)
     }
 
+    /** Removes a keyword from the SMS trigger list. */
     fun removeSmsKeyword(keyword: String) {
         val trimmed = keyword.trim().lowercase()
         val current = _config.value.smsKeywords.toMutableSet()
@@ -220,10 +261,12 @@ class NotificationFilterRepository @Inject constructor(
         saveKeywords(current)
     }
 
+    /** Restores the SMS keyword set back to [DEFAULT_SMS_KEYWORDS]. */
     fun resetKeywordsToDefault() {
         saveKeywords(DEFAULT_SMS_KEYWORDS)
     }
 
+    /** Saves an entire [NotificationFilterConfig] at once (used when restoring backups or defaults). */
     fun saveFullConfig(config: NotificationFilterConfig) {
         prefs.edit()
             .putStringSet(KEY_MONITORED_PACKAGES, config.monitoredPackages)
@@ -234,6 +277,7 @@ class NotificationFilterRepository @Inject constructor(
         _config.value = config
     }
 
+    /** Clears explicit opt-outs and resets monitored apps, SMS, and keywords to factory defaults. */
     fun resetToDefaults() {
         prefs.edit().remove(KEY_DISABLED_PACKAGES).apply()
         saveFullConfig(
@@ -246,11 +290,13 @@ class NotificationFilterRepository @Inject constructor(
         )
     }
 
+    /** Persists the monitored package set and pushes it to `config`. */
     private fun savePackages(packages: Set<String>) {
         prefs.edit().putStringSet(KEY_MONITORED_PACKAGES, packages).apply()
         _config.value = _config.value.copy(monitoredPackages = packages)
     }
 
+    /** Persists the SMS keyword set and pushes it to `config`. */
     private fun saveKeywords(keywords: Set<String>) {
         prefs.edit().putStringSet(KEY_SMS_KEYWORDS, keywords).apply()
         _config.value = _config.value.copy(smsKeywords = keywords)

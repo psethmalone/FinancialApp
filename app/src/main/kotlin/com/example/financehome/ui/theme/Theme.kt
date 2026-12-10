@@ -1,3 +1,18 @@
+/**
+ * PLAIN-ENGLISH OVERVIEW OF THIS FILE:
+ * (a) What this file is:
+ *     The "style wrapper" that puts Color.kt (colors) and Type.kt (fonts/text sizes) together into
+ *     one Material 3 theme called [FinanceHomeTheme].
+ * (b) How it connects to the rest of the app:
+ *     - MainActivity.kt wraps AppNavigation inside FinanceHomeTheme { ... }. Because of that, any
+ *       screen or button anywhere in the app can read MaterialTheme.colorScheme.primary or
+ *       MaterialTheme.typography.bodyLarge and automatically match the app's Light or Dark mode.
+ * (c) What is safe for a beginner to edit vs. leave alone:
+ *     - Safe to edit: you can change "dynamicColor: Boolean = false" to "true" if you want
+ *       Android 12+ phones to tint the app using the user's wallpaper colors instead of FinanceHome's
+ *       teal palette, or tweak which Color.kt values map to LightColorScheme / DarkColorScheme.
+ *     - Leave alone: the function name [FinanceHomeTheme] and its parameter names.
+ */
 package com.example.financehome.ui.theme
 
 import android.os.Build
@@ -10,6 +25,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.platform.LocalContext
 
+// Maps our dark-mode color constants from Color.kt into Material 3's standard color slots.
 private val DarkColorScheme = darkColorScheme(
     primary = md_theme_dark_primary,
     onPrimary = md_theme_dark_onPrimary,
@@ -40,6 +56,7 @@ private val DarkColorScheme = darkColorScheme(
     inversePrimary = md_theme_dark_inversePrimary
 )
 
+// Maps our light-mode color constants from Color.kt into Material 3's standard color slots.
 private val LightColorScheme = lightColorScheme(
     primary = md_theme_light_primary,
     onPrimary = md_theme_light_onPrimary,
@@ -70,12 +87,21 @@ private val LightColorScheme = lightColorScheme(
     inversePrimary = md_theme_light_inversePrimary
 )
 
+/**
+ * Wraps any Jetpack Compose UI tree so it inherits FinanceHome's shared colors and typography.
+ *
+ * @param darkTheme Whether to use dark colors; defaults to matching the phone's system setting.
+ * @param dynamicColor Whether to pull colors from the user's wallpaper on Android 12+ (disabled
+ *                     by default so the brand teal palette stays consistent).
+ * @param content The screens/components drawn inside this theme wrapper.
+ */
 @Composable
 fun FinanceHomeTheme(
     darkTheme: Boolean = isSystemInDarkTheme(),
     dynamicColor: Boolean = false,
     content: @Composable () -> Unit
 ) {
+    // Choose dynamic wallpaper colors (Android 12+), DarkColorScheme, or LightColorScheme.
     val colorScheme = when {
         dynamicColor && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
             val context = LocalContext.current
@@ -85,6 +111,7 @@ fun FinanceHomeTheme(
         else -> LightColorScheme
     }
 
+    // MaterialTheme makes colorScheme and Typography available to every child composable.
     MaterialTheme(
         colorScheme = colorScheme,
         typography = Typography,

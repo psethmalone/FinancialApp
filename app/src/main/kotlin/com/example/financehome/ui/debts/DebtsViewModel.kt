@@ -1,3 +1,28 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the shared "Brain" (ViewModel) that powers BOTH the **Cash Flow** screen and the
+ * **Bills & Debt** screen (`DebtsScreen` + `DebtDetailScreen`). That is why `CashFlowViewModel`
+ * at line 105 is literally an alias for `DebtsViewModel`—both tabs share the exact same live data
+ * so paying a bill on one tab immediately updates your Safe-to-Spend cushion on the other!
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Listens to 8 repositories (`BillRepository`, `DebtRepository`, `WageRepository`,
+ *   `TransactionRepository`, `TravelRepository`, `SpendingAlertRepository`,
+ *   `UnrecognizedNotificationRepository`, and `SpendingAlertManager`) and merges their live
+ *   streams using `combine(...)` into one `StateFlow<DebtsCashFlowUiState>`.
+ * - Whenever you pay a bill or debt here, it updates BOTH the obligation side (`BillOccurrenceEntity`
+ *   in `BillRepository` or balance/due-date in `DebtRepository`) AND inserts a linked expense
+ *   `Transaction` in `TransactionRepository` (`linkedBillId` / `linkedDebtId`). That link is
+ *   essential because `ObligationTransactionSyncHelper` uses it later if you delete or unlink
+ *   that transaction—cleanly rolling back the `BillOccurrenceEntity` paid mark or restoring the
+ *   debt balance in `DebtRepository`.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: Default label `"Hypothetical Expense"` or the 5000ms (`WhileSubscribed(5000)`) keep-alive
+ *   grace window.
+ * - LEAVE ALONE: The `combine(...)` stream wiring, `flowOn(Dispatchers.Default)` background
+ *   threading, and the dual-write steps inside `payBillInternal` / `payDebtInternal`.
+ */
 package com.example.financehome.ui.debts
 
 import androidx.lifecycle.ViewModel
@@ -62,6 +87,9 @@ import java.util.UUID
 import javax.inject.Inject
 import kotlin.math.roundToInt
 
+/**
+ * Results of simulating extra monthly payments on one single debt inside `DebtDetailScreen`.
+ */
 data class PayoffSimulation(
     val monthsToPayoff: Int,
     val payoffDateMillis: Long,
@@ -71,6 +99,10 @@ data class PayoffSimulation(
     val amortizationRows: List<AmortizationRow>
 )
 
+/**
+ * One row in the "What-If Projections" sandbox (either a real bill/debt or a temporary
+ * hypothetical expense that can be toggled on/off or edited without changing saved database rows).
+ */
 data class ProjectedScenarioItem(
     val id: String,
     val name: String,
@@ -81,9 +113,13 @@ data class ProjectedScenarioItem(
     val isEnabled: Boolean = true,
     val isHypothetical: Boolean = false
 ) {
+    /** Difference between the simulated "What-If" amount and the real monthly amount. */
     val delta: Double get() = simulatedAmount - originalAmount
 }
 
+/**
+ * Top-line totals calculated for the "What-If Projections" hero card (`ProjectedHeroCard`).
+ */
 data class ProjectedSummary(
     val totalProjectedMonthlyNeed: Double,
     val totalActualMonthlyNeed: Double,
@@ -102,8 +138,16 @@ data class ProjectedSummary(
     val isCustomized: Boolean
 )
 
+/**
+ * Typealias so `CashFlowScreen` can ask for `CashFlowViewModel` while actually sharing the exact
+ * same `DebtsViewModel` class and live `StateFlow`.
+ */
 typealias CashFlowViewModel = DebtsViewModel
 
+/**
+ * Hilt-injected ViewModel (`@HiltViewModel`) that merges live database streams into one
+ * `uiState` and processes all user events for Cash Flow, Bills & Debt, and Debt Detail screens.
+ */
 @HiltViewModel
 class DebtsViewModel @Inject constructor(
     private val debtRepo: DebtRepository,
@@ -116,11 +160,20 @@ class DebtsViewModel @Inject constructor(
     private val travelRepo: TravelRepository
 ) : ViewModel() {
 
+    // Temporary in-memory UI controls (MutableStateFlow lets the screen tweak filters or
+    // What-If scenarios immediately without writing unfinished edits to the phone's database).
     private val cycleFilterState = MutableStateFlow(CycleFilterState())
     private val customScenarioItems = MutableStateFlow<List<ProjectedScenarioItem>?>(null)
     private val customProjectedIncome = MutableStateFlow<Double?>(null)
     private val customProjectedFrequency = MutableStateFlow<PayFrequency?>(null)
 
+    /**
+     * Stream Group 1: Combines all saved bills, debts, per-cycle `BillOccurrenceEntity` records,
+     * extra payoff budget, and preferred strategy (Snowball vs. Avalanche).
+     *
+     * Whenever any bill, debt, or occurrence changes in Room, this block automatically recalculates
+     * monthly totals and asks `DebtCalculator.compareMultiDebtPayoff` for fresh payoff projections.
+     */
     private val obligationsGroupFlow = combine(
         billRepo.getAllBills(),
         debtRepo.getAllDebts(),
@@ -129,7 +182,9 @@ class DebtsViewModel @Inject constructor(
         billRepo.preferredPayoffStrategy
     ) { bills, debts, occurrences, extraBudget, payoffStrategy ->
         val totalDebt = debts.sumOf { it.currentBalance }
+        // Normalize weekly/bi-weekly/yearly bills into a monthly equivalent so totals compare fairly.
         val totalMonthlyBills = bills.sumOf { it.monthlyEquivalentAmount() }
+        // Only count minimum payments for debts that still have a balance > 1 cent.
         val totalMonthlyDebtMins = debts.filter { it.currentBalance > 0.01 }.sumOf { it.minimumPayment }
         ObligationsGroupSnapshot(
             bills = bills,
@@ -145,6 +200,13 @@ class DebtsViewModel @Inject constructor(
         )
     }
 
+    /**
+     * Stream Group 2: Combines paycheck schedule, live checking balance, hourly wage/time-clock
+     * punches, travel pay weeks, and spending alert settings.
+     *
+     * Notice how nested `combine(...)` pairs keep Kotlin's `combine` argument count tidy (max 5
+     * direct flows) while reacting instantaneously to any clock-in/out punch or wage edit.
+     */
     private val payGroupFlow = combine(
         combine(billRepo.paycheckConfig, billRepo.currentCashBalance) { cfg, bal -> cfg to bal },
         combine(wageRepo.wageConfig, wageRepo.allTimePunches) { wCfg, punches -> wCfg to punches },
@@ -156,6 +218,7 @@ class DebtsViewModel @Inject constructor(
         val (wConfig, punches) = wagePair
         val currentDate = LocalDate.now()
         val nowMillis = System.currentTimeMillis()
+        // Determine the active pay period dates so shift hours and travel stipends match this paycheck.
         val workPeriod = PaycheckCalculator.getActiveWorkPeriod(pConfig, currentDate)
         val travelComp = TravelCalculator.calculatePayPeriodCompensation(
             weeks = travelPair.first,
@@ -163,8 +226,10 @@ class DebtsViewModel @Inject constructor(
             cycleStartDate = workPeriod.startDate,
             cycleEndDate = workPeriod.endDate
         )
+        // Find any shift punch where the user has not clocked out yet.
         val activeShift = punches.firstOrNull { ShiftStatus.fromString(it.status) != ShiftStatus.CLOCKED_OUT }
         val todayEpoch = currentDate.toEpochDay()
+        // Convert milliseconds worked into decimal hours rounded to 2 decimal places (3,600,000 ms = 1 hr).
         val todayWorkedHours = (punches.filter { it.shiftDateEpochDay == todayEpoch }
             .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0).roundToInt() / 100.0
         val cycleStartEpoch = workPeriod.startDate.toEpochDay()
@@ -196,6 +261,7 @@ class DebtsViewModel @Inject constructor(
         )
     }
 
+    /** Stream Group 3: Pairs unresolved bank notifications with their unread badge count. */
     private val notificationsGroupFlow = combine(
         unrecognizedNotificationRepo.unresolvedNotifications,
         unrecognizedNotificationRepo.unresolvedCount
@@ -203,6 +269,7 @@ class DebtsViewModel @Inject constructor(
         list to count
     }
 
+    /** Stream Group 4: Bundles temporary "What-If" sandbox overrides (items, income, frequency). */
     private val scenarioControlsFlow = combine(
         customScenarioItems,
         customProjectedIncome,
@@ -211,6 +278,14 @@ class DebtsViewModel @Inject constructor(
         Triple(items, income, freq)
     }
 
+    /**
+     * Master reactive `StateFlow` observed by both `CashFlowScreen` and `DebtsScreen`.
+     *
+     * Every time ANY upstream database table or filter changes, `combine(...)` merges all 6 groups
+     * on a background thread (`flowOn(Dispatchers.Default)`) so heavy math never stutters scrolling,
+     * and `stateIn(..., WhileSubscribed(5000), ...)` keeps the latest snapshot warm for 5 seconds
+     * across screen rotations before pausing background work.
+     */
     val uiState: StateFlow<DebtsCashFlowUiState> =
         combine(
             obligationsGroupFlow,
@@ -220,6 +295,7 @@ class DebtsViewModel @Inject constructor(
             notificationsGroupFlow,
             scenarioControlsFlow
         ) { args ->
+            // Unpack the 6 combined stream snapshots in the exact order listed above.
             val ob = args[0] as ObligationsGroupSnapshot
             val pay = args[1] as PayGroupSnapshot
             @Suppress("UNCHECKED_CAST")
@@ -236,6 +312,7 @@ class DebtsViewModel @Inject constructor(
             val wageEst = pay.wageEstimate
             val baseWageEst = pay.baselineWageEstimate
 
+            // Use the live hourly wage calculation if auto-sync is enabled; otherwise fall back to typical pay.
             val baseCurrentTakeHome = if (wConfig.autoSyncPaycheckPlanner) {
                 wageEst.effectiveTakeHomePay
             } else {
@@ -248,8 +325,10 @@ class DebtsViewModel @Inject constructor(
                 pConfig.typicalTakeHomePay
             }
 
+            // Cash above the user's low-cushion safety threshold can help cover upcoming bills.
             val bufferCushion = (pay.currentCashBalance - pay.spendingAlertConfig.lowCushionThreshold)
                 .coerceAtLeast(0.0)
+            // Compute how much of this paycheck must be reserved for bills & debts vs. safe to spend.
             val breakdown = PaycheckCalculator.calculateBreakdown(
                 bills = ob.bills,
                 debts = ob.debts,
@@ -265,6 +344,8 @@ class DebtsViewModel @Inject constructor(
                 travelCompensation = pay.travelCompensation
             )
 
+            // Filter transactions to the current pay cycle, excluding fixed bill/debt payments so
+            // bills aren't double-counted against discretionary Safe-to-Spend money.
             val anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay)
             val payPeriodRange = DateRangeHelper.getPayPeriodRange(
                 anchorPayDate = anchorPayDate,
@@ -310,12 +391,14 @@ class DebtsViewModel @Inject constructor(
                 availableBufferCushion = bufferCushion
             )
 
+            // Build the "What-If" projection summary using custom overrides if present, or live actuals otherwise.
             val scenarioItems = scenCtrl.first ?: buildDefaultScenarioItems(ob.bills, ob.debts)
             val activeIncome = scenCtrl.second ?: baseCurrentTakeHome
             val activeFreq = scenCtrl.third ?: pConfig.frequency
             val enabledItems = scenarioItems.filter { it.isEnabled }
             val totalProjectedMonthlyNeed = enabledItems.sumOf { it.simulatedAmount }
             val totalActualMonthlyNeed = ob.totalMonthlyFixedNut
+            // Convert monthly need into per-paycheck need: (monthly * 12 months) / paychecksPerYear.
             val neededPerPaycheck = if (activeFreq.paychecksPerYear > 0) {
                 (totalProjectedMonthlyNeed * 12.0) / activeFreq.paychecksPerYear
             } else 0.0
@@ -341,6 +424,8 @@ class DebtsViewModel @Inject constructor(
                 isCustomized = scenCtrl.first != null || scenCtrl.second != null || scenCtrl.third != null
             )
 
+            // Compute per-bill and per-debt cycle badges (Overdue, Due Today, #1 Priority, Before Payday)
+            // plus linked transaction histories shown in BillDetailBottomSheet and DebtDetailScreen.
             val (billStatuses, debtStatuses, obligationsSummary) = ObligationInsightsCalculator.computeAllInsights(
                 bills = ob.bills,
                 debts = ob.debts,
@@ -406,6 +491,11 @@ class DebtsViewModel @Inject constructor(
                 initialValue = DebtsCashFlowUiState()
             )
 
+    /**
+     * Single entry point for every button tap or user change coming from Cash Flow, Bills & Debt,
+     * or Debt Detail screens. Database work runs inside `viewModelScope.launch { ... }` so it
+     * happens in the background without freezing the screen.
+     */
     fun onEvent(event: DebtsCashFlowUiEvent) {
         when (event) {
             is DebtsCashFlowUiEvent.SetExtraMonthlyPayoffBudget -> {
@@ -418,6 +508,7 @@ class DebtsViewModel @Inject constructor(
                 debtRepo.addDebt(
                     name = event.name,
                     balance = event.balance,
+                    // Convert user-entered percentage (e.g. 21.99) to decimal fraction (0.2199).
                     apr = event.aprPercent / 100.0,
                     minimumPayment = event.minimumPayment,
                     type = event.type,
@@ -426,6 +517,7 @@ class DebtsViewModel @Inject constructor(
             }
             is DebtsCashFlowUiEvent.UpdateDebt -> viewModelScope.launch { debtRepo.updateDebt(event.debt) }
             is DebtsCashFlowUiEvent.DeleteDebt -> viewModelScope.launch { debtRepo.deleteDebt(event.debt) }
+            // Quick-toggle marks/unmarks the cycle status via DebtRepository without changing balance or creating a transaction.
             is DebtsCashFlowUiEvent.ToggleDebtPaid -> viewModelScope.launch { debtRepo.toggleDebtPaid(event.debt, event.targetDate) }
             is DebtsCashFlowUiEvent.EditDebt -> editDebtInternal(event)
             is DebtsCashFlowUiEvent.PayDebt -> payDebtInternal(event.debt, event.paymentAmount, event.targetDate)
@@ -444,6 +536,7 @@ class DebtsViewModel @Inject constructor(
             is DebtsCashFlowUiEvent.EditBill -> editBillInternal(event)
             is DebtsCashFlowUiEvent.UpdateBill -> viewModelScope.launch { billRepo.updateBill(event.bill) }
             is DebtsCashFlowUiEvent.DeleteBill -> viewModelScope.launch { billRepo.deleteBill(event.bill) }
+            // Quick-toggle updates the BillOccurrenceEntity row in BillRepository without inserting a new transaction.
             is DebtsCashFlowUiEvent.ToggleBillPaid -> viewModelScope.launch { billRepo.toggleBillPaid(event.bill, event.targetDate) }
             is DebtsCashFlowUiEvent.PayBill -> payBillInternal(
                 bill = event.bill,
@@ -454,6 +547,7 @@ class DebtsViewModel @Inject constructor(
             is DebtsCashFlowUiEvent.UpdatePaycheckConfig -> {
                 val previous = billRepo.paycheckConfig.value
                 billRepo.updatePaycheckConfig(event.config)
+                // Re-align wage snapshots if the user changed their pay frequency or payday anchor.
                 viewModelScope.launch {
                     wageRepo.resyncAfterPayScheduleChange(previous, event.config)
                 }
@@ -580,6 +674,7 @@ class DebtsViewModel @Inject constructor(
             }
             is DebtsCashFlowUiEvent.UpdateSpendingAlertConfig -> spendingAlertRepo.updateConfig(event.config)
             DebtsCashFlowUiEvent.SendTestSpendingAlert -> spendingAlertManager.sendTestAlert()
+            // What-If sandbox mutations: all update local MutableStateFlows only (never touch Room).
             is DebtsCashFlowUiEvent.UpdateProjectedIncome -> customProjectedIncome.value = maxOf(0.0, event.newIncome)
             is DebtsCashFlowUiEvent.UpdateProjectedFrequency -> customProjectedFrequency.value = event.frequency
             is DebtsCashFlowUiEvent.UpdateScenarioItemAmount -> {
@@ -628,6 +723,12 @@ class DebtsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Simulates paying off a single [debt] when adding [extraMonthlyPayment] every month.
+     *
+     * Calls `DebtCalculator` helpers for timeline months, target payoff date, total interest,
+     * time/interest saved vs. paying only minimums, and the full month-by-month amortization table.
+     */
     fun simulatePayoff(debt: Debt, extraMonthlyPayment: Double): PayoffSimulation {
         val effectivePayment = debt.minimumPayment + extraMonthlyPayment
         val months = DebtCalculator.monthsToPayoff(debt.currentBalance, debt.apr, effectivePayment)
@@ -641,6 +742,7 @@ class DebtsViewModel @Inject constructor(
         } else 0.0
         val schedule = DebtCalculator.amortizationSchedule(debt.currentBalance, debt.apr, effectivePayment)
         return PayoffSimulation(
+            // Double.MAX_VALUE signals the payment doesn't cover monthly interest; pass -1 so UI shows "Never".
             monthsToPayoff = if (months == Double.MAX_VALUE) -1 else months.roundToInt(),
             payoffDateMillis = payoffDate,
             totalInterest = if (totalInterest == Double.MAX_VALUE) 0.0 else totalInterest,
@@ -650,6 +752,10 @@ class DebtsViewModel @Inject constructor(
         )
     }
 
+    /**
+     * Updates an existing debt's details while preserving its creation time and cycle settlement
+     * metadata (`isPaidThisMonth`, `nextDueDateEpochDay`, `lastSettledDateEpochDay`).
+     */
     private fun editDebtInternal(event: DebtsCashFlowUiEvent.EditDebt) {
         viewModelScope.launch {
             val existing = debtRepo.getDebtById(event.id) ?: uiState.value.debts.find { it.id == event.id }
@@ -673,6 +779,14 @@ class DebtsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Records an actual debt payment of [paymentAmount] in TWO places so all screens stay in sync:
+     * 1. Calls `debtRepo.payDebt` to subtract the payment from `currentBalance` and mark this cycle paid.
+     * 2. Inserts a linked `Transaction` (`linkedDebtId = debt.id`) in `transactionRepo` so it shows
+     *    up in Cash Flow, Payment History, and deducts from live cash balance. If the user later
+     *    deletes or unlinks that transaction, `ObligationTransactionSyncHelper` uses `linkedDebtId`
+     *    to call `debtRepo.revertDebtPayment` and cleanly restore the balance!
+     */
     private fun payDebtInternal(debt: Debt, paymentAmount: Double, targetDate: java.time.LocalDate? = null) {
         viewModelScope.launch {
             debtRepo.payDebt(debt.id, paymentAmount, targetDate = targetDate)
@@ -699,6 +813,10 @@ class DebtsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Saves edits to a recurring bill while safely recalculating `nextDueDateEpochDay` only if
+     * the user changed the cadence or due day, so existing cycle settlements aren't accidentally lost.
+     */
     private fun editBillInternal(event: DebtsCashFlowUiEvent.EditBill) {
         viewModelScope.launch {
             val existing = billRepo.getAllBills().firstOrNull()?.find { it.id == event.id }
@@ -739,6 +857,17 @@ class DebtsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Records a bill payment in TWO linked places:
+     * 1. Calls `billRepo.markBillPaidForCycle`, which writes a `BillOccurrenceEntity` row stamped
+     *    with `matchedTransactionId = txId` and advances the bill's next due date.
+     * 2. Inserts a `Transaction` with `id = txId` and `linkedBillId = bill.id` into `transactionRepo`.
+     *
+     * Because both rows point to each other (`matchedTransactionId` and `linkedBillId`), Cash Flow
+     * won't double-count the bill against discretionary Safe-to-Spend, `BillDetailBottomSheet` can
+     * show payment variance history, and `ObligationTransactionSyncHelper` can cleanly unmark that
+     * `BillOccurrenceEntity` if the user ever deletes or unlinks the transaction later.
+     */
     private fun payBillInternal(
         bill: Bill,
         targetDate: LocalDate?,
@@ -749,6 +878,7 @@ class DebtsViewModel @Inject constructor(
             val txId = UUID.randomUUID().toString()
             val actualAmount = (paymentAmount ?: bill.amount).coerceAtLeast(0.01)
             val dueToSettle = targetDate ?: bill.getEffectiveNextDueDate()
+            // Optionally update the recurring bill's default amount when the user checks "Update default amount".
             val billToSettle = if (updateRecurringAmount && kotlin.math.abs(actualAmount - bill.amount) > 0.005) {
                 bill.copy(amount = actualAmount, isSynced = false).also { billRepo.updateBill(it) }
             } else {
@@ -760,6 +890,7 @@ class DebtsViewModel @Inject constructor(
                 matchedTxId = txId,
                 paymentAmount = actualAmount
             )
+            // Note the original budgeted amount when the user paid a different amount (e.g. utility swing).
             val varianceNote = if (!updateRecurringAmount && kotlin.math.abs(actualAmount - bill.amount) > 0.01) {
                 "Bill Payment: ${bill.name} (budgeted $${String.format(Locale.US, "%.2f", bill.amount)})"
             } else {
@@ -785,6 +916,10 @@ class DebtsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Converts the user's real bills (normalized to monthly amounts) and debt minimum payments
+     * into starting items for the "What-If Projections" sandbox, sorted by due day then name.
+     */
     private fun buildDefaultScenarioItems(
         billList: List<Bill>,
         debtList: List<Debt>
@@ -817,6 +952,10 @@ class DebtsViewModel @Inject constructor(
         return (billItems + debtItems).sortedWith(compareBy({ it.dueDayOfMonth }, { it.name }))
     }
 
+    /**
+     * Returns a mutable copy of the current What-If scenario list, seeding it from actual bills
+     * and debts on the user's very first tweak.
+     */
     private fun ensureCustomScenarioItems(): MutableList<ProjectedScenarioItem> {
         val current = customScenarioItems.value
         return if (current != null) {
@@ -827,6 +966,7 @@ class DebtsViewModel @Inject constructor(
         }
     }
 
+    /** Internal bundle of data produced by `obligationsGroupFlow` before the final `combine(...)`. */
     private data class ObligationsGroupSnapshot(
         val bills: List<Bill>,
         val debts: List<Debt>,
@@ -840,6 +980,7 @@ class DebtsViewModel @Inject constructor(
         val multiDebtComparison: MultiDebtComparison
     )
 
+    /** Internal bundle of data produced by `payGroupFlow` before the final `combine(...)`. */
     private data class PayGroupSnapshot(
         val paycheckConfig: PaycheckConfig,
         val currentCashBalance: Double,

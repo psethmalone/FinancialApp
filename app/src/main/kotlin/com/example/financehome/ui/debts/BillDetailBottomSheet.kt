@@ -1,3 +1,19 @@
+/**
+ * WHAT THIS FILE IS:
+ * This file draws the slide-up "Bill Details & Payment History" bottom sheet (`BillDetailBottomSheet`)
+ * that opens when you tap any recurring bill card on the Bills & Debt screen, plus two small
+ * reusable helper widgets (`DetailStatTile` and `ObligationPaymentHistoryRow`) shared with `DebtDetailScreen`.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Receives a live `BillCycleStatus` and `List<BillPaymentRecord>` computed by `DebtsViewModel`
+ *   (via `ObligationInsightsCalculator` from `BillOccurrenceEntity` and `Transaction` rows).
+ * - Sends user taps (`onPayBill`, `onTogglePaid`, `onEditBill`, `onDeleteBill`, `onUndoLastPaid`)
+ *   back to `DebtsScreen`, which routes them to `DebtsViewModel.onEvent(...)`.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: Date format patterns (`"MMM d, yyyy"`), padding, rounded corner sizes, and explanatory copy.
+ * - LEAVE ALONE: Function parameters and the `average()` / `diff` math used to highlight bill spikes.
+ */
 package com.example.financehome.ui.debts
 
 import androidx.compose.foundation.background
@@ -31,6 +47,11 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.abs
 
+/**
+ * Slide-up modal sheet showing full details for one recurring bill ([status]), quick action buttons
+ * (Pay Bill, Mark Unpaid, Undo last paid, Edit, Delete), and up to 12 historical payments
+ * ([paymentHistory]) so the user can spot utility price creep over time.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BillDetailBottomSheet(
@@ -46,6 +67,7 @@ fun BillDetailBottomSheet(
     onUndoLastPaid: (() -> Unit)? = null
 ) {
     val bill = status.bill
+    // remember { ... } creates each DateTimeFormatter once instead of rebuilding it on every screen redraw.
     val fullDateFormatter = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
     val shortDateFormatter = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
 
@@ -53,6 +75,7 @@ fun BillDetailBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
+        // Column stacks all sections vertically inside a scrollable container (`verticalScroll`).
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -61,7 +84,7 @@ fun BillDetailBottomSheet(
                 .padding(bottom = 32.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
-            // Top Title + Quick Actions
+            // Top Title + Quick Actions (Row places category icon, bill name, and Edit/Delete icons side-by-side)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -114,7 +137,7 @@ fun BillDetailBottomSheet(
                 }
             }
 
-            // Summary Card
+            // Summary Card: displays scheduled amount, urgency chip, due date, per-check reserve, and notes
             Card(
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)),
@@ -142,6 +165,7 @@ fun BillDetailBottomSheet(
                                     text = currencyFormat.format(bill.amount),
                                     style = MaterialTheme.typography.headlineMedium.copy(fontWeight = FontWeight.ExtraBold)
                                 )
+                                // Show normalized monthly cost if the bill runs weekly, bi-weekly, or yearly.
                                 if (bill.recurrence != BillRecurrence.MONTHLY) {
                                     Text(
                                         text = "(~${currencyFormat.format(status.monthlyEquivalentAmount)}/mo)",
@@ -161,6 +185,7 @@ fun BillDetailBottomSheet(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f))
 
+                    // Three equal-width stat tiles (`weight(1f)` each)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -182,6 +207,7 @@ fun BillDetailBottomSheet(
                         )
                     }
 
+                    // Callout banner when this bill falls due before the user's next paycheck arrives
                     if (status.isDueBeforeNextPaycheck) {
                         Surface(
                             shape = RoundedCornerShape(8.dp),
@@ -236,7 +262,7 @@ fun BillDetailBottomSheet(
                 }
             }
 
-            // Action Buttons
+            // Action Buttons: shows "Mark Unpaid" if already paid, or "Pay Bill" (+ optional Undo for weekly/bi-weekly)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -286,7 +312,7 @@ fun BillDetailBottomSheet(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
 
-            // Payment History & Variance
+            // Payment History & Variance: compares historical average payment vs. the budgeted bill amount
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -299,6 +325,7 @@ fun BillDetailBottomSheet(
                 if (paymentHistory.isNotEmpty()) {
                     val avg = paymentHistory.map { it.amount }.average()
                     val avgDiff = avg - bill.amount
+                    // Red if average exceeds budgeted by > $0.50, green if under by > $0.50.
                     val diffColor = when {
                         avgDiff > 0.5 -> ColorExpense
                         avgDiff < -0.5 -> ColorIncome
@@ -351,6 +378,7 @@ fun BillDetailBottomSheet(
                     }
                 }
 
+                // Show up to the 12 most recent payments so the bottom sheet stays snappy.
                 paymentHistory.take(12).forEach { record ->
                     ObligationPaymentHistoryRow(
                         record = record,
@@ -364,6 +392,10 @@ fun BillDetailBottomSheet(
     }
 }
 
+/**
+ * Small stat tile used inside both `BillDetailBottomSheet` and `DebtDetailScreen` to show
+ * a tiny uppercase-style [label] above a bold [value] (optionally tinted with [valueColor]).
+ */
 @Composable
 fun DetailStatTile(
     label: String,
@@ -394,6 +426,10 @@ fun DetailStatTile(
     }
 }
 
+/**
+ * Shared row displaying one historical payment ([record]) for either a bill or a debt, along
+ * with a `+$X` / `-$X` variance label whenever the paid amount differed from [referenceAmount].
+ */
 @Composable
 fun ObligationPaymentHistoryRow(
     record: BillPaymentRecord,
@@ -431,6 +467,7 @@ fun ObligationPaymentHistoryRow(
                 maxLines = 1,
                 softWrap = false
             )
+            // Only display a variance tag if the difference exceeds 1 cent.
             if (abs(diff) > 0.01) {
                 Text(
                     text = (if (diff > 0) "+" else "-") + currencyFormat.format(abs(diff)),

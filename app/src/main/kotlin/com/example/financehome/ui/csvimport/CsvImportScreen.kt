@@ -1,3 +1,20 @@
+/**
+ * WHAT THIS FILE IS:
+ * The "Import Statement CSV" screen where you pick a bank or Cash App CSV file from your phone,
+ * preview the newly detected transactions (seeing how many duplicates or blank rows were skipped),
+ * and confirm importing them into the app.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Launches the Android system file picker (`ActivityResultContracts.GetContent`) and hands the
+ *   selected file URI to `CsvImportViewModel.parseFile(...)`.
+ * - Watches `viewModel.state` (`Idle`, `Parsing`, `Preview`, `Importing`, `Success`, `Error`) and
+ *   `viewModel.parsedRows` to show the right step on screen.
+ * - Tapping "Import All" calls `viewModel.confirmImport()`, saving every previewed row into Room.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: instructional text, button labels, card padding, and colors (`ColorExpense`/`ColorIncome`).
+ * - Leave alone: `filePickerLauncher.launch(...)` and the `when (val s = state)` branch structure.
+ */
 package com.example.financehome.ui.csvimport
 
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,6 +42,9 @@ import com.example.financehome.ui.theme.ColorIncome
 import java.text.NumberFormat
 import java.util.Locale
 
+/**
+ * Multi-step CSV import wizard screen driven by `CsvImportViewModel.state`.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CsvImportScreen(
@@ -37,6 +57,7 @@ fun CsvImportScreen(
     val parsedRows by viewModel.parsedRows.collectAsState()
     val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)
 
+    // System file picker: once the user picks a CSV file, immediately send it to the ViewModel to parse.
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri ->
@@ -65,7 +86,9 @@ fun CsvImportScreen(
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Render a different UI for each stage of the import workflow.
             when (val s = state) {
+                // Step 1: Ask the user to pick a CSV file.
                 is CsvImportState.Idle -> {
                     Card(
                         modifier = Modifier.fillMaxWidth(),
@@ -108,6 +131,7 @@ fun CsvImportScreen(
                     }
                 }
 
+                // Step 2: Spinner shown while the CSV is read and checked for duplicates in the background.
                 is CsvImportState.Parsing -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -118,6 +142,7 @@ fun CsvImportScreen(
                     }
                 }
 
+                // Step 3: Show how many new rows were found (and how many duplicates/invalid rows were skipped) before saving.
                 is CsvImportState.Preview -> {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -136,6 +161,7 @@ fun CsvImportScreen(
                         }
                     }
 
+                    // Scrollable preview of all non-duplicate rows ready to import.
                     LazyColumn(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
@@ -196,6 +222,7 @@ fun CsvImportScreen(
                     }
                 }
 
+                // Step 4: Spinner shown while writing the rows into the Room database.
                 is CsvImportState.Importing -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -206,6 +233,7 @@ fun CsvImportScreen(
                     }
                 }
 
+                // Step 5: Confirmation screen once all transactions are saved.
                 is CsvImportState.Success -> {
                     Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                         Column(
@@ -229,6 +257,7 @@ fun CsvImportScreen(
                     }
                 }
 
+                // Error fallback if the file was empty, unreadable, or contained only duplicates.
                 is CsvImportState.Error -> {
                     Card(
                         modifier = Modifier.fillMaxWidth(),

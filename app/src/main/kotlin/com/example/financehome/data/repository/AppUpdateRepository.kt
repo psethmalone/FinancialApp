@@ -1,3 +1,27 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the app's "Update Manager" (a Repository). In this app, a Repository acts like a
+ * data manager sitting between the phone's storage/internet and the screens you see—screens
+ * never talk directly to the internet or raw settings files; they ask a Repository instead.
+ * Here, AppUpdateRepository checks the internet for newer versions of the app and downloads
+ * the installer file (APK) safely into temporary storage.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Settings / Update screens call `checkForUpdate` and `downloadApk` to show update prompts
+ *   and a live download progress bar.
+ * - Uses `OkHttpClient` (internet connection library) and `Gson` (JSON text translator) to
+ *   read release info from GitHub or a custom update link.
+ * - Uses `VersionComparator` (in the `domain` folder) to decide if an online version is newer
+ *   than the version currently installed on the phone (`BuildConfig.VERSION_NAME`).
+ * - Stores small update settings (like auto-check on/off and GitHub repo name) in Android's
+ *   `SharedPreferences` (a simple key-value notepad on the phone).
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: You can change `DEFAULT_REPO` (if you host your own GitHub copy) or human-readable
+ *   fallback text messages inside quotes.
+ * - LEAVE ALONE: `downloadClient` timeouts, APK verification checks (`PackageManager`), HTTP
+ *   headers, and file paths inside `cacheDir` (changing these can break in-app updates).
+ */
 package com.example.financehome.data.repository
 
 import android.content.Context
@@ -24,13 +48,24 @@ import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * Singleton Repository (one shared instance across the whole app) that checks for new app
+ * releases online, downloads the `.apk` installer file with live progress updates, and remembers
+ * update preferences on the phone.
+ *
+ * Inputs injected automatically by Hilt (Android's dependency supplier):
+ * - [context]: gives access to the phone's cache folder, installed-app info, and `SharedPreferences`.
+ * - [okHttpClient]: the shared internet client used for fast API/manifest lookups.
+ */
 @Singleton
 class AppUpdateRepository @Inject constructor(
     @ApplicationContext private val context: Context,
     private val okHttpClient: OkHttpClient
 ) {
+    // Opens a private key-value notepad ("finance_home_updater_prefs") on the phone for update settings.
     private val prefs: SharedPreferences =
         context.getSharedPreferences("finance_home_updater_prefs", Context.MODE_PRIVATE)
+    // Tool that converts JSON text from the internet into Kotlin data objects.
     private val gson = Gson()
 
     /**
@@ -50,33 +85,46 @@ class AppUpdateRepository @Inject constructor(
             .build()
     }
 
+    /**
+     * Saved setting keys and the default GitHub repository (`owner/repo`) where updates live.
+     */
     companion object {
         private const val KEY_UPDATE_REPO = "update_repo"
         private const val KEY_AUTO_CHECK = "auto_check_updates"
         private const val KEY_LAST_CHECK_TIME = "last_check_time"
+        // Default GitHub location checked for new releases; safe to change if you fork the app.
         const val DEFAULT_REPO = "psethmalone/FinancialApp"
     }
 
+    /** Returns the saved GitHub repo or update URL, falling back to [DEFAULT_REPO]. */
     fun getUpdateRepo(): String {
         return prefs.getString(KEY_UPDATE_REPO, DEFAULT_REPO) ?: DEFAULT_REPO
     }
 
+    /** Saves a new GitHub repo or custom update URL after trimming extra spaces. */
     fun setUpdateRepo(repo: String) {
         prefs.edit().putString(KEY_UPDATE_REPO, repo.trim()).apply()
     }
 
+    /** Returns `true` if the app should automatically check for updates on launch (default: `true`). */
     fun isAutoCheckEnabled(): Boolean {
         return prefs.getBoolean(KEY_AUTO_CHECK, true)
     }
 
+    /** Turns automatic update checking on or off and saves the choice to phone storage. */
     fun setAutoCheckEnabled(enabled: Boolean) {
         prefs.edit().putBoolean(KEY_AUTO_CHECK, enabled).apply()
     }
 
+    /** Returns the timestamp (in milliseconds) of the last update check, or `0L` if never checked. */
     fun getLastCheckTime(): Long {
         return prefs.getLong(KEY_LAST_CHECK_TIME, 0L)
     }
 
+    /**
+     * Cleans up user-typed GitHub URLs (like `https://github.com/user/repo.git`) into the short
+     * `owner/repo` format needed by GitHub's release endpoints.
+     */
     fun cleanGithubRepo(input: String): String {
         val trimmed = input.trim()
             .removePrefix("https://")
@@ -95,13 +143,21 @@ class AppUpdateRepository @Inject constructor(
 
     /**
      * Checks remote source (GitHub Releases or JSON manifest) for a newer app version.
+     *
+     * Marked `suspend` and switched to `Dispatchers.IO` so network calls run in the background
+     * without freezing the screen.
+     *
+     * @param repoOrUrlOverride Optional temporary repo/URL to test instead of the saved setting.
+     * @return `Result.success(AppUpdateInfo)` if checked cleanly, or `Result.failure(error)` on failure.
      */
     suspend fun checkForUpdate(repoOrUrlOverride: String? = null): Result<AppUpdateInfo?> =
         withContext(Dispatchers.IO) {
             try {
+                // Record the check time now so the UI knows when we last checked.
                 val source = (repoOrUrlOverride ?: getUpdateRepo()).trim()
                 prefs.edit().putLong(KEY_LAST_CHECK_TIME, System.currentTimeMillis()).apply()
 
+                // Decide whether to talk to GitHub Releases or download a custom JSON manifest URL.
                 val isGithub = source.contains("github.com", ignoreCase = true) || !source.startsWith("http")
                 if (isGithub) {
                     checkGithubRelease(cleanGithubRepo(source))
@@ -113,6 +169,10 @@ class AppUpdateRepository @Inject constructor(
             }
         }
 
+    /**
+     * Looks up the latest GitHub release, trying GitHub's JSON API first and falling back to a
+     * direct web redirect if the API rate-limit is reached or fails.
+     */
     private fun checkGithubRelease(repo: String): Result<AppUpdateInfo?> {
         val cleanRepo = cleanGithubRepo(repo)
         val apiUrl = "https://api.github.com/repos/$cleanRepo/releases/latest"
@@ -129,9 +189,11 @@ class AppUpdateRepository @Inject constructor(
             if (response.isSuccessful) {
                 val json = response.body?.string()
                 if (json != null) {
+                    // Convert the JSON response into our GithubReleaseResponse model and find the .apk file.
                     val release = gson.fromJson(json, GithubReleaseResponse::class.java)
                     val apkAsset = release.assets?.firstOrNull { it.name.endsWith(".apk", ignoreCase = true) }
                     if (apkAsset != null) {
+                        // Strip leading "v" (e.g. "v1.2.3" -> "1.2.3") and compare against installed version.
                         val remoteVersionName = release.tagName.removePrefix("v").removePrefix("V")
                         val isNewer = VersionComparator.isRemoteNewer(remoteVersionName, BuildConfig.VERSION_NAME)
                         return Result.success(
@@ -157,6 +219,10 @@ class AppUpdateRepository @Inject constructor(
         return checkGithubDirectRedirect(cleanRepo)
     }
 
+    /**
+     * Fallback when GitHub's API is unavailable: sends a lightweight HEAD request to `/releases/latest`
+     * with redirects disabled so GitHub's "Location" header tells us the newest version tag.
+     */
     private fun checkGithubDirectRedirect(cleanRepo: String): Result<AppUpdateInfo?> {
         try {
             val directClient = okHttpClient.newBuilder()
@@ -196,6 +262,10 @@ class AppUpdateRepository @Inject constructor(
         }
     }
 
+    /**
+     * Fetches GitHub's `expanded_assets` HTML snippet for [tagName] and extracts the exact `.apk`
+     * download link so non-standard APK filenames still resolve cleanly.
+     */
     private fun resolveExpandedAssetApkUrl(cleanRepo: String, tagName: String): String? {
         return try {
             val assetsUrl = "https://github.com/$cleanRepo/releases/expanded_assets/$tagName"
@@ -217,6 +287,10 @@ class AppUpdateRepository @Inject constructor(
         }
     }
 
+    /**
+     * Fetches a custom JSON manifest file from [url] (for self-hosted updates outside GitHub)
+     * and compares its `versionCode` / `versionName` against the installed app.
+     */
     private fun checkCustomUrl(url: String): Result<AppUpdateInfo?> {
         val request = Request.Builder()
             .url(url)
@@ -252,10 +326,15 @@ class AppUpdateRepository @Inject constructor(
 
     /**
      * Downloads the APK file to local app cache with verified integrity and chunked streaming.
+     *
+     * Returns a Kotlin `Flow<DownloadState>`—think of a `Flow` like a live stream of status updates
+     * (`Idle`, `Progress(percentage)`, `Success(file)`, or `Error`) that the UI listens to as the
+     * file downloads in 16 KB chunks on a background thread (`Dispatchers.IO`).
      */
     fun downloadApk(downloadUrl: String): Flow<DownloadState> = flow {
         emit(DownloadState.Idle)
         try {
+            // Prepare a clean destination file inside the app's temporary cache folder.
             val updatesDir = File(context.cacheDir, "updates").apply { mkdirs() }
             val destFile = File(updatesDir, "app-update.apk")
             if (destFile.exists()) {
@@ -279,6 +358,7 @@ class AppUpdateRepository @Inject constructor(
             val totalBytes = responseBody.contentLength()
             var downloadedBytes = 0L
 
+            // Stream the download in 16 KB chunks so memory usage stays tiny and progress updates smoothly.
             val buffer = ByteArray(16384)
             var bytesRead: Int
             val inputStream: InputStream = responseBody.byteStream()
@@ -286,6 +366,7 @@ class AppUpdateRepository @Inject constructor(
 
             var lastReportedPercent = -1
 
+            // `.use { ... }` automatically closes the file and network streams even if an error occurs.
             outputStream.use { out ->
                 inputStream.use { `in` ->
                     while (`in`.read(buffer).also { bytesRead = it } != -1) {
@@ -298,6 +379,7 @@ class AppUpdateRepository @Inject constructor(
                             0
                         }
 
+                        // Only emit a new progress update when the whole percentage number actually changes.
                         if (percent != lastReportedPercent) {
                             lastReportedPercent = percent
                             emit(
@@ -333,6 +415,10 @@ class AppUpdateRepository @Inject constructor(
         }
     }.flowOn(Dispatchers.IO)
 
+    /**
+     * Checks if a valid APK update file is already cached from an earlier download.
+     * If [expectedVersionName] is supplied and doesn't match the cached file, deletes the stale APK.
+     */
     fun getCachedApk(expectedVersionName: String? = null): File? {
         val file = File(context.cacheDir, "updates/app-update.apk")
         if (!file.exists() || file.length() == 0L) return null
@@ -348,6 +434,7 @@ class AppUpdateRepository @Inject constructor(
         return file
     }
 
+    /** Deletes any cached update installer file to free up temporary storage space. */
     fun clearCachedApk() {
         val file = File(context.cacheDir, "updates/app-update.apk")
         if (file.exists()) {

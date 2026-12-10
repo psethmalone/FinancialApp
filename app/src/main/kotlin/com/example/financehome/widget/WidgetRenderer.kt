@@ -1,3 +1,41 @@
+/**
+ * ============================================================================
+ * FILE: WidgetRenderer.kt
+ * ============================================================================
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * Home-screen widgets run outside our main app — they are displayed by your
+ * phone's home-screen Launcher app. Because of that, widgets cannot draw using
+ * normal Jetpack Compose screens. Instead, Android uses a system called
+ * `RemoteViews`: think of `RemoteViews` as a shipping crate of instructions
+ * ("set this label to $42.50", "color this text green", "open Cash Flow if
+ * tapped") that we mail to Android's `AppWidgetManager`, which then paints the
+ * widget onto your home screen safely across app boundaries.
+ *
+ * This file has two parts:
+ *   1. `WidgetUpdateHelper`: Finds every FinanceHome widget currently placed
+ *      on your home screen, asks `WidgetDataLoader` for fresh data, and tells
+ *      `WidgetRenderer` to redraw them all.
+ *   2. `WidgetRenderer`: Builds the `RemoteViews` instructions for all 6 widget
+ *      types and attaches tap actions (`PendingIntent`s) for opening app tabs,
+ *      refreshing data, or punching the Time Clock.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Called by `FinanceWidgets.kt` when Android updates a widget or you tap Refresh/Punch.
+ * - Called by `FinanceNotificationListenerService`, `DailySyncWorker`, and
+ *   repositories whenever a transaction, bill, or shift punch changes your numbers.
+ * - Uses XML layout files (`R.layout.widget_*`), view IDs (`R.id.*`), and pill
+ *   backgrounds (`R.drawable.widget_bg_*`) from `app/src/main/res/`.
+ *
+ * WHAT IS SAFE FOR A BEGINNER TO EDIT VS. LEAVE ALONE:
+ * - SAFE TO EDIT: The color hex codes (`COLOR_GREEN`, `COLOR_AMBER`, `COLOR_RED`,
+ *   etc.), text labels (`"HEALTHY"`, `"All paid!"`, `"Punch In"`, etc.), and
+ *   time/date formats (`"h:mm a"`, `"M/d"`).
+ * - LEAVE ALONE: `R.layout.*` / `R.id.*` / `R.drawable.*` resource names
+ *   (unless edited in XML too), `"setBackgroundResource"` (exact Android method
+ *   name), `PendingIntent` flags, and unique `requestCode` offsets (`1001`, `2100`,
+ *   `3000`, etc.) that keep widget buttons from colliding with each other.
+ * ============================================================================
+ */
 package com.example.financehome.widget
 
 import android.app.PendingIntent
@@ -24,17 +62,29 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/**
+ * Central coordinator that finds all placed FinanceHome widgets on the home
+ * screen and triggers background reloads + redraws whenever app data changes.
+ */
 object WidgetUpdateHelper {
 
+    // Broadcast action names shared with FinanceWidgets.kt
     const val ACTION_WIDGET_REFRESH = "com.example.financehome.ACTION_WIDGET_REFRESH"
     const val ACTION_PUNCH_ACTION = "com.example.financehome.ACTION_PUNCH_ACTION"
 
+    // Background I/O scope for fire-and-forget widget updates
     private val widgetScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
+    /**
+     * Quick non-blocking trigger called by services, ViewModels, or repositories
+     * after saving a change. Checks if the user actually has any widgets pinned
+     * before starting background work, then launches `refreshAllWidgetsNow`.
+     */
     fun refreshAllWidgets(context: Context, forceStockRefresh: Boolean = false) {
         val appContext = context.applicationContext
         val manager = AppWidgetManager.getInstance(appContext) ?: return
 
+        // Ask Android for the IDs of every placed widget of each type
         val overviewIds = manager.getAppWidgetIds(ComponentName(appContext, FinanceOverviewWidgetProvider::class.java))
         val bufferIds = manager.getAppWidgetIds(ComponentName(appContext, MoneyBufferWidgetProvider::class.java))
         val safeIds = manager.getAppWidgetIds(ComponentName(appContext, SafeToSpendWidgetProvider::class.java))
@@ -42,6 +92,7 @@ object WidgetUpdateHelper {
         val stocksIds = manager.getAppWidgetIds(ComponentName(appContext, StocksProjectionsWidgetProvider::class.java))
         val timeClockIds = manager.getAppWidgetIds(ComponentName(appContext, TimeClockWidgetProvider::class.java))
 
+        // Do nothing if the user hasn't placed any FinanceHome widgets on their home screen
         if (
             overviewIds.isEmpty() &&
             bufferIds.isEmpty() &&
@@ -58,6 +109,11 @@ object WidgetUpdateHelper {
         }
     }
 
+    /**
+     * `suspend` version called when the caller is ALREADY in a background coroutine
+     * (such as `DailySyncWorker` or `TimeClockWidgetProvider`) and wants to wait
+     * until every active widget has finished redrawing.
+     */
     suspend fun refreshAllWidgetsNow(context: Context, forceStockRefresh: Boolean = false) {
         val appContext = context.applicationContext
         val manager = AppWidgetManager.getInstance(appContext) ?: return
@@ -81,6 +137,7 @@ object WidgetUpdateHelper {
         }
 
         try {
+            // Load one shared WidgetSnapshot and pass it to every non-empty widget group
             val snapshot = WidgetDataLoader.loadSnapshot(appContext, forceStockRefresh)
             if (overviewIds.isNotEmpty()) {
                 WidgetRenderer.updateOverviewWidgets(appContext, manager, overviewIds, snapshot)
@@ -106,19 +163,31 @@ object WidgetUpdateHelper {
     }
 }
 
+/**
+ * Translates a `WidgetSnapshot` into Android `RemoteViews` updates for each of the
+ * 6 home-screen widget layouts.
+ */
 object WidgetRenderer {
 
+    // Hex ARGB colors (0xFF + Red + Green + Blue) used for widget text and status badges
     private const val COLOR_GREEN = 0xFF34D399.toInt()
     private const val COLOR_AMBER = 0xFFFBBF24.toInt()
     private const val COLOR_RED = 0xFFF87171.toInt()
     private const val COLOR_LIGHT = 0xFFF8FAFC.toInt()
     private const val COLOR_MUTED = 0xFF94A3B8.toInt()
 
+    // Formats numbers like "$1,234.56"
     private fun currencyFmt(): NumberFormat = NumberFormat.getCurrencyInstance(Locale.US)
+    // Formats large projection numbers as whole dollars like "$125,400" (no cents)
     private fun wholeCurrencyFmt(): NumberFormat = NumberFormat.getCurrencyInstance(Locale.US).apply {
         maximumFractionDigits = 0
     }
 
+    /**
+     * Creates a `PendingIntent` (delayed launch ticket) that opens `MainActivity`
+     * straight to a specific tab (`DASHBOARD`, `CASH_FLOW`, `DEBTS`, or `OPPORTUNITY`)
+     * when the user taps anywhere on a widget card.
+     */
     private fun openTabPendingIntent(context: Context, tab: MainTab, requestCode: Int): PendingIntent {
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -132,6 +201,10 @@ object WidgetRenderer {
         )
     }
 
+    /**
+     * Creates a broadcast `PendingIntent` wired to a widget's Refresh button, sending
+     * `ACTION_WIDGET_REFRESH` back to the specific widget provider class.
+     */
     private fun refreshPendingIntent(
         context: Context,
         providerClass: Class<out AppWidgetProvider>,
@@ -150,6 +223,10 @@ object WidgetRenderer {
         )
     }
 
+    /**
+     * Creates a broadcast `PendingIntent` for the Time Clock widget's Punch button,
+     * notifying `TimeClockWidgetProvider` to advance your shift when tapped.
+     */
     private fun punchActionPendingIntent(
         context: Context,
         appWidgetIds: IntArray,
@@ -167,6 +244,11 @@ object WidgetRenderer {
         )
     }
 
+    /**
+     * Draws all instances of the Finance Overview widget (`widget_finance_overview.xml`).
+     * Loops over every `widgetId` (in case the user pinned 2+ copies) and mails each
+     * `RemoteViews` bundle to `AppWidgetManager.updateAppWidget`.
+     */
     fun updateOverviewWidgets(
         context: Context,
         manager: AppWidgetManager,
@@ -218,6 +300,7 @@ object WidgetRenderer {
             )
             views.setTextViewText(R.id.widget_overview_stocks, stockText)
 
+            // Tapping the card opens Dashboard; tapping Refresh reloads this widget
             views.setOnClickPendingIntent(R.id.widget_root, openTabPendingIntent(context, MainTab.DASHBOARD, 1001))
             views.setOnClickPendingIntent(
                 R.id.widget_btn_refresh,
@@ -227,6 +310,10 @@ object WidgetRenderer {
         }
     }
 
+    /**
+     * Draws all instances of the Money Buffer widget (`widget_money_buffer.xml`),
+     * showing live bank balance, net activity since bank anchor, and end-of-month projection.
+     */
     fun updateMoneyBufferWidgets(
         context: Context,
         manager: AppWidgetManager,
@@ -269,6 +356,11 @@ object WidgetRenderer {
         }
     }
 
+    /**
+     * Draws all instances of the Safe-to-Spend widget (`widget_safe_to_spend.xml`),
+     * updating the HEALTHY/LOW/DEFICIT pill badge, remaining balance, spent % progress bar,
+     * and daily spending pace until payday.
+     */
     fun updateSafeToSpendWidgets(
         context: Context,
         manager: AppWidgetManager,
@@ -297,6 +389,7 @@ object WidgetRenderer {
                 badgeBg = R.drawable.widget_bg_pill_red
             }
         }
+        // Clamp progress bar percentage cleanly between 0 and 100
         val progress = (status.spentPercentage * 100f).toInt().coerceIn(0, 100)
 
         for (widgetId in appWidgetIds) {
@@ -320,6 +413,12 @@ object WidgetRenderer {
         }
     }
 
+    /**
+     * Draws all instances of the Bills This Check widget (`widget_bills_this_check.xml`).
+     * RemoteViews doesn't allow dynamic Compose lists, so the XML has 4 fixed row slots
+     * (`row1..row4`): we show up to 4 bills, or show 3 bills + `"+N more obligations..."`
+     * on row 4 if there are 5 or more, and hide unused rows with `View.GONE`.
+     */
     fun updateBillsThisCheckWidgets(
         context: Context,
         manager: AppWidgetManager,
@@ -350,6 +449,7 @@ object WidgetRenderer {
                 views.setViewVisibility(R.id.widget_bills_row3, View.GONE)
                 views.setViewVisibility(R.id.widget_bills_row4, View.GONE)
             } else {
+                // Fill rows 0..2 normally; use row 3 for the 4th bill or an overflow count
                 rows.forEachIndexed { idx, viewId ->
                     if (idx < 3 && idx < items.size) {
                         val item = items[idx]
@@ -384,6 +484,10 @@ object WidgetRenderer {
         }
     }
 
+    /**
+     * Draws all instances of the Stocks & Projections widget (`widget_stocks_projections.xml`),
+     * displaying up to 3 stock/ETF quotes, monthly investable surplus, and 5yr/10yr forecasts.
+     */
     fun updateStocksProjectionsWidgets(
         context: Context,
         manager: AppWidgetManager,
@@ -423,6 +527,9 @@ object WidgetRenderer {
         }
     }
 
+    /**
+     * Convenience wrapper that draws the Time Clock widget from a full `WidgetSnapshot`.
+     */
     fun updateTimeClockWidgets(
         context: Context,
         manager: AppWidgetManager,
@@ -432,6 +539,12 @@ object WidgetRenderer {
         updateTimeClockState(context, manager, appWidgetIds, snapshot.timeClock)
     }
 
+    /**
+     * Draws all instances of the interactive Time Clock widget (`widget_time_clock.xml`),
+     * updating the status badge, last punch time, today/cycle hours, synced week hours,
+     * and the next action label on the Punch button ("Punch In" / "Start Lunch" /
+     * "End Lunch" / "Clock Out").
+     */
     fun updateTimeClockState(
         context: Context,
         manager: AppWidgetManager,
@@ -442,6 +555,7 @@ object WidgetRenderer {
         fun formatPunchTime(millis: Long): String =
             Instant.ofEpochMilli(millis).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFormatter)
 
+        // Choose status badge text, background pill drawable, and text color
         val (badgeText, badgeBg, badgeColor) = when (tc.status) {
             ShiftStatus.CLOCKED_OUT -> Triple("CLOCKED OUT", R.drawable.widget_bg_tile, COLOR_MUTED)
             ShiftStatus.WORKING -> Triple("WORKING", R.drawable.widget_bg_pill_green, COLOR_GREEN)
@@ -449,6 +563,7 @@ object WidgetRenderer {
             ShiftStatus.POST_LUNCH -> Triple("POST LUNCH", R.drawable.widget_bg_pill_green, COLOR_GREEN)
         }
 
+        // Choose the Punch button's next-step label and color based on current shift state
         val (punchLabel, pillBg, pillTextColor) = when (tc.status) {
             ShiftStatus.CLOCKED_OUT -> Triple("Punch In", R.drawable.widget_bg_pill_green, COLOR_GREEN)
             ShiftStatus.WORKING -> Triple("Start Lunch", R.drawable.widget_bg_pill_amber, COLOR_AMBER)
@@ -489,6 +604,7 @@ object WidgetRenderer {
             views.setInt(R.id.widget_btn_punch, "setBackgroundResource", pillBg)
             views.setTextColor(R.id.widget_btn_punch, pillTextColor)
 
+            // Wire Punch button, root tap (opens Cash Flow), and Refresh button
             views.setOnClickPendingIntent(
                 R.id.widget_btn_punch,
                 punchActionPendingIntent(context, intArrayOf(widgetId), 3000 + widgetId)

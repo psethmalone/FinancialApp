@@ -1,3 +1,28 @@
+/**
+ * PLAIN-ENGLISH OVERVIEW:
+ * This file defines the models and math engine for "Work Travel & Per Diem"—calculating daily
+ * travel per diem ($/day on the road), weekly travel bonuses (regular vs. CAT Support),
+ * work-period history buckets, and matching receipted travel expenses (gas, hotel, rental car,
+ * flights) to deployment records in the Travel Vault.
+ *
+ * WHY IT LIVES SEPARATELY FROM UI SCREENS ("MATH ENGINE"):
+ * Separating travel pay rules from the Work Travel UI screen ensures that `PaycheckCalculator`,
+ * `WageCalculator`, and the Home `WORK_TRAVEL` card all compute the exact same per diem and
+ * bonus totals without duplicating logic.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Calls `PaycheckCalculator.getActiveWorkPeriod(...)` to partition travel weeks into the active
+ *   pay period vs. past pay-period history groups.
+ * - Called by `PaycheckCalculator.calculateMonthlyIncomeBreakdown` (`calculatePayPeriodCompensation`)
+ *   to add travel per diem and weekly bonuses onto each paycheck cycle.
+ * - Called by `WageCalculator.partitionPunchesByPayPeriod` (`formatPeriodRangeLabel`) for uniform labels.
+ *
+ * SAFE VS. UNSAFE TO EDIT:
+ * - SAFE: Changing starter defaults in [TravelPayConfig] (such as `dailyPerDiemRate = 45.0` or
+ *   `catSupportWeeklyBonus = 250.0`), or adding travel expense keywords in `isVaultEligibleExpenseCategory`.
+ * - LEAVE ALONE: `RefundableStatus` constant strings (`"PENDING"`, `"SUBMITTED"`, `"REIMBURSED"`)
+ *   and enum names, because saved Room database rows store those exact strings.
+ */
 package com.example.financehome.domain
 
 import com.example.financehome.data.model.RefundableExpenseEntity
@@ -8,17 +33,27 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/**
+ * How weekly travel bonuses are earned based on the number of days spent on the road:
+ * - `PER_DAY_OUT`: Multiply `daysOut * bonusRate` directly.
+ * - `WEEKLY_PRORATED`: Earn `(daysOut / targetDaysForFullBonus)` fraction of the weekly bonus.
+ * - `FLAT_WHEN_OUT`: Earn the full weekly bonus as long as `daysOut > 0`.
+ */
 enum class TravelBonusMode(val label: String, val shortLabel: String) {
     PER_DAY_OUT("Rate per day out", "$/day out"),
     WEEKLY_PRORATED("Weekly bonus prorated by days out", "Weekly prorated"),
     FLAT_WHEN_OUT("Flat weekly bonus when traveling", "Flat weekly");
 
     companion object {
+        /** Safely parses a saved string name back into a [TravelBonusMode], defaulting to `PER_DAY_OUT`. */
         fun fromString(raw: String?): TravelBonusMode =
             entries.firstOrNull { it.name == raw } ?: PER_DAY_OUT
     }
 }
 
+/**
+ * Category tags for confirmation numbers and loyalty codes stored in the Travel Info Vault.
+ */
 enum class TravelInfoType(val label: String) {
     FLIGHT("Flight"),
     HOTEL("Hotel"),
@@ -27,11 +62,15 @@ enum class TravelInfoType(val label: String) {
     OTHER("Other Travel Info");
 
     companion object {
+        /** Safely parses a saved string name back into a [TravelInfoType], defaulting to `OTHER`. */
         fun fromString(raw: String?): TravelInfoType =
             entries.firstOrNull { it.name == raw } ?: OTHER
     }
 }
 
+/**
+ * String status constants stored in Room database rows for reimbursable work expenses.
+ */
 object RefundableStatus {
     const val NONE = "NONE"
     const val PENDING = "PENDING"
@@ -39,8 +78,10 @@ object RefundableStatus {
     const val REIMBURSED = "REIMBURSED"
     const val OUTSTANDING = "OUTSTANDING"
 
+    /** Returns `true` if the user is still waiting to be paid back (`PENDING` or `SUBMITTED`). */
     fun isOutstanding(status: String): Boolean = status == PENDING || status == SUBMITTED
 
+    /** Converts a raw status string into a clean UI badge label. */
     fun displayLabel(status: String): String = when (status) {
         PENDING -> "Pending Reimbursement"
         SUBMITTED -> "Submitted"
@@ -49,6 +90,16 @@ object RefundableStatus {
     }
 }
 
+/**
+ * User's default Work Travel compensation settings.
+ *
+ * @property dailyPerDiemRate Daily meal/travel allowance per day on the road.
+ * @property weeklyBonusRate Standard Business Support weekly bonus rate.
+ * @property bonusMode How weekly bonuses scale with days out ([TravelBonusMode]).
+ * @property targetDaysForFullBonus Denominator for prorated bonuses (typically 7 days).
+ * @property includeActiveTravelIncomeInPaycheck If `true`, active travel pay adds to projected paycheck income.
+ * @property catSupportWeeklyBonus Higher weekly bonus rate used when a week is marked CAT Support.
+ */
 data class TravelPayConfig(
     val dailyPerDiemRate: Double = 45.0,
     val weeklyBonusRate: Double = 100.0,
@@ -57,13 +108,18 @@ data class TravelPayConfig(
     val includeActiveTravelIncomeInPaycheck: Boolean = true,
     val catSupportWeeklyBonus: Double = 250.0
 ) {
+    /** Alias for [weeklyBonusRate] representing non-CAT Business Support bonus pay. */
     val businessSupportWeeklyBonus: Double
         get() = weeklyBonusRate
 
+    /** Picks the right weekly bonus rate depending on whether the week is CAT Support. */
     fun bonusRateFor(isCatSupport: Boolean): Double =
         if (isCatSupport) catSupportWeeklyBonus else weeklyBonusRate
 }
 
+/**
+ * Computed per diem and weekly bonus breakdown for a single [TravelWeekEntity].
+ */
 data class TravelWeekBreakdown(
     val week: TravelWeekEntity,
     val clampedDaysOut: Int,
@@ -74,6 +130,9 @@ data class TravelWeekBreakdown(
     val weeklyBonusMaxForWeek: Double = maxOf(0.0, week.weeklyBonusRate)
 )
 
+/**
+ * High-level summary of active (unpaid) travel weeks and reimbursement totals for the Dashboard.
+ */
 data class TravelDashboardSummary(
     val activeWeeksCount: Int = 0,
     val activeDaysOutTotal: Int = 0,
@@ -86,6 +145,9 @@ data class TravelDashboardSummary(
     val reimbursedTotal: Double = 0.0
 )
 
+/**
+ * Travel per diem + bonus totals matched to a specific paycheck cycle.
+ */
 data class PayPeriodTravelCompensation(
     val perDiemTotal: Double = 0.0,
     val bonusTotal: Double = 0.0,
@@ -94,6 +156,9 @@ data class PayPeriodTravelCompensation(
     val matchedWeeksCount: Int = 0
 )
 
+/**
+ * One collapsible past pay-period group in Work Travel History.
+ */
 data class TravelPayPeriodHistoryGroup(
     val periodStartEpochDay: Long,
     val periodEndEpochDay: Long,
@@ -106,6 +171,9 @@ data class TravelPayPeriodHistoryGroup(
     val isAllPaidOut: Boolean
 )
 
+/**
+ * Complete split of travel weeks into the current active pay period vs. past pay-period history.
+ */
 data class TravelSchedulePartition(
     val activePeriod: WorkPayPeriod = PaycheckCalculator.getActiveWorkPeriod(PaycheckConfig()),
     val activePeriodLabel: String = "",
@@ -117,11 +185,18 @@ data class TravelSchedulePartition(
     val historyGroups: List<TravelPayPeriodHistoryGroup> = emptyList()
 )
 
+/**
+ * Pure calculator for travel per diem, bonuses, pay-period partitioning, and receipted vault expenses.
+ */
 object TravelCalculator {
 
     private val shortDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d", Locale.US)
     private val fullDateFormatter: DateTimeFormatter = DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US)
 
+    /**
+     * Formats an inclusive date span nicely—omitting the duplicate year if both dates share the same year
+     * (e.g., `"May 1 – May 14, 2026"`).
+     */
     fun formatPeriodRangeLabel(startDate: LocalDate, inclusiveEndDate: LocalDate): String {
         val startStr = if (startDate.year == inclusiveEndDate.year) {
             startDate.format(shortDateFormatter)
@@ -131,6 +206,14 @@ object TravelCalculator {
         return "$startStr – ${inclusiveEndDate.format(fullDateFormatter)}"
     }
 
+    /**
+     * Splits all logged [weeks] into:
+     * - `activeWeeks`: weeks in the current/future work pay period that haven't been marked paid out yet
+     * - `historyGroups`: weeks that are already paid out OR belong to an ended work pay period
+     *
+     * Calls [PaycheckCalculator.getActiveWorkPeriod] so travel weeks align to the user's real pay
+     * periods, [calculateWeekBreakdown] for per diem/bonus math, and [formatPeriodRangeLabel] for headers.
+     */
     fun partitionWeeksByPayPeriod(
         weeks: List<TravelWeekEntity>,
         paycheckConfig: PaycheckConfig,
@@ -138,7 +221,7 @@ object TravelCalculator {
     ): TravelSchedulePartition {
         val activePeriod = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, currentDate)
         val activeLabel = formatPeriodRangeLabel(activePeriod.startDate, activePeriod.inclusiveEndDate)
-        val breakdowns = weeks.map { calculateWeekBreakdown(it) }
+        val breakdowns = weeks.map { calculateWeekBreakdown(it, currentDate) }
 
         val activeList = mutableListOf<TravelWeekBreakdown>()
         val historyBuckets = linkedMapOf<WorkPayPeriod, MutableList<TravelWeekBreakdown>>()
@@ -189,6 +272,11 @@ object TravelCalculator {
         )
     }
 
+    /**
+     * Checks if a reimbursable expense [category] belongs in a Travel Vault deployment card
+     * (always allows Gas/Fuel, Airfare/Flight, Laundry; also allows Hotel for hotel records
+     * and Rental Car for car-rental records).
+     */
     fun isVaultEligibleExpenseCategory(
         category: String,
         recordType: TravelInfoType = TravelInfoType.OTHER
@@ -208,6 +296,10 @@ object TravelCalculator {
         }
     }
 
+    /**
+     * Returns `true` if a receipt photo or itemized receipt is attached either directly on the
+     * [expense] or on its [linkedTransaction].
+     */
     fun hasReceiptAttached(
         expense: RefundableExpenseEntity,
         linkedTransaction: Transaction? = null
@@ -216,6 +308,11 @@ object TravelCalculator {
             !linkedTransaction?.receiptImageUri.isNullOrBlank() ||
             linkedTransaction?.hasItemizedReceipt == true
 
+    /**
+     * Finds receipted reimbursable [expenses] that belong to a Travel Vault [record] (matching by
+     * trip name, yard number, or fallback title, plus calling [isVaultEligibleExpenseCategory] and
+     * [hasReceiptAttached]).
+     */
     fun filterReceiptedVaultExpenses(
         record: TravelInfoRecordEntity,
         expenses: List<RefundableExpenseEntity>,
@@ -243,12 +340,21 @@ object TravelCalculator {
         }.sortedByDescending { it.expenseDateMillis }
     }
 
+    /**
+     * Calculates total travel per diem and weekly bonus pay belonging to a pay window
+     * `[cycleStartDate, cycleEndDate)`. Calls [calculateWeekBreakdown] on every matching week.
+     *
+     * Used by `PaycheckCalculator.calculateMonthlyIncomeBreakdown` twice per pay cycle:
+     * once with `includePaidOut = true` (total earned for the cycle) and once with
+     * `includePaidOut = false` (remaining unpaid travel pay still expected).
+     */
     fun calculatePayPeriodCompensation(
         weeks: List<TravelWeekEntity>,
         config: TravelPayConfig,
         cycleStartDate: LocalDate? = null,
         cycleEndDate: LocalDate? = null,
-        includePaidOut: Boolean = false
+        includePaidOut: Boolean = false,
+        currentDate: LocalDate = LocalDate.now()
     ): PayPeriodTravelCompensation {
         if (!config.includeActiveTravelIncomeInPaycheck) {
             return PayPeriodTravelCompensation()
@@ -275,7 +381,7 @@ object TravelCalculator {
         }
         if (includedWeeks.isEmpty()) return PayPeriodTravelCompensation()
 
-        val breakdowns = includedWeeks.map { calculateWeekBreakdown(it) }
+        val breakdowns = includedWeeks.map { calculateWeekBreakdown(it, currentDate) }
         val perDiem = breakdowns.sumOf { it.perDiemTotal }
         val bonus = breakdowns.sumOf { it.weeklyBonusTotal }
         return PayPeriodTravelCompensation(
@@ -287,8 +393,35 @@ object TravelCalculator {
         )
     }
 
-    fun calculateWeekBreakdown(week: TravelWeekEntity): TravelWeekBreakdown {
-        val days = week.daysOut.coerceIn(0, 7)
+    /**
+     * Resolves the effective `0..7` days-out count for [week] on [currentDate].
+     * When `autoIncrementDays` is `true` (for active unpaid trips with a `tripStartEpochDay`),
+     * day count starts at `1` on the start date and increases by `+1` each calendar day up to `7`,
+     * automatically growing both daily per diem and weekly bonus together.
+     */
+    fun resolveEffectiveDaysOut(
+        week: TravelWeekEntity,
+        currentDate: LocalDate = LocalDate.now()
+    ): Int {
+        if (!week.autoIncrementDays || week.isPaidOut || week.tripStartEpochDay == null) {
+            return week.daysOut.coerceIn(0, 7)
+        }
+        val todayEpoch = currentDate.toEpochDay()
+        val startEpoch = week.tripStartEpochDay
+        if (todayEpoch < startEpoch) return 0
+        return ((todayEpoch - startEpoch) + 1L).coerceIn(1L, 7L).toInt()
+    }
+
+    /**
+     * Calculates per diem (`clampedDaysOut * perDiemDailyRate`) and weekly bonus for a single [week],
+     * respecting auto-incremented days out and manual `bonusOverrideAmount` edits.
+     */
+    fun calculateWeekBreakdown(
+        week: TravelWeekEntity,
+        currentDate: LocalDate = LocalDate.now()
+    ): TravelWeekBreakdown {
+        // Resolve effective days out (auto-counting +1/day when enabled, else stored daysOut clamped 0..7).
+        val days = resolveEffectiveDaysOut(week, currentDate)
         val safePerDiem = maxOf(0.0, week.perDiemDailyRate)
         val perDiemTotal = days * safePerDiem
         val perDiemMax = 7 * safePerDiem
@@ -300,6 +433,7 @@ object TravelCalculator {
             TravelBonusMode.WEEKLY_PRORATED -> (bonusRate * days) / targetDays.toDouble()
             TravelBonusMode.FLAT_WHEN_OUT -> if (days > 0) bonusRate else 0.0
         }
+        // Use the user's manual bonus override if set; otherwise use the formula result.
         val weeklyBonusTotal = week.bonusOverrideAmount?.let { maxOf(0.0, it) } ?: formulaBonus
         val weeklyBonusMax = when (TravelBonusMode.fromString(week.bonusMode)) {
             TravelBonusMode.PER_DAY_OUT -> maxOf(weeklyBonusTotal, targetDays * bonusRate)
@@ -318,6 +452,11 @@ object TravelCalculator {
         )
     }
 
+    /**
+     * Builds the high-level [TravelDashboardSummary] for the Home tile by summing active (unpaid)
+     * travel weeks (using [PaycheckCalculator.getActiveWorkPeriod] and [calculateWeekBreakdown])
+     * and tallying pending, submitted, and reimbursed expenses.
+     */
     fun summarize(
         weeks: List<TravelWeekEntity>,
         expenses: List<RefundableExpenseEntity>,
@@ -331,7 +470,7 @@ object TravelCalculator {
             val weekPeriod = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, LocalDate.ofEpochDay(week.weekStartEpochDay))
             weekPeriod.endDate.isAfter(activePeriod.startDate)
         }
-        val activeBreakdowns = activeWeeks.map { calculateWeekBreakdown(it) }
+        val activeBreakdowns = activeWeeks.map { calculateWeekBreakdown(it, currentDate) }
 
         val pending = expenses.filter { it.status == RefundableStatus.PENDING }
         val submitted = expenses.filter { it.status == RefundableStatus.SUBMITTED }

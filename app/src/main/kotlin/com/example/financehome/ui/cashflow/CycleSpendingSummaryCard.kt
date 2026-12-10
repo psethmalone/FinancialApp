@@ -1,3 +1,38 @@
+/**
+ * ============================================================================
+ * CycleSpendingSummaryCard.kt — Window Spending vs. Refundable Work Expenses
+ * ============================================================================
+ *
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * This card shows all money spent during the currently selected date window
+ * ("Pay Period", "Calendar Month", or "Custom Range") split into three clear
+ * buckets:
+ * 1. Fixed: Rent, bills, and debt payments paid out of your fixed reserve.
+ * 2. Discretionary: Everyday spending like groceries, dining, and shopping,
+ *    compared against your target cushion.
+ * 3. Refundable Work: Company/reimbursable expenses (like hotels or flights
+ *    that your employer pays back), shown in its own callout strip and
+ *    excluded from your Safe-to-Spend math so work travel doesn't falsely
+ *    shrink your personal spending budget.
+ *
+ * It also shows a quick 3-item preview of recent transactions (tappable to
+ * edit), a button to open a full-list bottom sheet if there are more than 3,
+ * and an inline "Deposit - Fixed - Spent = Safe" formula bar at the bottom.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Receives `CycleFinancialSummary` calculated in `DebtsViewModel`.
+ * - Sends `onTransactionClick`, `onSwitchToMonthView`, and `onLogTransaction`
+ *   taps back to the parent screen.
+ *
+ * SAFE FOR BEGINNERS TO EDIT:
+ * - Card titles, helper descriptions ("Excluded from Safe-to-Spend",
+ *   "WINDOW PREVIEW (TAP TO EDIT)"), spacing, padding, and bucket colors.
+ *
+ * LEAVE ALONE UNLESS YOU KNOW KOTLIN/COMPOSE:
+ * - `allWindowTxs` merge/sort logic and `remember(summary.windowLabel)` keys
+ *   that reset expand/sheet state when you change date windows.
+ * ============================================================================
+ */
 package com.example.financehome.ui.cashflow
 
 import androidx.compose.animation.AnimatedVisibility
@@ -38,6 +73,18 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 
+/**
+ * Displays Window Spending totals, Fixed vs. Discretionary comparison cards,
+ * Refundable Work expense exclusion strip, recent window transactions preview,
+ * an optional full-list bottom sheet, and the inline Safe-to-Spend formula strip.
+ *
+ * Inputs:
+ * - [summary]: Pre-bucketed spending totals and transaction lists for the active
+ *   window from `DebtsViewModel`.
+ * - [onTransactionClick]: Opens the transaction editor when a row is tapped.
+ * - [onSwitchToMonthView], [onLogTransaction]: Quick actions shown when the
+ *   active window has 0 transactions.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CycleSpendingSummaryCard(
@@ -48,16 +95,21 @@ fun CycleSpendingSummaryCard(
     onLogTransaction: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    // Use the allocated cushion if set; otherwise fall back to the starting cushion.
     val targetCushion = if (summary.allocatedCushion > 0.0) summary.allocatedCushion else summary.initialCushion
     val isDiscretionaryOver = summary.discretionarySpent > targetCushion && targetCushion > 0
     val discretionaryAccent = if (isDiscretionaryOver) ColorExpense else ColorWarning
 
+    // Combine Fixed, Discretionary, and Refundable Work transactions into one
+    // newest-first list tagged with their bucket name for display.
     val allWindowTxs = remember(summary.fixedTransactions, summary.discretionaryTransactions, summary.reimbursableTransactions) {
         (summary.fixedTransactions.map { it to "Fixed" } +
             summary.discretionaryTransactions.map { it to "Discretionary" } +
             summary.reimbursableTransactions.map { it to "Refundable Work" })
             .sortedByDescending { it.first.timestampMillis }
     }
+    // Temporary UI state: whether the preview list is expanded and whether the
+    // full "Inspect All" bottom sheet is open (resets if the date window changes).
     var showTransactions by remember(summary.windowLabel) { mutableStateOf(allWindowTxs.isNotEmpty()) }
     var showAllTransactionsSheet by remember(summary.windowLabel) { mutableStateOf(false) }
 
@@ -458,6 +510,7 @@ fun CycleSpendingSummaryCard(
                 }
             }
 
+            // Full-list bottom sheet opened when tapping "Inspect All X Window Transactions".
             if (showAllTransactionsSheet) {
                 val dateFormat = remember { SimpleDateFormat("MMM d, h:mm a", Locale.US) }
                 ModalBottomSheet(

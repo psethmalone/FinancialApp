@@ -1,3 +1,24 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the main "stage" (View) for the Home Dashboard tab. It draws the top header,
+ * the Floating Action Button (+), the Bento Grid of Home modules, the optional Charts & Trends
+ * sub-screen, and all popup dialogs/sheets (Transaction details, Cash balance reconciliation,
+ * Pay Debt, Missing Receipts confirmation, Customize Modules, and App Updates).
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Reads live numbers from `DashboardViewModel.uiState` (via `collectAsState()`).
+ * - Uses `HomeModuleType.partitionForBentoGrid(...)` to arrange your active modules into
+ *   full-width cards (like `UnifiedMonthlyHeroCard`) and compact 2-column Bento pairs
+ *   (from `BentoDashboardTiles.kt` and `DashboardHelperComponents.kt`).
+ * - Sends every tap or edit back to `DashboardViewModel.onEvent(DashboardUiEvent)` and uses
+ *   navigation callbacks (`onNavigateTo...`) to jump to other app tabs when needed.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to edit: Button text, `"EEEE, MMM d"` date format, padding/spacing `dp` values,
+ *   and dialog wording.
+ * - Leave alone: `collectAsState()`, `LaunchedEffect`, `DisposableEffect`, `BackHandler`,
+ *   `HomeModuleType.partitionForBentoGrid(...)`, and the drag-to-reorder offset math.
+ */
 package com.example.financehome.ui.dashboard
 
 import androidx.activity.compose.BackHandler
@@ -40,6 +61,14 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/**
+ * Top-level Composable screen for the Home tab.
+ *
+ * Inputs:
+ * - `viewModel`: Supplies live `uiState` and receives `DashboardUiEvent` button taps.
+ * - `onNavigateTo...`: Callbacks wired by the app's navigation graph to switch to Add Transaction,
+ *   Debts, Swipe Categorize, Cash Flow, Invest, Travel, or the Travel receipt camera.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DashboardScreen(
@@ -53,8 +82,12 @@ fun DashboardScreen(
     onNavigateToSnapTravelReceipt: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    // Subscribe to the ViewModel's StateFlow. Whenever `uiState` emits a new snapshot,
+    // Jetpack Compose automatically redraws only the parts of the screen that changed.
     val uiState by viewModel.uiState.collectAsState()
 
+    // `remember { mutableStateOf(...) }` keeps temporary on-screen UI state (like whether
+    // a popup dialog or analytics chart view is open) alive across screen redraws.
     var showAnalyticsView by remember { mutableStateOf(false) }
     var selectedTransactionId by remember { mutableStateOf<String?>(null) }
     var fallbackTransactionForDetail by remember { mutableStateOf<Transaction?>(null) }
@@ -65,10 +98,13 @@ fun DashboardScreen(
     var showConfirmDismissMissingReceipts by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
 
+    // Tell the ViewModel when Charts & Trends is open so heavy chart math only runs while viewed.
     LaunchedEffect(showAnalyticsView) {
         viewModel.onEvent(DashboardUiEvent.SetAnalyticsActive(showAnalyticsView))
     }
 
+    // Intercept the phone's hardware/gesture Back button to exit Charts or Reorder mode first
+    // instead of immediately leaving the Home tab.
     BackHandler(enabled = showAnalyticsView || isReorderMode) {
         when {
             showAnalyticsView -> showAnalyticsView = false
@@ -79,6 +115,8 @@ fun DashboardScreen(
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
     val todayFormatted = remember { LocalDate.now().format(DateTimeFormatter.ofPattern("EEEE, MMM d")) }
 
+    // Watch Android lifecycle events so returning to the app re-checks notification permissions
+    // and checks for app updates (respecting the 15-minute throttle in DashboardViewModel).
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     var resumeTick by remember { mutableIntStateOf(0) }
@@ -100,6 +138,8 @@ fun DashboardScreen(
         NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
+    // `Scaffold` is Material's standard screen frame that slots in a Floating Action Button (FAB)
+    // and passes safe `innerPadding` so content doesn't overlap system bars.
     Scaffold(
         floatingActionButton = {
             if (!showAnalyticsView) {
@@ -124,6 +164,7 @@ fun DashboardScreen(
         },
         modifier = modifier
     ) { innerPadding ->
+        // `Column` stacks the top header bar above the main scrolling content.
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -135,6 +176,7 @@ fun DashboardScreen(
                     .padding(horizontal = 16.dp)
             ) {
                 Spacer(modifier = Modifier.height(8.dp))
+                // `Row` places the date title on the left and action buttons on the right.
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -224,6 +266,7 @@ fun DashboardScreen(
                 Spacer(modifier = Modifier.height(10.dp))
             }
 
+            // Switch between the full-screen Analytics charts view and the customizable Bento Home grid.
             if (showAnalyticsView) {
                 AnalyticsScreen(
                     report = uiState.analyticsReport,
@@ -268,6 +311,9 @@ fun DashboardScreen(
         }
     }
 
+    // Look up the tapped transaction from the live list so edits/receipt scans refresh immediately
+    // inside the detail bottom sheet (`fallbackTransactionForDetail` prevents flicker if clicked
+    // right as a list updates).
     val activeTx = selectedTransactionId?.let { id ->
         uiState.allTransactions.firstOrNull { it.id == id }
             ?: fallbackTransactionForDetail?.takeIf { it.id == id }
@@ -357,6 +403,8 @@ fun DashboardScreen(
         )
     }
 
+    // Popup dialogs triggered by temporary UI flags above:
+    // 1. In-app update dialog
     if (uiState.showUpdateDialog && uiState.availableUpdate != null) {
         val info = uiState.availableUpdate!!
         UpdateDialog(
@@ -367,6 +415,7 @@ fun DashboardScreen(
         )
     }
 
+    // 2. Reconcile checking balance dialog
     if (showReconcileDialog) {
         ReconcileCashBalanceDialog(
             currentBalance = uiState.currentCashBalance,
@@ -379,6 +428,7 @@ fun DashboardScreen(
         )
     }
 
+    // 3. Pay Debt dialog (opens when user taps "Pay" on a debt due this check)
     payingDebtTarget?.let { (debt, targetDate) ->
         PayDebtDialog(
             debt = debt,
@@ -391,6 +441,7 @@ fun DashboardScreen(
         )
     }
 
+    // 4. Confirmation dialog before clearing all missing-receipt alerts
     if (showConfirmDismissMissingReceipts) {
         AlertDialog(
             onDismissRequest = { showConfirmDismissMissingReceipts = false },
@@ -414,6 +465,7 @@ fun DashboardScreen(
         )
     }
 
+    // 5. Bottom sheet to add/remove/reorder Home modules or pin Android home-screen widgets
     if (showCustomizeModulesSheet) {
         HomeModulesCustomizeSheet(
             activeModules = uiState.homeModules,
@@ -428,6 +480,15 @@ fun DashboardScreen(
     }
 }
 
+/**
+ * Renders the scrollable Bento Grid of active Home modules using a `LazyColumn` (which only
+ * draws rows currently near the screen for smooth scrolling).
+ *
+ * In normal mode, `HomeModuleType.partitionForBentoGrid(...)` pairs compact KPI tiles side-by-side
+ * in 2-column rows while keeping wide cards (like the Monthly Hero card) full width.
+ * In Reorder mode (entered via long-press or the Customize sheet), every module switches to a
+ * full-width draggable card with up/down arrows and a hide button.
+ */
 @Composable
 private fun DashboardOverviewModulesList(
     uiState: DashboardUiState,
@@ -455,16 +516,20 @@ private fun DashboardOverviewModulesList(
     performLongPressHaptic: () -> Unit
 ) {
     val context = LocalContext.current
+    // `rememberLazyListState()` tracks scroll position and visible item sizes (needed for drag-reordering).
     val listState = rememberLazyListState()
     var draggedModule by remember { mutableStateOf<HomeModuleType?>(null) }
     var draggedOffsetY by remember { mutableFloatStateOf(0f) }
     var showBillsSheet by remember { mutableStateOf(false) }
     val displayedModules = uiState.homeModules
+    // Group active modules into full-width rows and 2-column Bento pairs; `remember(...)` avoids
+    // recomputing this layout unless the user's module list changes.
     val bentoRows = remember(displayedModules) {
         HomeModuleType.partitionForBentoGrid(displayedModules)
     }
     val hasActionAlertsModule = displayedModules.contains(HomeModuleType.ACTION_ALERTS)
 
+    // Drill-down modal bottom sheet opened when tapping the "Due This Check" Bento tile.
     if (showBillsSheet) {
         val today = remember { LocalDate.now() }
         PaycheckObligationsSheet(
@@ -484,6 +549,7 @@ private fun DashboardOverviewModulesList(
         )
     }
 
+    // Banner shown at the top while Reorder Mode is active.
     if (isReorderMode) {
         Surface(
             modifier = Modifier
@@ -538,6 +604,8 @@ private fun DashboardOverviewModulesList(
         }
     }
 
+    // `LazyColumn` is a vertically scrolling list that only builds items currently on screen.
+    // `bottom = 96.dp` leaves space so the floating '+' button never hides the last card.
     LazyColumn(
         state = listState,
         modifier = Modifier
@@ -546,6 +614,8 @@ private fun DashboardOverviewModulesList(
         contentPadding = PaddingValues(bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // Always show the compact alert chips strip (update available, bank notification access,
+        // uncategorized count, missing receipts) at the very top if anything needs attention.
         item(key = "compact_alerts") {
             DashboardCompactAlertStrip(
                 availableUpdate = uiState.availableUpdate,
@@ -566,6 +636,7 @@ private fun DashboardOverviewModulesList(
         }
 
         if (isReorderMode) {
+            // Reorder Mode: show each module as a full-width card with a drag handle and up/down buttons.
             itemsIndexed(
                 items = displayedModules,
                 key = { _, m -> m.name }
@@ -587,6 +658,8 @@ private fun DashboardOverviewModulesList(
                         draggedOffsetY = 0f
                     },
                     onDragDelta = { delta ->
+                        // Track finger movement vertically; once dragged past half of the neighbor card's
+                        // height, swap them in the repository and adjust the offset so the card stays under your finger.
                         draggedOffsetY += delta
                         val visibleItems = listState.layoutInfo.visibleItemsInfo
                         val currentIdx = displayedModules.indexOf(moduleType)
@@ -648,6 +721,7 @@ private fun DashboardOverviewModulesList(
                 }
             }
         } else {
+            // Normal Bento Grid Mode: render full-width rows and 2-column paired rows.
             items(
                 items = bentoRows,
                 key = { row ->
@@ -663,6 +737,7 @@ private fun DashboardOverviewModulesList(
                 }
                 when (row) {
                     is HomeBentoRow.FullRow -> {
+                        // Full-width module (e.g., Monthly Outlook Hero card or Recent Activity feed).
                         Box(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -692,6 +767,8 @@ private fun DashboardOverviewModulesList(
                     }
 
                     is HomeBentoRow.BentoPairRow -> {
+                        // Two compact Bento tiles side-by-side (`Row` with `weight(1f)` splits width 50/50;
+                        // `IntrinsicSize.Min` + `fillMaxHeight()` makes both tiles the exact same height).
                         val isPair = row.right != null
                         Row(
                             modifier = Modifier
@@ -763,6 +840,7 @@ private fun DashboardOverviewModulesList(
             }
         }
 
+        // Bottom button to open the Customize Home Modules sheet.
         item(key = "customize_home_footer") {
             OutlinedButton(
                 onClick = onOpenCustomizeSheet,
@@ -777,6 +855,14 @@ private fun DashboardOverviewModulesList(
     }
 }
 
+/**
+ * Dispatcher switchboard that maps a `HomeModuleType` enum value to its visual card or Bento tile
+ * (`UnifiedMonthlyHeroCard`, `BentoDashboardTiles`, or `DashboardHelperComponents`) and wires up
+ * its button callbacks to `onEvent` or tab navigation.
+ *
+ * `isWide` tells compact tiles whether they span the full screen (`true`) or half of a 2-column
+ * Bento pair (`false`) so they can show extra details when wide.
+ */
 @Composable
 private fun DashboardModuleCardContent(
     moduleType: HomeModuleType,
@@ -800,6 +886,8 @@ private fun DashboardModuleCardContent(
     modifier: Modifier = Modifier
 ) {
     val today = remember { LocalDate.now() }
+    // If a debt is already marked paid for this due date, tapping unmarks it;
+    // otherwise, open the Pay Debt dialog so the user can enter the exact payment amount.
     val handleDebtAction: (Debt, LocalDate) -> Unit = { debt, date ->
         if (debt.isPaidForDate(date, today)) {
             onEvent(DashboardUiEvent.ToggleDebtPaid(debt, date))
@@ -807,6 +895,7 @@ private fun DashboardModuleCardContent(
             onRequestPayDebt(debt, date)
         }
     }
+    // Render the matching visual card or Bento tile for `moduleType`.
     when (moduleType) {
                     HomeModuleType.MONTHLY_OUTLOOK_HERO -> {
                         UnifiedMonthlyHeroCard(

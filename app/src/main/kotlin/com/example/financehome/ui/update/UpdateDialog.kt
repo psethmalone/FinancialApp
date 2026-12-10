@@ -1,3 +1,19 @@
+/**
+ * PLAIN-ENGLISH OVERVIEW OF THIS FILE:
+ * (a) What this file is:
+ *     The "New Update Available" popup dialog shown inside the app when a newer APK version is
+ *     found (for example from GitHub releases). It displays release notes, shows a live download
+ *     progress bar, and launches the Android installer when the download finishes.
+ * (b) How it connects to the rest of the app:
+ *     - Reads [AppUpdateInfo] and [DownloadState] from data/model/ and current version info from
+ *       BuildConfig.VERSION_NAME.
+ *     - Calls [AppInstaller] (in domain/AppInstaller.kt) to check if Android allows installing
+ *       APKs from FinanceHome and to trigger the system package installer.
+ * (c) What is safe for a beginner to edit vs. leave alone:
+ *     - Safe to edit: visible dialog text ("Update Available", "Download & Install", "Install Now",
+ *       "Later", "Retry"), spacing, corner roundness (RoundedCornerShape), and max height (160.dp).
+ *     - Leave alone: the [DownloadState] `when` branches and [AppInstaller] permission/install calls.
+ */
 package com.example.financehome.ui.update
 
 import androidx.compose.foundation.background
@@ -25,6 +41,16 @@ import com.example.financehome.domain.AppInstaller
 import java.io.File
 import java.util.Locale
 
+/**
+ * Popup dialog guiding the user through viewing release notes, downloading an app update APK,
+ * and launching Android's installer.
+ *
+ * @param updateInfo Version number, file size, and release notes for the available update.
+ * @param downloadState Current step of the download (Idle, Progress, Success, or Error).
+ * @param onStartDownload Callback to begin or retry downloading the APK.
+ * @param onDismiss Callback to close the dialog (blocked while an active download is in progress).
+ * @param modifier Standard Compose modifier.
+ */
 @Composable
 fun UpdateDialog(
     updateInfo: AppUpdateInfo,
@@ -33,16 +59,20 @@ fun UpdateDialog(
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // LocalContext gives us the Android Context needed for Toasts and starting the installer screen.
     val context = LocalContext.current
+    // Remembers scroll position inside the release notes box.
     val scrollState = rememberScrollState()
 
     AlertDialog(
         onDismissRequest = {
+            // Prevent accidentally closing the dialog by tapping outside while downloading.
             if (downloadState !is DownloadState.Progress) {
                 onDismiss()
             }
         },
         icon = {
+            // Circular badge behind the top system-update icon.
             Box(
                 modifier = Modifier
                     .size(52.dp)
@@ -59,6 +89,7 @@ fun UpdateDialog(
             }
         },
         title = {
+            // Column stacks the main heading above the "New version vs Current version" subtitle.
             Column(horizontalAlignment = Alignment.CenterHorizontally) {
                 Text(
                     text = "Update Available",
@@ -72,6 +103,7 @@ fun UpdateDialog(
             }
         },
         text = {
+            // Column stacks file size, scrollable release notes, and current download status vertically.
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -114,6 +146,7 @@ fun UpdateDialog(
                 }
 
                 // Download Progress / Status
+                // Changes the middle status area based on which DownloadState we are currently in.
                 when (downloadState) {
                     is DownloadState.Idle -> {
                         // Ready to download
@@ -123,6 +156,7 @@ fun UpdateDialog(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            // Convert 0..100 percentage into a 0.0..1.0 fraction for the progress bar.
                             LinearProgressIndicator(
                                 progress = { (downloadState.percentage / 100f).coerceIn(0f, 1f) },
                                 modifier = Modifier
@@ -130,6 +164,7 @@ fun UpdateDialog(
                                     .height(8.dp)
                                     .clip(RoundedCornerShape(4.dp))
                             )
+                            // Row places the percentage on the left and downloaded MB on the right.
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween
@@ -166,6 +201,7 @@ fun UpdateDialog(
             }
         },
         confirmButton = {
+            // Confirm button adapts its label and action to match the current download state.
             when (downloadState) {
                 is DownloadState.Idle -> {
                     Button(
@@ -178,6 +214,7 @@ fun UpdateDialog(
                     }
                 }
                 is DownloadState.Progress -> {
+                    // Disabled button so the user can't trigger duplicate downloads mid-stream.
                     Button(
                         onClick = {},
                         enabled = false,
@@ -189,6 +226,8 @@ fun UpdateDialog(
                 is DownloadState.Success -> {
                     Button(
                         onClick = {
+                            // Android requires user permission to install APKs outside Google Play.
+                            // If not yet allowed, guide the user to Settings; otherwise install now.
                             if (!AppInstaller.canInstallPackages(context)) {
                                 android.widget.Toast.makeText(
                                     context,
@@ -229,6 +268,11 @@ fun UpdateDialog(
     )
 }
 
+/**
+ * Turns a raw byte count (like 15728640) into a human-friendly size string (like "15.0 MB").
+ *
+ * @param bytes File size in bytes.
+ */
 fun formatFileSize(bytes: Long): String {
     if (bytes <= 0) return "0 B"
     val kb = bytes / 1024.0

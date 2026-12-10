@@ -1,3 +1,24 @@
+/**
+ * WHAT THIS FILE IS:
+ * The "Spending Alerts & Thresholds" pop-up dialog opened from Settings. It lets you turn
+ * Safe-to-Spend push alerts on or off, decide whether to get a notification after every purchase,
+ * enable urgent "Stop-Spending" alerts when your cushion hits $0, pick or type your Low Cushion
+ * warning dollar threshold, and fire a test notification.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Opened by `SettingsScreen.kt` with `spendingAlertConfig` from `SettingsViewModel`
+ *   (`SpendingAlertRepository`).
+ * - Pressing "Save Thresholds" calls `onSave(...)` -> `SettingsUiEvent.UpdateSpendingAlertConfig`,
+ *   which updates `SpendingAlertRepository` so `SpendingAlertManager` uses your new rules after
+ *   future purchases.
+ * - Pressing "Send Test Notification Now" calls `onSendTestAlert()` -> `SpendingAlertManager.sendTestAlert(...)`.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: quick preset dollar chips (`presetAmounts = listOf(50.0, 100.0, ...)`),
+ *   dialog titles, and descriptions.
+ * - Leave alone: Android `Settings.ACTION_APP_NOTIFICATION_SETTINGS` intent and the `onSave(...)`
+ *   `SpendingAlertConfig` mapping.
+ */
 package com.example.financehome.ui.settings
 
 import androidx.compose.foundation.clickable
@@ -26,6 +47,14 @@ import androidx.core.app.NotificationManagerCompat
 import com.example.financehome.domain.SpendingAlertConfig
 import com.example.financehome.ui.theme.ColorWarning
 
+/**
+ * Pop-up dialog for configuring real-time Safe-to-Spend push alerts and low-cushion thresholds.
+ *
+ * @param currentConfig Existing saved alert settings from `SpendingAlertRepository`.
+ * @param onDismiss Closes the dialog without saving changes.
+ * @param onSave Saves the updated `SpendingAlertConfig` when the user taps "Save Thresholds".
+ * @param onSendTestAlert Triggers a sample push alert via `SpendingAlertManager`.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SpendingThresholdDialog(
@@ -35,16 +64,19 @@ fun SpendingThresholdDialog(
     onSendTestAlert: () -> Unit
 ) {
     val context = LocalContext.current
+    // Check whether the user has allowed FinanceHome to show notifications in Android OS Settings.
     val areNotificationsEnabled = remember {
         NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
+    // Temporary editing state while the dialog is open (only persisted when the user clicks Save).
     var isAlertsEnabled by remember { mutableStateOf(currentConfig.isAlertsEnabled) }
     var notifyOnEveryPurchase by remember { mutableStateOf(currentConfig.notifyOnEveryPurchase) }
     var lowThresholdText by remember { mutableStateOf(currentConfig.lowCushionThreshold.toInt().toString()) }
     var alertOnDeficit by remember { mutableStateOf(currentConfig.alertOnDeficit) }
     var testAlertSent by remember { mutableStateOf(false) }
 
+    // One-tap preset dollar buttons for the Low Cushion warning.
     val presetAmounts = listOf(50.0, 100.0, 150.0, 200.0, 300.0)
 
     AlertDialog(

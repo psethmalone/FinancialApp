@@ -1,3 +1,22 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the main "Hero Card" at the top of the Home Dashboard (`UnifiedMonthlyHeroCard`),
+ * plus its slide-up details popup (`MonthlyScheduleSheet`). Together they answer:
+ * "How much money will I have left at the end of this month (or future months), what income
+ * is coming in, and what bills or debts are due next?"
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Receives a pre-computed `DashboardMonthlyOutlook` snapshot from `DashboardViewModel`
+ *   (via `DashboardScreen`).
+ * - Sends user taps back up through callbacks: `<` / `>` month arrows (`onPreviousMonth` /
+ *   `onNextMonth`), tapping the checking balance (`onReconcileCashBalance`), or tapping "Pay"
+ *   (`onToggleBillPaid` / `onToggleDebtPaid`).
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to edit: Display labels (like `"Projected End Buffer"` or `"Est. Income"`), rounded
+ *   corner sizes (`dp`), padding, and badge colors (`ColorIncome`, `ColorWarning`, `ColorExpense`).
+ * - Leave alone: The callback parameter signatures and math safety guards (`coerceIn`, `coerceAtLeast`).
+ */
 package com.example.financehome.ui.dashboard
 
 import androidx.compose.foundation.BorderStroke
@@ -33,6 +52,14 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/**
+ * The primary full-width Hero Card on Home showing:
+ * 1. Month switcher (`< Month Year >`) and status badge (On Track / Tight / Shortfall).
+ * 2. Projected End-of-Month Buffer + tappable checking balance (or prior-month rollover).
+ * 3. `MonthlySummaryMetricsRow` (Est. Income, Obligations, Monthly Net, and settlement progress bar).
+ * 4. The immediate next upcoming bill, debt, or paycheck with a quick "Pay" button and a
+ *    "Schedule ›" trigger that opens `MonthlyScheduleSheet`.
+ */
 @Composable
 fun UnifiedMonthlyHeroCard(
     outlook: DashboardMonthlyOutlook,
@@ -45,8 +72,11 @@ fun UnifiedMonthlyHeroCard(
     onReconcileCashBalance: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
+    // `remember { mutableStateOf(false) }` keeps track of whether the slide-up Monthly Schedule
+    // bottom sheet is currently open (`true`) or closed (`false`).
     var showScheduleSheet by remember { mutableStateOf(false) }
 
+    // Pick green, amber, or red colors and icon to match the month's outlook health.
     val statusBadgeColor: Color
     val statusTextColor: Color
     val statusIcon: ImageVector
@@ -68,6 +98,7 @@ fun UnifiedMonthlyHeroCard(
         }
     }
 
+    // `Card` draws a rounded container box around the whole Hero module.
     Card(
         shape = RoundedCornerShape(20.dp),
         colors = CardDefaults.cardColors(
@@ -76,13 +107,14 @@ fun UnifiedMonthlyHeroCard(
         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
         modifier = modifier.fillMaxWidth()
     ) {
+        // `Column` stacks the header, hero number, 3-column summary, and next-event footer top-to-bottom.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(18.dp)
         ) {
             val monthFormatter = remember { DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US) }
-            // Tier A: Top Header with Month Switcher
+            // Tier A: Top Header with Month Switcher (`Row` places arrows + title left, badge right)
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -125,6 +157,7 @@ fun UnifiedMonthlyHeroCard(
                     }
                 }
 
+                // `Surface` creates the small pill-shaped status badge ("On Track", "Tight", "Shortfall").
                 Surface(
                     color = statusBadgeColor,
                     shape = RoundedCornerShape(12.dp)
@@ -172,6 +205,8 @@ fun UnifiedMonthlyHeroCard(
                     overflow = TextOverflow.Ellipsis
                 )
 
+                // On the current month (`monthOffset == 0`), tapping Balance opens the Reconcile dialog;
+                // on future months, tapping Prior Rollover jumps to the full Cash Flow screen.
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
@@ -347,6 +382,7 @@ fun UnifiedMonthlyHeroCard(
         }
     }
 
+    // Slide-up bottom sheet opened when tapping Est. Income, travel extras, or the Schedule footer.
     if (showScheduleSheet) {
         MonthlyScheduleSheet(
             outlook = outlook,
@@ -358,15 +394,22 @@ fun UnifiedMonthlyHeroCard(
     }
 }
 
+/**
+ * Inside box of `UnifiedMonthlyHeroCard` showing three equal-width columns (`Est. Income`,
+ * `Obligations`, `Monthly Net`), an optional travel/refunds highlight pill, and a progress bar
+ * tracking what percentage of this month's bills & debt minimums are already paid.
+ */
 @Composable
 private fun MonthlySummaryMetricsRow(
     outlook: DashboardMonthlyOutlook,
     currencyFormat: NumberFormat,
     onOpenBreakdown: () -> Unit
 ) {
+    // Whole-dollar formatter (no cents) so the 3 columns fit comfortably on narrow phones.
     val compactFormat = remember(currencyFormat) {
         NumberFormat.getCurrencyInstance(Locale.US).apply { maximumFractionDigits = 0 }
     }
+    // Calculate how much of the month's total obligations (bills + debts) has been settled so far.
     val totalObligations = outlook.totalObligations
     val totalUnpaidInMonth = (outlook.unpaidMonthlyBills + outlook.unpaidMonthlyDebts).coerceAtMost(totalObligations)
     val settledObligations = (totalObligations - totalUnpaidInMonth).coerceAtLeast(0.0)
@@ -393,7 +436,8 @@ private fun MonthlySummaryMetricsRow(
                 modifier = Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // 1. Est. Income (All pay cycles in month + travel per diem/bonus + refunds)
+                // 1. Est. Income (All pay cycles in month + travel per diem/bonus + refunds).
+                // Tapping this column opens the full Income Breakdown sheet (`onOpenBreakdown`).
                 Column(
                     modifier = Modifier
                         .weight(1f)
@@ -524,6 +568,7 @@ private fun MonthlySummaryMetricsRow(
                 }
             }
 
+            // Optional highlight banner when the month includes travel per diem, bonuses, or refunds.
             if (travelExtraTotal > 0.01 || refundsTotal > 0.01) {
                 val parts = buildList {
                     if (outlook.estimatedPerDiemIncome > 0.01) {
@@ -565,6 +610,7 @@ private fun MonthlySummaryMetricsRow(
                 }
             }
 
+            // Settlement progress bar showing how much of this month's bills & debt minimums are paid.
             if (totalObligations > 0.0) {
                 Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(
@@ -603,8 +649,10 @@ private fun MonthlySummaryMetricsRow(
 }
 
 /**
- * Progressive-disclosure modal bottom sheet displaying the full monthly income breakdown
- * (wages per pay cycle, per diem, bonuses, refunds) plus every bill and debt payment.
+ * Slide-up `ModalBottomSheet` ("progressive disclosure" = keeping the main card clean while
+ * letting you tap in for full details) displaying:
+ * - `MonthlyIncomeBreakdownCard`: wages per pay cycle, travel per diem, bonuses, and refunds.
+ * - `LazyColumn` list of every upcoming and settled bill, debt, and paycheck in this month.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -615,9 +663,11 @@ fun MonthlyScheduleSheet(
     onToggleDebtPaid: (Debt, LocalDate) -> Unit,
     onDismiss: () -> Unit
 ) {
+    // `skipPartiallyExpanded = true` opens the bottom sheet straight to its full height.
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val monthFormatter = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
 
+    // Split the month's events into unpaid ("Upcoming") and already-paid ("Settled") groups.
     val upcomingEvents = remember(outlook.chronologicalEvents) {
         outlook.chronologicalEvents.filter { !it.isPaid }
     }
@@ -657,6 +707,7 @@ fun MonthlyScheduleSheet(
                 }
             }
 
+            // `LazyColumn` scrolls the income breakdown and event rows smoothly inside the sheet.
             LazyColumn(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -710,6 +761,10 @@ fun MonthlyScheduleSheet(
     }
 }
 
+/**
+ * Green summary card inside `MonthlyScheduleSheet` breaking down where `estimatedMonthlyIncome`
+ * comes from: base paycheck wages, travel per diem, travel weekly bonuses, and work refunds.
+ */
 @Composable
 private fun MonthlyIncomeBreakdownCard(
     outlook: DashboardMonthlyOutlook,
@@ -806,6 +861,7 @@ private fun MonthlyIncomeBreakdownCard(
     }
 }
 
+/** One label-on-left / dollar-amount-on-right row inside `MonthlyIncomeBreakdownCard`. */
 @Composable
 private fun IncomeBreakdownLine(
     label: String,
@@ -838,6 +894,10 @@ private fun IncomeBreakdownLine(
     }
 }
 
+/**
+ * One row inside `MonthlyScheduleSheet` representing a single bill, debt payment, or paycheck/inflow.
+ * Shows an icon, title, date + amount, and either a "Mark Paid"/"Pay" button or a green "PAID"/"INFLOW" badge.
+ */
 @Composable
 private fun ScheduleEventRow(
     event: MonthlyEventItem,
@@ -949,6 +1009,7 @@ private fun ScheduleEventRow(
     }
 }
 
+/** Circular icon badge distinguishing income (green arrow up), debt (red card), and bills (receipt). */
 @Composable
 private fun ChronologicalEventIcon(event: MonthlyEventItem, sizeDp: Int) {
     Box(
@@ -981,6 +1042,7 @@ private fun ChronologicalEventIcon(event: MonthlyEventItem, sizeDp: Int) {
     }
 }
 
+/** Tappable green "PAID" pill used on bills/debts so users can also tap it to undo a paid mark. */
 @Composable
 private fun PaidBadge(
     onClick: () -> Unit,

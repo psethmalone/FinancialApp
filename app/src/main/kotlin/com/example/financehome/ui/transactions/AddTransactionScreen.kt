@@ -1,3 +1,22 @@
+/**
+ * WHAT THIS FILE IS:
+ * The full-screen "Add Transaction" (or "Snap Travel Receipt") form where you manually log an expense
+ * or deposit, optionally snap/upload a receipt photo for automatic OCR scanning, link the payment to
+ * a Bill or Debt, or tag it as a Refundable Work Expense.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Calls `onScanReceipt`, `onCreateCaptureUri`, and `onSavePickedUri` (supplied by `TransactionsViewModel`
+ *   / `ReceiptRepository`) so ML Kit can read the merchant, total, and grocery/fuel line items off a photo.
+ * - Calls `onSaveTransaction(...)` when you press Save, which dispatches
+ *   `TransactionsUiEvent.AddTransactionWithReceipt` to `TransactionsViewModel`—automatically syncing
+ *   Bills (`BillRepository`), Debts (`DebtRepository`), and Travel Reimbursements (`TravelRepository`).
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: screen titles (`"Add Transaction"`, `"Snap Travel Receipt"`), placeholder hints,
+ *   travel expense chip labels (`"Gas"`, `"Airfare"`, etc.), and spacing (`18.dp`, `14.dp`).
+ * - Leave alone: the `rememberLauncherForActivityResult` camera/gallery contracts, the regex on the
+ *   amount field (`^\\d*\\.?\\d{0,2}$`), and the parameter order passed to `onSaveTransaction(...)`.
+ */
 package com.example.financehome.ui.transactions
 
 import android.net.Uri
@@ -43,6 +62,19 @@ import java.text.NumberFormat
 import java.util.Locale
 import java.util.UUID
 
+/**
+ * Full-screen form for adding a new transaction with optional receipt OCR, Bill/Debt linking,
+ * and Work Travel tagging.
+ *
+ * @param onDismiss Closes this screen without saving.
+ * @param onSaveTransaction Callback invoked with all form fields when the user taps Save.
+ * @param bills Registered Bills the user can tag this transaction to.
+ * @param debts Registered Debts the user can tag this transaction to.
+ * @param initialIsReimbursable When `true`, pre-opens the form in "Snap Travel Receipt" mode.
+ * @param onCreateCaptureUri Creates a temporary file + URI so the Android camera can save a photo.
+ * @param onSavePickedUri Copies a gallery photo into private app storage.
+ * @param onScanReceipt Runs ML Kit OCR on a saved photo URI and returns parsed merchant/total/items.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AddTransactionScreen(
@@ -65,6 +97,8 @@ fun AddTransactionScreen(
     ) -> Unit,
     bills: List<Bill> = emptyList(),
     debts: List<Debt> = emptyList(),
+    availableCategories: List<String> = PREDEFINED_CATEGORIES,
+    onAddCustomCategory: ((name: String, icon: String, defaultIsDiscretionary: Boolean) -> Unit)? = null,
     initialIsReimbursable: Boolean = false,
     initialTripName: String = "",
     availableTripNames: List<String> = emptyList(),
@@ -75,6 +109,7 @@ fun AddTransactionScreen(
     onScanReceipt: (suspend (String) -> ParsedReceipt)? = null,
     modifier: Modifier = Modifier
 ) {
+    // `remember { mutableStateOf(...) }` keeps what the user typed in memory while the screen is open.
     var amountText by remember { mutableStateOf("") }
     var merchantText by remember { mutableStateOf("") }
     var selectedType by remember { mutableStateOf(TransactionType.DEBIT) }
@@ -105,11 +140,13 @@ fun AddTransactionScreen(
     var pendingReceiptItems by remember { mutableStateOf<List<ReceiptItem>>(emptyList()) }
     var isScanning by remember { mutableStateOf(false) }
     var showZoomImage by remember { mutableStateOf(false) }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
     var tempCameraFileUri by remember { mutableStateOf<String?>(null) }
 
     val coroutineScope = rememberCoroutineScope()
     val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)
 
+    // Sends the captured/picked photo to ML Kit OCR in the background and pre-fills merchant, total, category, and line items.
     fun processReceipt(uriStr: String) {
         if (onScanReceipt == null) return
         coroutineScope.launch {
@@ -157,6 +194,7 @@ fun AddTransactionScreen(
         }
     }
 
+    // Android system launcher for taking a photo with the phone camera.
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
@@ -165,6 +203,7 @@ fun AddTransactionScreen(
         }
     }
 
+    // Android system launcher for picking an existing image from the photo gallery.
     val galleryLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
@@ -176,6 +215,7 @@ fun AddTransactionScreen(
         }
     }
 
+    // Creates a temp file URI and opens the camera app.
     fun launchCamera() {
         if (onCreateCaptureUri != null) {
             val (file, contentUri) = onCreateCaptureUri()
@@ -184,16 +224,19 @@ fun AddTransactionScreen(
         }
     }
 
+    // Opens the Android photo picker filtered to images only.
     fun launchGallery() {
         galleryLauncher.launch(
             PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
         )
     }
 
+    // Save button stays disabled until a positive number and a non-blank merchant are entered.
     val isValid = amountText.toDoubleOrNull() != null &&
             (amountText.toDoubleOrNull() ?: 0.0) > 0.0 &&
             merchantText.isNotBlank()
 
+    // Packages all form fields, sends them to the caller (`TransactionsViewModel`), and closes this screen.
     fun submitTransaction() {
         val amount = amountText.toDoubleOrNull() ?: return
         onSaveTransaction(
@@ -674,14 +717,44 @@ fun AddTransactionScreen(
                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                 )
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(PREDEFINED_CATEGORIES) { cat ->
+                    items(availableCategories) { cat ->
                         FilterChip(
                             selected = selectedCategory == cat,
                             onClick = { selectedCategory = cat },
                             label = { Text(cat) }
                         )
                     }
+                    if (onAddCustomCategory != null) {
+                        item {
+                            AssistChip(
+                                onClick = { showAddCategoryDialog = true },
+                                label = { Text("+ Custom") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Add Custom Category",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            )
+                        }
+                    }
                 }
+            }
+
+            if (showAddCategoryDialog && onAddCustomCategory != null) {
+                AddCustomCategoryDialog(
+                    existingCategoryNames = availableCategories,
+                    onDismiss = { showAddCategoryDialog = false },
+                    onConfirm = { name, icon, defaultDisc ->
+                        onAddCustomCategory(name, icon, defaultDisc)
+                        selectedCategory = name
+                        if (!isReimbursable) {
+                            isDiscretionary = defaultDisc
+                        }
+                        showAddCategoryDialog = false
+                    }
+                )
             }
 
             // Discretionary toggle (only for Debit)

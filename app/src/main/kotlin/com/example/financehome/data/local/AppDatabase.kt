@@ -1,3 +1,36 @@
+/**
+ * ============================================================================
+ * PLAIN-ENGLISH OVERVIEW: AppDatabase.kt
+ * ============================================================================
+ * (a) What this file is:
+ *     The central vault ("Room Database") for all data saved locally on the
+ *     user's phone (`financehome.db`). It lists every `@Entity` spreadsheet
+ *     table, hands out every `@Dao` librarian, and—most importantly—contains
+ *     step-by-step "Migrations" (`MIGRATION_1_2` up to `MIGRATION_18_19`).
+ *
+ *     How do Migrations safely upgrade phone data without deleting user records?
+ *     Imagine you already have version 5 of this app installed with 500 saved
+ *     transactions, and you install an update to version 19. Without migrations,
+ *     Android would either crash or wipe the old database clean! Instead, Room
+ *     looks at the version number saved on the phone (e.g., 5) and runs every
+ *     migration step in order (`5->6`, `6->7`, ..., `18->19`). Each migration
+ *     uses SQL commands like `ALTER TABLE ... ADD COLUMN` or `CREATE TABLE IF
+ *     NOT EXISTS` to gently add new columns/tables while keeping 100% of the
+ *     user's existing rows intact.
+ *
+ * (b) How it connects to the rest of the app:
+ *     Every ViewModel, background service, and backup tool calls
+ *     `AppDatabase.getDatabase(context)` to get the single shared database
+ *     connection, then asks for the DAO it needs (e.g., `db.transactionDao()`).
+ *
+ * (c) What is safe for a beginner to edit vs. leave alone:
+ *     - Safe to edit: Comments only.
+ *     - Leave alone: `version = 19`, `DATABASE_NAME`, the `entities` list,
+ *       every `MIGRATION_X_Y` SQL statement, and `.addMigrations(...)`.
+ *       Even a tiny typo in a migration SQL string or version number can
+ *       prevent existing users from opening the app after an update!
+ * ============================================================================
+ */
 package com.example.financehome.data.local
 
 import android.content.Context
@@ -11,6 +44,14 @@ import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.MarketPrice
 import com.example.financehome.data.model.Transaction
 
+/**
+ * Main Room database definition for FinanceHome.
+ *
+ * - `entities`: Complete list of all 16 database tables (`@Entity` classes) stored inside `financehome.db`.
+ * - `version = 19`: Current schema version number; must be bumped by +1 whenever any table or column changes.
+ * - `exportSchema = false`: Skips writing JSON schema history files during compilation.
+ * - `@TypeConverters(Converters::class)`: Attaches [Converters] so enums and dates save cleanly as text.
+ */
 @Database(
     entities = [
         Transaction::class,
@@ -30,30 +71,61 @@ import com.example.financehome.data.model.Transaction
         com.example.financehome.data.model.TimePunchEntity::class,
         com.example.financehome.data.model.PayPeriodWageEntity::class
     ],
-    version = 19,
+    version = 20,
     exportSchema = false
 )
 @TypeConverters(Converters::class)
 abstract class AppDatabase : RoomDatabase() {
 
+    // ── DAO Accessors (Room generates the bodies of these automatically) ───────
+
+    /** Returns the librarian for spending/income transactions. */
     abstract fun transactionDao(): TransactionDao
+
+    /** Returns the librarian for credit cards, loans, and mortgages. */
     abstract fun debtDao(): DebtDao
+
+    /** Returns the librarian for cached stock/ETF closing prices. */
     abstract fun marketPriceDao(): MarketPriceDao
+
+    /** Returns the librarian for keyword auto-categorization rules. */
     abstract fun categoryRuleDao(): CategoryRuleDao
+
+    /** Returns the librarian for recurring fixed bills. */
     abstract fun billDao(): BillDao
+
+    /** Returns the librarian for stock/ETF holdings and trades. */
     abstract fun portfolioDao(): PortfolioDao
+
+    /** Returns the librarian for itemized store receipt lines. */
     abstract fun receiptDao(): ReceiptDao
+
+    /** Returns the librarian for individual scheduled bill due dates. */
     abstract fun billOccurrenceDao(): BillOccurrenceDao
+
+    /** Returns the librarian for remembered merchant-to-bill pairings. */
     abstract fun merchantBillRuleDao(): MerchantBillRuleDao
+
+    /** Returns the librarian for unmatched banking notifications awaiting review. */
     abstract fun unrecognizedNotificationDao(): UnrecognizedNotificationDao
+
+    /** Returns the librarian for travel weeks, reimbursable expenses, and travel vault cards. */
     abstract fun travelDao(): TravelDao
+
+    /** Returns the librarian for time-clock punches and pay-period wage settings. */
     abstract fun wageDao(): WageDao
 
     companion object {
+        /** File name of the SQLite database stored inside the app's private phone folder. */
         const val DATABASE_NAME = "financehome.db"
 
+        /**
+         * v1 -> v2: Adds the `category_rules` table so users can save custom
+         * keyword auto-categorization rules without losing existing transactions.
+         */
         val MIGRATION_1_2 = object : androidx.room.migration.Migration(1, 2) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                // Create the new category_rules table only if it doesn't already exist.
                 db.execSQL("""
                     CREATE TABLE IF NOT EXISTS `category_rules` (
                         `id` TEXT NOT NULL,
@@ -67,6 +139,9 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v2 -> v3: Adds the `bills` table for recurring fixed bills.
+         */
         val MIGRATION_2_3 = object : androidx.room.migration.Migration(2, 3) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("""
@@ -89,6 +164,10 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v3 -> v4: Adds monthly due-date and paid-status columns to existing `debts` rows.
+         * `DEFAULT 15` and `DEFAULT 0` safely fill in values for already-saved debts.
+         */
         val MIGRATION_3_4 = object : androidx.room.migration.Migration(3, 4) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE debts ADD COLUMN dueDayOfMonth INTEGER NOT NULL DEFAULT 15")
@@ -97,6 +176,9 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v4 -> v5: Adds `portfolio_holdings` and `portfolio_trades` tables for investment tracking.
+         */
         val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("""
@@ -127,6 +209,11 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v5 -> v6: Adds receipt photo/itemized columns to `transactions` and creates
+         * the `receipt_items` table (linked to `transactions` with `ON DELETE CASCADE`
+         * and a fast lookup index on `transactionId`).
+         */
         val MIGRATION_5_6 = object : androidx.room.migration.Migration(5, 6) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE transactions ADD COLUMN receiptImageUri TEXT")
@@ -149,12 +236,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v6 -> v7: Adds `noReceiptNeeded` column to `transactions` so users can dismiss
+         * missing-receipt reminders on small purchases.
+         */
         val MIGRATION_6_7 = object : androidx.room.migration.Migration(6, 7) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE transactions ADD COLUMN noReceiptNeeded INTEGER NOT NULL DEFAULT 0")
             }
         }
 
+        /**
+         * v7 -> v8: Adds `linkedBillId` and `linkedDebtId` columns to `transactions`
+         * so purchases can be linked directly to the bill or debt they paid.
+         */
         val MIGRATION_7_8 = object : androidx.room.migration.Migration(7, 8) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE transactions ADD COLUMN linkedBillId TEXT")
@@ -162,6 +257,10 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v8 -> v9: Adds recurrence (`MONTHLY`, `WEEKLY`, etc.) and exact epoch-day
+         * cycle tracking columns to `bills`.
+         */
         val MIGRATION_8_9 = object : androidx.room.migration.Migration(8, 9) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE bills ADD COLUMN recurrence TEXT NOT NULL DEFAULT 'MONTHLY'")
@@ -170,6 +269,10 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v9 -> v10: Creates `bill_occurrences` (per-date bill tracking) and
+         * `merchant_bill_rules` (remembered merchant-to-bill matches).
+         */
         val MIGRATION_9_10 = object : androidx.room.migration.Migration(9, 10) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("""
@@ -199,6 +302,10 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v10 -> v11: Adds exact cycle-tracking columns (`nextDueDateEpochDay`,
+         * `lastSettledDateEpochDay`) to `debts`, matching how bills track cycles.
+         */
         val MIGRATION_10_11 = object : androidx.room.migration.Migration(10, 11) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE debts ADD COLUMN nextDueDateEpochDay INTEGER NOT NULL DEFAULT 0")
@@ -206,6 +313,10 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v11 -> v12: Rebuilds `unrecognized_notifications` cleanly without old
+         * leftover indexes to match the updated [UnrecognizedNotification] entity.
+         */
         val MIGRATION_11_12 = object : androidx.room.migration.Migration(11, 12) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("DROP INDEX IF EXISTS `index_unrecognized_notifications_isResolved`")
@@ -227,6 +338,10 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v12 -> v13: Ensures `unrecognized_notifications` has the exact expected
+         * schema/indexes for users upgrading from v12.
+         */
         val MIGRATION_12_13 = object : androidx.room.migration.Migration(12, 13) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("DROP INDEX IF EXISTS `index_unrecognized_notifications_isResolved`")
@@ -248,6 +363,10 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Direct v11 -> v13 shortcut migration performing the same clean rebuild
+         * of `unrecognized_notifications` in a single step.
+         */
         val MIGRATION_11_13 = object : androidx.room.migration.Migration(11, 13) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("DROP INDEX IF EXISTS `index_unrecognized_notifications_isResolved`")
@@ -269,6 +388,11 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v13 -> v14: Adds the Travel & Per-Diem feature (`travel_weeks`,
+         * `refundable_expenses`, `travel_info_records`) and adds `isReimbursable`
+         * to `transactions`.
+         */
         val MIGRATION_13_14 = object : androidx.room.migration.Migration(13, 14) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE transactions ADD COLUMN isReimbursable INTEGER NOT NULL DEFAULT 0")
@@ -326,12 +450,20 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v14 -> v15: Connects `transactions` and `refundable_expenses` two ways
+         * (`reimbursementStatus`, `linkedTravelExpenseId`, `receiptImageUri`) and
+         * backfills existing linked rows so no data or receipt photos are lost.
+         */
         val MIGRATION_14_15 = object : androidx.room.migration.Migration(14, 15) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                // 1) Add new tracking & receipt columns.
                 db.execSQL("ALTER TABLE transactions ADD COLUMN reimbursementStatus TEXT NOT NULL DEFAULT 'NONE'")
                 db.execSQL("ALTER TABLE transactions ADD COLUMN linkedTravelExpenseId TEXT")
                 db.execSQL("ALTER TABLE refundable_expenses ADD COLUMN receiptImageUri TEXT")
+                // 2) Upgrade older reimbursable transactions from 'NONE' to 'PENDING'.
                 db.execSQL("UPDATE transactions SET reimbursementStatus = 'PENDING' WHERE isReimbursable = 1 AND reimbursementStatus = 'NONE'")
+                // 3) Copy matching travel expense IDs and statuses onto their linked transactions.
                 db.execSQL(
                     """
                     UPDATE transactions
@@ -354,6 +486,7 @@ abstract class AppDatabase : RoomDatabase() {
                     )
                     """.trimIndent()
                 )
+                // 4) Copy receipt photo URIs from linked transactions over to refundable expenses if missing.
                 db.execSQL(
                     """
                     UPDATE refundable_expenses
@@ -368,6 +501,10 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v15 -> v16: Adds the Time Clock & Paycheck Wage tables (`time_punches`,
+         * `pay_period_wages`) and links `travel_weeks` to a pay period start date.
+         */
         val MIGRATION_15_16 = object : androidx.room.migration.Migration(15, 16) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("""
@@ -415,6 +552,10 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v16 -> v17: Adds optional `yardNumber` and `tripName` fields across
+         * transactions, refundable expenses, and travel vault records.
+         */
         val MIGRATION_16_17 = object : androidx.room.migration.Migration(16, 17) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE transactions ADD COLUMN yardNumber TEXT")
@@ -424,6 +565,10 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v17 -> v18: Adds `isCatSupport` to `travel_weeks` and booking
+         * confirmation/ticket fields to `refundable_expenses`.
+         */
         val MIGRATION_17_18 = object : androidx.room.migration.Migration(17, 18) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE travel_weeks ADD COLUMN isCatSupport INTEGER NOT NULL DEFAULT 0")
@@ -432,6 +577,10 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v18 -> v19: Adds holiday and sick hour/pay columns to `time_punches`
+         * with safe `0.0` defaults for all existing shift rows.
+         */
         val MIGRATION_18_19 = object : androidx.room.migration.Migration(18, 19) {
             override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
                 db.execSQL("ALTER TABLE time_punches ADD COLUMN holidayHours REAL NOT NULL DEFAULT 0.0")
@@ -441,16 +590,37 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v19 -> v20: Adds auto-incrementing travel trip day columns (`autoIncrementDays`,
+         * `tripStartEpochDay`) to `travel_weeks` while keeping legacy rows unchanged (`0`).
+         */
+        val MIGRATION_19_20 = object : androidx.room.migration.Migration(19, 20) {
+            override fun migrate(db: androidx.sqlite.db.SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE travel_weeks ADD COLUMN autoIncrementDays INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE travel_weeks ADD COLUMN tripStartEpochDay INTEGER")
+            }
+        }
+
+        // Holds the single shared database instance for the entire running app.
+        // @Volatile ensures every background thread immediately sees the latest value.
         @Volatile
         private var INSTANCE: AppDatabase? = null
 
+        /**
+         * Returns the single shared [AppDatabase] instance for the app, creating
+         * it on first call and attaching all version migrations so existing user
+         * data is preserved across app updates.
+         */
         fun getDatabase(context: Context): AppDatabase {
+            // Fast check: if already created, return it right away; otherwise lock (synchronized)
+            // so two threads don't accidentally build two separate databases at the exact same instant.
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
                     context.applicationContext,
                     AppDatabase::class.java,
                     DATABASE_NAME
                 )
+                    // Register every migration step from v1 up to v19 so user records survive upgrades.
                     .addMigrations(
                         MIGRATION_1_2,
                         MIGRATION_2_3,
@@ -470,8 +640,10 @@ abstract class AppDatabase : RoomDatabase() {
                         MIGRATION_15_16,
                         MIGRATION_16_17,
                         MIGRATION_17_18,
-                        MIGRATION_18_19
+                        MIGRATION_18_19,
+                        MIGRATION_19_20
                     )
+                    // Only wipes data if someone deliberately downgrades to an older app version.
                     .fallbackToDestructiveMigrationOnDowngrade(true)
                     .build()
                 INSTANCE = instance
@@ -479,8 +651,13 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * Test-only helper that closes and clears the cached [INSTANCE] so
+         * automated tests can start with a fresh database (e.g., after restoring a backup).
+         */
         internal fun resetInstanceForTesting() {
             synchronized(this) {
+                // Close safely, ignoring any error if the database was already closed.
                 try {
                     INSTANCE?.close()
                 } catch (_: Exception) {

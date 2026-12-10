@@ -1,3 +1,26 @@
+/**
+ * WHAT THIS FILE IS:
+ * This file contains two main groups of Home Dashboard UI pieces:
+ *   1. Full-width standalone module cards (`CashBufferQuickCard`, `SafeToSpendHomeCard`,
+ *      `BillsThisCheckHomeCard`, `StockWatchlistHomeCard`, `ProjectedValuesHomeCard`,
+ *      `DebtFocusHomeCard`, `WorkTravelHomeCard`, `WorkTimeClockHomeCard`).
+ *   2. The Home customization & reordering tools (`HomeModulesCustomizeSheet` for adding/hiding
+ *      modules and pinning Android home-screen widgets, `detectModuleLongPress` for long-press
+ *      to enter reorder mode, and `ReorderableModuleContainer` for dragging cards up/down).
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - `DashboardScreen.kt` uses `HomeModulesCustomizeSheet`, `ReorderableModuleContainer`, and
+ *   `detectModuleLongPress` directly on the Home tab, and forwards taps via `DashboardUiEvent`.
+ * - The widget pinning section in `HomeModulesCustomizeSheet` connects to Android's
+ *   `AppWidgetManager` and the app's widget classes in `com.example.financehome.widget.*`.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to edit: Card titles, button labels, corner radii (`18.dp`), spacing (`dp`), and widget
+ *   descriptions.
+ * - Leave alone: `pointerInput` / `awaitEachGesture` / `detectVerticalDragGestures` touch math
+ *   in `detectModuleLongPress` and `ReorderableModuleContainer`, plus the `Build.VERSION.SDK_INT`
+ *   widget-pinning compatibility checks.
+ */
 package com.example.financehome.ui.dashboard
 
 import androidx.compose.foundation.BorderStroke
@@ -59,6 +82,10 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/**
+ * Full-width card showing your live checking cash buffer (`bufferState.liveBalance`), the last
+ * reconciled baseline, net change since then, and quick "Reconcile" / "Log" buttons.
+ */
 @Composable
 fun CashBufferQuickCard(
     bufferState: LiveCashBufferState,
@@ -159,6 +186,11 @@ fun CashBufferQuickCard(
     }
 }
 
+/**
+ * Full-width Daily Safe-to-Spend card showing remaining discretionary budget for this paycheck,
+ * daily spending pace, days until payday, a progress bar, and optional Checking Cash + Month-End
+ * estimate columns at the bottom.
+ */
 @Composable
 fun SafeToSpendHomeCard(
     status: SafeToSpendStatus,
@@ -364,6 +396,10 @@ fun SafeToSpendHomeCard(
     }
 }
 
+/**
+ * Full-width card listing up to 3 scheduled bills/debt minimums due during the current paycheck
+ * window, each with a "Mark Paid" button or green "PAID" badge, plus a link to Cash Flow.
+ */
 @Composable
 fun BillsThisCheckHomeCard(
     state: BillsThisCheckState,
@@ -531,6 +567,10 @@ fun BillsThisCheckHomeCard(
     }
 }
 
+/**
+ * Full-width Stock Prices & Watchlist card featuring a horizontally scrolling `LazyRow` of
+ * ticker tiles, a Refresh button, and an Add Ticker popup dialog (`showAddTickerDialog`).
+ */
 @Composable
 fun StockWatchlistHomeCard(
     state: StockWatchlistState,
@@ -540,6 +580,7 @@ fun StockWatchlistHomeCard(
     onOpenInvest: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Controls whether the "Add Stock / ETF Ticker" AlertDialog is open on screen.
     var showAddTickerDialog by remember { mutableStateOf(false) }
 
     Card(
@@ -610,6 +651,7 @@ fun StockWatchlistHomeCard(
                 }
             }
 
+            // `LazyRow` scrolls stock ticker cards horizontally side-by-side.
             LazyRow(
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -691,6 +733,10 @@ fun StockWatchlistHomeCard(
     }
 }
 
+/**
+ * Full-width card showing Month-End Buffer, Monthly Surplus, and 5-Yr / 10-Yr projected wealth
+ * in a 2x2 grid of `ProjectionMiniTile` boxes.
+ */
 @Composable
 fun ProjectedValuesHomeCard(
     state: ProjectedValuesState,
@@ -778,6 +824,7 @@ fun ProjectedValuesHomeCard(
     }
 }
 
+/** Small rounded metric box used inside `ProjectedValuesHomeCard` (label above bold number). */
 @Composable
 private fun ProjectionMiniTile(
     label: String,
@@ -813,6 +860,10 @@ private fun ProjectionMiniTile(
     }
 }
 
+/**
+ * Full-width Debt Payoff Focus card showing total debt balance, combined minimum monthly
+ * payments, and the highest-APR debt target to pay off first.
+ */
 @Composable
 fun DebtFocusHomeCard(
     debts: List<Debt>,
@@ -879,6 +930,10 @@ fun DebtFocusHomeCard(
     }
 }
 
+/**
+ * Full-width Work Travel & Per Diem card showing days out, per-diem/bonus earnings, refundable
+ * expenses due, an expandable "Pinned Vault Codes" drawer with one-tap Copy, and a "Snap Receipt" button.
+ */
 @Composable
 fun WorkTravelHomeCard(
     summary: TravelDashboardSummary,
@@ -1050,6 +1105,10 @@ fun WorkTravelHomeCard(
     }
 }
 
+/**
+ * Full-width Work Time Clock card showing your current shift status, punch times, hours worked
+ * today and this cycle, synced W1/W2 target hours, a primary shift-punch button, and Reset Shift.
+ */
 @Composable
 fun WorkTimeClockHomeCard(
     state: HomeTimeClockState,
@@ -1206,6 +1265,13 @@ fun WorkTimeClockHomeCard(
     }
 }
 
+/**
+ * Slide-up `ModalBottomSheet` opened by tapping "Modules" on Home.
+ * Lets the user:
+ * - Reorder or hide active Home modules (`On Your Home Screen`).
+ * - Add hidden modules back (`Available to Add`).
+ * - Pin any of the 6 live Android home-screen widgets directly to their phone launcher.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeModulesCustomizeSheet(
@@ -1218,6 +1284,7 @@ fun HomeModulesCustomizeSheet(
     onDismiss: () -> Unit,
     onStartReorderMode: (() -> Unit)? = null
 ) {
+    // Only show modules in "Available to Add" that aren't already on the Home screen.
     val availableToAdd = HomeModuleType.entries.filterNot { activeModules.contains(it) }
 
     ModalBottomSheet(
@@ -1448,8 +1515,9 @@ fun HomeModulesCustomizeSheet(
 }
 
 /**
- * Detects a sustained finger hold on any module card (even when inner Cards or buttons handle taps)
- * without consuming short taps or vertical scroll gestures.
+ * Detects a sustained finger hold (~850ms) on the top header zone (`headerZonePx`) of any
+ * module card—even when inner Cards or buttons handle taps—without blocking normal short taps
+ * or vertical scrolling.
  */
 fun Modifier.detectModuleLongPress(
     enabled: Boolean,
@@ -1462,6 +1530,7 @@ fun Modifier.detectModuleLongPress(
         val longPressTimeoutMs = (viewConfiguration.longPressTimeoutMillis + 350L).coerceAtLeast(850L)
         awaitEachGesture {
             val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+            // Only trigger long-press reorder from the top header strip so inner content scrolls/taps cleanly.
             if (down.position.y > headerZonePx) return@awaitEachGesture
             var cancelled = false
             val expired = withTimeoutOrNull(longPressTimeoutMs) {
@@ -1472,6 +1541,7 @@ fun Modifier.detectModuleLongPress(
                         cancelled = true
                         break
                     }
+                    // If the user's finger moves farther than touchSlop, they are scrolling, not holding.
                     if ((change.position - down.position).getDistance() > touchSlop) {
                         cancelled = true
                         break
@@ -1485,6 +1555,12 @@ fun Modifier.detectModuleLongPress(
     }
 }
 
+/**
+ * Wrapper used around each module card on Home.
+ * - When `isReorderMode` is `false`, it simply listens for a long-press to enter reorder mode.
+ * - When `isReorderMode` is `true`, it draws a highlighted border and a top bar with a draggable
+ *   handle (`≡`), Up/Down arrow buttons, and a Hide (`X`) button.
+ */
 @Composable
 fun ReorderableModuleContainer(
     moduleType: HomeModuleType,

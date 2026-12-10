@@ -1,3 +1,27 @@
+/**
+ * WHAT THIS FILE IS:
+ * The main Settings tab UI. It organizes all configuration into clear cards:
+ * 1. **Notification Health & Status**: Checks Android permissions (`POST_NOTIFICATIONS` and
+ *    Notification Listener Access), lets you reconnect the listener, and opens `MonitoredAppsDialog`
+ *    and `SpendingThresholdDialog`.
+ * 2. **Rules & Financial Profile**: Opens `ManageRulesScreen` and the Onboarding setup questionnaire.
+ * 3. **Cloud Sync & Backups**: Toggles Firebase Firestore sync, exports/restores full JSON snapshots
+ *    via `DataBackupManager`, imports bank CSVs (`CsvImportScreen`), and exports CSVs.
+ * 4. **App Updates**: Shows current version, auto-check toggle, update source repo/URL, and opens `UpdateDialog`.
+ * 5. **Developer & Diagnostics**: Collapsible simulators, live Notification Parser Sandbox, and recent logs.
+ * 6. **Danger Zone**: "Backup & Reset" or "Wipe Without Backup" to reset all app data cleanly.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Collects `uiState` from `SettingsViewModel` and sends every user tap as a `SettingsUiEvent`.
+ * - Uses `DisposableEffect(lifecycleOwner)` to refresh permission status automatically whenever you
+ *   return from Android's system Settings screen (`ON_RESUME`).
+ * - Uses Android's `FileProvider` in `shareCsvFile` / `shareJsonFile` to safely share exported files.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: card titles, descriptions, button labels, and spacing (`16.dp`, `18.dp`).
+ * - Leave alone: the Android `Settings.ACTION_*` intents, `FileProvider` authority (`packageName.fileprovider`),
+ *   and `viewModel.onEvent(...)` event dispatches.
+ */
 package com.example.financehome.ui.settings
 
 import android.content.Intent
@@ -33,6 +57,10 @@ import java.io.File
 import java.text.NumberFormat
 import java.util.Locale
 
+/**
+ * Main Settings screen composable hosting permissions, monitored apps, spending alerts,
+ * backup/restore, CSV import/export, app updates, developer sandbox, and data reset.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
@@ -64,6 +92,7 @@ fun SettingsScreen(
     val spendingAlertConfig = uiState.spendingAlertConfig
     val simulationFeedback = uiState.simulationFeedback
 
+    // Local dialog visibility & text-input state remembered while SettingsScreen stays on screen.
     var showCloudSyncDialog by remember { mutableStateOf(false) }
     var showEditRepoDialog by remember { mutableStateOf(false) }
     var showCustomSimulatorDialog by remember { mutableStateOf(false) }
@@ -83,6 +112,7 @@ fun SettingsScreen(
     var showResetDialog by remember { mutableStateOf(false) }
     var showSandboxDialog by remember { mutableStateOf(false) }
 
+    // Android file picker for selecting a `.json` backup file to restore into Room.
     val restoreLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.GetContent()
     ) { uri: Uri? ->
@@ -95,6 +125,8 @@ fun SettingsScreen(
         }
     }
 
+    // Whenever the user returns to this screen (e.g. after toggling Notification Access in Android Settings),
+    // reload settings and re-check permissions automatically.
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -1217,6 +1249,10 @@ fun SettingsScreen(
     }
 }
 
+/**
+ * Opens the Android share sheet so the user can save or send an exported `.csv` transactions file.
+ * Uses `FileProvider` for secure file URI sharing, falling back to plain text if needed.
+ */
 fun shareCsvFile(context: android.content.Context, file: File) {
     try {
         val uri: Uri = FileProvider.getUriForFile(
@@ -1239,6 +1275,10 @@ fun shareCsvFile(context: android.content.Context, file: File) {
     }
 }
 
+/**
+ * Opens the Android share sheet so the user can save or send a full `.json` app backup file.
+ * Uses `FileProvider` for secure file URI sharing, falling back to plain text if needed.
+ */
 fun shareJsonFile(context: android.content.Context, file: File) {
     try {
         val uri: Uri = FileProvider.getUriForFile(

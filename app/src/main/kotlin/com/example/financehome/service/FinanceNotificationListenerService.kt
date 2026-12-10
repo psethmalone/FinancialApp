@@ -1,3 +1,42 @@
+/**
+ * ============================================================================
+ * FILE: FinanceNotificationListenerService.kt
+ * ============================================================================
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * Think of this file as a silent background "ear" for your phone. Once you turn
+ * on Notification Access in Android Settings, Android automatically wakes this
+ * service up whenever a notification arrives on your lock screen or status bar.
+ * It checks whether that notification came from a bank, card, Cash App,
+ * brokerage, or bank SMS alert, turns it into a saved transaction or stock
+ * trade, and warns you if you are running low on your safe-to-spend cushion.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - NotificationFilterRepository: Checks which apps and SMS alerts you chose
+ *   to monitor in Settings.
+ * - NotificationParser: Uses text pattern matching (regex) to pull out the
+ *   dollar amount, store name, or stock trade details.
+ * - AppDatabase (Room) & AutoCategorizer: Saves new transactions to your phone's
+ *   local database and guesses a spending category (like Groceries or Fuel).
+ * - BillRepository & DebtRepository: Checks if a charge paid one of your
+ *   recurring bills or debts so it gets marked paid automatically.
+ * - UnrecognizedNotificationRepository & NotificationLogRepository: Keeps a
+ *   diagnostic log so you can inspect skipped or unrecognized bank alerts.
+ * - WidgetUpdateHelper: Tells your home-screen widgets to redraw with fresh
+ *   balances right after a purchase is saved.
+ * - SpendingAlertManager: Calculates your remaining Safe-to-Spend balance and
+ *   posts a push alert if your paycheck cushion is low or depleted.
+ *
+ * WHAT IS SAFE FOR A BEGINNER TO EDIT VS. LEAVE ALONE:
+ * - SAFE TO EDIT: The 30-second duplicate window (`deduplicationWindowMs`),
+ *   the 10-day bill/debt matching window (`10L` / `<= 10`), the fallback
+ *   financial app keywords (`"bank"`, `"chase"`, etc.), and the wording of the
+ *   receipt reminder notification in `showReceiptPromptNotification`.
+ * - LEAVE ALONE: The `NotificationListenerService` class setup, Hilt
+ *   `@EntryPoint` wiring, `FLAG_GROUP_SUMMARY` filter, `PendingIntent` flags,
+ *   and `goAsync`/background coroutine setup — changing those can cause Android
+ *   to stop delivering notifications or crash in the background.
+ * ============================================================================
+ */
 package com.example.financehome.service
 
 import android.app.Notification
@@ -41,8 +80,18 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
+/**
+ * Android's built-in NotificationListenerService subclass that stays connected
+ * in the background and receives every posted status-bar notification.
+ */
 class FinanceNotificationListenerService : NotificationListenerService() {
 
+    /**
+     * Hilt "EntryPoint" bridge used by background services.
+     * Because Android (not our app's UI) creates this service, normal constructor
+     * injection doesn't run here — this interface lets the service ask Hilt for
+     * our repositories and alert manager safely.
+     */
     @EntryPoint
     @InstallIn(SingletonComponent::class)
     interface ServiceEntryPoint {
@@ -55,25 +104,40 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         fun debtRepository(): com.example.financehome.data.repository.DebtRepository
     }
 
+    // SupervisorJob ensures one failed notification save doesn't crash future notifications
     private val serviceJob = SupervisorJob()
+    // Dispatchers.IO runs database and repository work on a background I/O thread so the UI stays smooth
     private val serviceScope = CoroutineScope(Dispatchers.IO + serviceJob)
+    // Pure-Kotlin text parser that extracts amounts, merchants, and trades from notification text
     private val parser = NotificationParser()
+    // Wait window (30,000 ms = 30 seconds) used to ignore duplicate alerts for the same charge
     private val deduplicationWindowMs = 30_000L   // 30 seconds
 
+    /**
+     * Shared constants and connection state visible to the rest of the app
+     * (for example, Settings watches `isConnected` to show whether Android is listening).
+     */
     companion object {
         private const val TAG = "FinanceNotification"
+        // MutableStateFlow holds a live boolean that pushes updates whenever the service connects/disconnects
         private val _isConnected = MutableStateFlow(false)
+        // Read-only StateFlow exposed to screens so they can observe connection status safely
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
 
         /**
          * Requests a listener rebind only when OS listener permission is granted and the
          * service is not already actively connected, avoiding disruptive PackageManager toggles.
+         * Callers (like MainActivity or Settings) use this to nudge Android to reconnect
+         * if the OS temporarily unbound the listener in the background.
          */
         fun rebindService(context: Context) {
+            // Skip if we are already actively connected
             if (_isConnected.value) return
+            // Check Android's list of apps granted Notification Access permission
             val enabledPackages = NotificationManagerCompat.getEnabledListenerPackages(context)
             if (!enabledPackages.contains(context.packageName)) return
             val componentName = ComponentName(context, FinanceNotificationListenerService::class.java)
+            // On Android 7.0+ (API N), ask the OS cleanly to rebind this service
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 try {
                     requestRebind(componentName)
@@ -83,6 +147,7 @@ class FinanceNotificationListenerService : NotificationListenerService() {
                     Log.w(TAG, "requestRebind failed, falling back to component toggle", e)
                 }
             }
+            // Fallback for older Android versions: briefly disable then re-enable the service component
             try {
                 val pm = context.packageManager
                 pm.setComponentEnabledSetting(
@@ -101,6 +166,10 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    /**
+     * Called automatically by Android when the OS successfully binds to this listener.
+     * Updates live `isConnected` state and records a CONNECTED event in diagnostics.
+     */
     override fun onListenerConnected() {
         super.onListenerConnected()
         _isConnected.value = true
@@ -113,6 +182,10 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         )
     }
 
+    /**
+     * Called automatically by Android if the OS disconnects this listener (e.g., low memory
+     * or system restart). Marks `isConnected` false, logs the event, and asks Android to rebind.
+     */
     override fun onListenerDisconnected() {
         super.onListenerDisconnected()
         _isConnected.value = false
@@ -132,6 +205,10 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    /**
+     * Helper that fetches our Hilt ServiceEntryPoint from the Application context.
+     * Returns null instead of crashing if the app isn't fully initialized yet.
+     */
     private fun getEntryPoint(): ServiceEntryPoint? {
         return try {
             EntryPointAccessors.fromApplication(
@@ -144,21 +221,41 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         }
     }
 
+    /**
+     * Called when Android shuts down this service. Cancels any pending background jobs
+     * so we don't leak memory or keep running work after shutdown.
+     */
     override fun onDestroy() {
         super.onDestroy()
         _isConnected.value = false
         serviceScope.cancel()
     }
 
+    /**
+     * Called by Android every time ANY app posts a new notification to the status bar.
+     *
+     * @param sbn StatusBarNotification wrapper containing the sender app's package name
+     *            (like "com.chase.sig.android") and the notification text fields.
+     *
+     * Step-by-step flow:
+     * 0. Ignore Android "group summary" headers (folder headers for bundled alerts).
+     * 1. Check NotificationFilterRepository so we only inspect apps/SMS you opted into.
+     * 2. Ask NotificationParser if it's a brokerage trade (like Fidelity Buy/Sell).
+     * 3. Otherwise ask NotificationParser for a bank/card transaction; if unrecognized
+     *    but looks financial, queue it for review in the Unrecognized Inbox.
+     * 4. Hand recognized transactions off to `persistIfNotDuplicate` on a background thread.
+     */
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
         val notification = sbn.notification ?: return
+        // Android posts a "group summary" wrapper when an app bundles 2+ alerts (e.g. "2 new messages").
+        // Ignoring FLAG_GROUP_SUMMARY stops us from parsing a vague header or double-counting.
         if ((notification.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return
 
         val packageName = sbn.packageName ?: return
         val extras = notification.extras ?: return
 
-        // Extract using CharSequence to prevent nulls from styled SpannableStrings
+        // Extract using CharSequence to prevent nulls from styled SpannableStrings (bold/colored text)
         val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
@@ -198,6 +295,7 @@ class FinanceNotificationListenerService : NotificationListenerService() {
             }
 
             // If it's an SMS/text messaging app, apply smart bank text filtering
+            // so personal texts from friends ("I owe you $10") are ignored unless they contain bank keywords.
             if (isSms) {
                 if (!config.isSmsEnabled) return
 
@@ -218,7 +316,7 @@ class FinanceNotificationListenerService : NotificationListenerService() {
             }
         }
 
-        // 1. Check for Fidelity / Brokerage trade execution alerts
+        // 1. Check for Fidelity / Brokerage trade execution alerts first
         val brokerageTrade = parser.parseBrokerageTrade(packageName, title, text, bigText, subText)
         if (brokerageTrade != null) {
             logRepo?.logEvent(
@@ -227,6 +325,7 @@ class FinanceNotificationListenerService : NotificationListenerService() {
                 status = "Parsed Fidelity/Brokerage Trade",
                 isSuccess = true
             )
+            // Launch background coroutine to save the stock/ETF trade into PortfolioRepository
             serviceScope.launch {
                 try {
                     val entryPoint = EntryPointAccessors.fromApplication(
@@ -246,6 +345,7 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         val combinedSummary = listOfNotNull(title, text, bigText).filter { it.isNotBlank() }.joinToString(" - ")
 
         if (parsed == null) {
+            // Even if no regex pattern matched, check if this looks like a money app or contains "$"
             val isFinancialApp = packageName.contains("cash", ignoreCase = true) ||
                 packageName.contains("ally", ignoreCase = true) ||
                 packageName.contains("bank", ignoreCase = true) ||
@@ -264,6 +364,7 @@ class FinanceNotificationListenerService : NotificationListenerService() {
                     status = "Unrecognized Notification Queued",
                     isSuccess = false
                 )
+                // Save to UnrecognizedNotificationRepository so you can review and teach the app later
                 serviceScope.launch {
                     try {
                         val entry = getEntryPoint()
@@ -284,11 +385,23 @@ class FinanceNotificationListenerService : NotificationListenerService() {
             return
         }
 
+        // Hand off the parsed transaction to our background coroutine to check duplicates & save
         serviceScope.launch {
             persistIfNotDuplicate(parsed, packageName, logRepo)
         }
     }
 
+    /**
+     * Saves a parsed bank/card transaction to the local Room database if the exact same
+     * amount + merchant hasn't already been saved in the last 30 seconds.
+     *
+     * Marked `suspend` so it can pause cleanly while waiting on database queries without
+     * blocking Android's main thread.
+     *
+     * Also checks if this merchant matches one of your saved recurring Bills or Debts:
+     * if so, it marks that bill/debt paid and flags `isDiscretionary = false` so your
+     * Safe-to-Spend paycheck cushion isn't double-subtracted.
+     */
     private suspend fun persistIfNotDuplicate(
         parsed: ParsedTransaction,
         packageName: String,
@@ -301,6 +414,7 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         val nowMs = System.currentTimeMillis()
         val windowStart = nowMs - deduplicationWindowMs
 
+        // Query Room database to see if this same amount + merchant arrived in the last 30s
         val isDuplicate = transactionDao.existsRecentTransaction(
             amount = parsed.amount,
             merchant = parsed.merchant,
@@ -331,9 +445,11 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         var matchedDebtId: String? = null
         var isDiscretionary = match.isDiscretionary
 
+        // Check if this merchant has a saved Merchant-to-Bill or Merchant-to-Debt rule
         val matchedRule = if (billRepo != null) {
             billRepo.findMatchingRule(parsed.merchant)
         } else {
+            // Fallback: look up rules directly from Room DAO if Hilt repository isn't ready
             val normalizedMerchant = com.example.financehome.domain.MerchantNormalizer.normalize(parsed.merchant)
             val rules = db.merchantBillRuleDao().getAllRulesList()
             rules.firstOrNull { it.normalizedMerchant == normalizedMerchant }
@@ -342,6 +458,7 @@ class FinanceNotificationListenerService : NotificationListenerService() {
 
         if (matchedRule != null) {
             if (!matchedRule.isDebt) {
+                // Rule points to a recurring Bill: try to settle its nearest due occurrence
                 val settledPair = billRepo?.matchAndSettleOccurrence(
                     merchant = parsed.merchant,
                     txAmount = parsed.amount,
@@ -352,6 +469,7 @@ class FinanceNotificationListenerService : NotificationListenerService() {
                     matchedBillId = settledPair.first.id
                     isDiscretionary = false
                 } else if (billRepo == null) {
+                    // Direct DAO fallback if repository is unavailable: settle bill within +-10 days
                     val bill = db.billDao().getBillById(matchedRule.billId)
                     val nearestDueDate = bill?.findNearestDueDate(txDate, maxWindowDays = 10L)
                     if (bill != null && nearestDueDate != null) {
@@ -382,8 +500,10 @@ class FinanceNotificationListenerService : NotificationListenerService() {
                     }
                 }
             } else {
+                // Rule points to a Debt (like a credit card or loan payment): reduce its balance
                 val debt = debtRepo?.getDebtById(matchedRule.billId) ?: db.debtDao().getDebtById(matchedRule.billId)
                 if (debt != null) {
+                    // Check last month, this month, and next month to find the closest due date
                     val candidateMonths = listOf(
                         YearMonth.from(txDate).minusMonths(1),
                         YearMonth.from(txDate),
@@ -398,6 +518,7 @@ class FinanceNotificationListenerService : NotificationListenerService() {
                     } else if (debtRepo != null) {
                         debtRepo.payDebt(debt.id, parsed.amount, currentDate = txDate)
                     } else {
+                        // Direct DAO fallback to reduce debt balance and advance due date if within 10 days
                         val newBalance = maxOf(0.0, debt.currentBalance - parsed.amount)
                         val advancedDue = if (isWithin10Days) debt.advanceDueDate(nearestDue) else LocalDate.ofEpochDay(debt.nextDueDateEpochDay)
                         val isPaidThisMonth = (nearestDue.year == txDate.year && nearestDue.monthValue == txDate.monthValue) || debt.isPaidThisMonth
@@ -417,6 +538,7 @@ class FinanceNotificationListenerService : NotificationListenerService() {
             }
         }
 
+        // Build the Transaction record and insert it into Room storage
         val transaction = Transaction(
             id = txId,
             amount = parsed.amount,
@@ -435,7 +557,9 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         )
 
         transactionDao.insertTransaction(transaction)
+        // Tell all home-screen widgets to refresh with the new transaction
         com.example.financehome.widget.WidgetUpdateHelper.refreshAllWidgets(applicationContext)
+        // For outgoing spending (DEBIT), post a Safe-to-Spend alert or fallback receipt prompt
         if (transaction.type == TransactionType.DEBIT) {
             val alertManager = getEntryPoint()?.spendingAlertManager()
             if (alertManager != null) {
@@ -454,10 +578,16 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         Log.i(TAG, "Successfully captured transaction: ${parsed.merchant} \$${parsed.amount}")
     }
 
+    /**
+     * Fallback notification shown when a new expense is captured but `SpendingAlertManager`
+     * isn't available. Tapping it uses a PendingIntent (delayed launch ticket) to open
+     * MainActivity directly onto the camera receipt scanner for this transaction.
+     */
     private fun showReceiptPromptNotification(transaction: Transaction) {
         val channelId = "receipt_prompts"
         val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
 
+        // Android 8.0+ requires registering a NotificationChannel before showing notifications
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
                 channelId,
@@ -469,11 +599,13 @@ class FinanceNotificationListenerService : NotificationListenerService() {
             manager.createNotificationChannel(channel)
         }
 
+        // Intent telling MainActivity which transaction ID to attach a receipt photo to
         val intent = Intent(applicationContext, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_TRANSACTION_ID, transaction.id)
             putExtra(MainActivity.EXTRA_OPEN_RECEIPT_CAPTURE, true)
         }
+        // PendingIntent hands Android permission to fire our Intent later when the user taps
         val pendingIntent = PendingIntent.getActivity(
             applicationContext,
             transaction.id.hashCode(),

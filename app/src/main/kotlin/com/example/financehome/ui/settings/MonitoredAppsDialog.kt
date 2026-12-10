@@ -1,3 +1,23 @@
+/**
+ * WHAT THIS FILE IS:
+ * The "Monitored Apps & SMS" pop-up dialog opened from Settings. It has two tabs:
+ * 1. **Apps**: Check/uncheck popular bank & payment apps (or add a custom Android package name like
+ *    `com.mybank.app`) whose notifications FinanceHome is allowed to read.
+ * 2. **SMS Rules**: Enable/disable text-message bank alerts, require a `$` sign, and manage the
+ *    whitelist of bank sender names/keywords so personal texts from friends are never logged.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Opened by `SettingsScreen.kt`, which passes the current `NotificationFilterConfig` from
+ *   `SettingsViewModel` (`NotificationFilterRepository`) and forwards every toggle/chip change
+ *   as a `SettingsUiEvent`.
+ * - Reads `NotificationFilterRepository.POPULAR_APPS` to show built-in bank/SMS app rows.
+ * - `FinanceNotificationListenerService` checks this saved config before parsing any notification.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: dialog titles, helper copy, placeholder hints, and tab names.
+ * - Leave alone: the callback parameters (`onTogglePackage`, `onToggleSmsEnabled`, etc.) and
+ *   `NotificationFilterRepository.POPULAR_APPS` filtering logic.
+ */
 package com.example.financehome.ui.settings
 
 import androidx.compose.foundation.background
@@ -22,6 +42,18 @@ import androidx.compose.ui.window.DialogProperties
 import com.example.financehome.data.repository.NotificationFilterConfig
 import com.example.financehome.data.repository.NotificationFilterRepository
 
+/**
+ * Full-height custom dialog for choosing which bank apps and SMS keywords FinanceHome monitors.
+ *
+ * @param config Current saved notification filter settings from `NotificationFilterRepository`.
+ * @param onTogglePackage Turns monitoring on/off for a given Android package ID.
+ * @param onToggleSmsEnabled Turns SMS/text-message bank alert parsing on or off.
+ * @param onToggleRequireDollar Requires a `$` character before treating an SMS as a transaction.
+ * @param onAddKeyword Adds a bank sender/keyword to the SMS allow-list.
+ * @param onRemoveKeyword Removes an SMS keyword chip.
+ * @param onResetKeywords Restores the default list of bank SMS keywords.
+ * @param onAddCustomPackage Adds a user-typed Android package ID to the monitored set.
+ */
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MonitoredAppsDialog(
@@ -35,6 +67,7 @@ fun MonitoredAppsDialog(
     onResetKeywords: () -> Unit,
     onAddCustomPackage: (String) -> Unit
 ) {
+    // Temporary text-box values and active tab (0 = Apps, 1 = SMS Rules) kept while dialog is open.
     var newKeywordText by remember { mutableStateOf("") }
     var newPackageText by remember { mutableStateOf("") }
     var selectedSection by remember { mutableStateOf(0) } // 0 = Apps, 1 = SMS Rules

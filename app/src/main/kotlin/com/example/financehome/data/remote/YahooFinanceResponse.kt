@@ -1,3 +1,27 @@
+/**
+ * ============================================================================
+ * PLAIN-ENGLISH OVERVIEW: YahooFinanceResponse.kt
+ * ============================================================================
+ * (a) What this file is:
+ *     A nested set of data containers ("data classes") that mirror the exact
+ *     JSON structure returned by Yahoo Finance's web API. Think of it like a
+ *     Russian nesting doll: `YahooFinanceResponse` -> `YahooChart` ->
+ *     `YahooResult` -> `YahooMeta` & `YahooIndicators` -> `YahooQuote`.
+ *
+ * (b) How it connects to the rest of the app:
+ *     `YahooFinanceApi` asks the internet for stock data and receives raw text
+ *     in JSON format. Gson automatically translates that JSON into these classes
+ *     so the portfolio and market-price calculators can read closing prices,
+ *     live market prices, and any error messages safely.
+ *
+ * (c) What is safe for a beginner to edit vs. leave alone:
+ *     - Safe to edit: Comments only.
+ *     - Leave alone: All `@SerializedName("...")` annotations, property names,
+ *       and `?` (nullable) types—Yahoo sometimes omits fields or returns `null`
+ *       on market holidays, so making them non-null or renaming keys would
+ *       crash the app when parsing stock prices.
+ * ============================================================================
+ */
 package com.example.financehome.data.remote
 
 import com.google.gson.annotations.SerializedName
@@ -15,6 +39,7 @@ import com.google.gson.annotations.SerializedName
  * ```
  */
 data class YahooFinanceResponse(
+    // Holds the main "chart" section of Yahoo's response.
     @SerializedName("chart")
     val chart: YahooChart,
 )
@@ -50,6 +75,7 @@ data class YahooChart(
  * Index `i` in [timestamp] corresponds to index `i` in every quote array.
  */
 data class YahooResult(
+    // Summary metadata such as the current live price and ticker symbol. Defaults to null if missing.
     @SerializedName("meta")
     val meta: YahooMeta? = null,
 
@@ -60,10 +86,20 @@ data class YahooResult(
     @SerializedName("timestamp")
     val timestamp: List<Long>?,
 
+    // Holds the lists of daily/hourly stock prices (open, high, low, close, volume).
     @SerializedName("indicators")
     val indicators: YahooIndicators?,
 )
 
+/**
+ * Summary metadata about the stock symbol returned by Yahoo Finance.
+ *
+ * Fields:
+ * - [regularMarketPrice]: Most recent live or closing market price; defaults to `null`.
+ * - [chartPreviousClose]: Closing price from before the chart's requested start; defaults to `null`.
+ * - [previousClose]: Prior trading day's closing price; defaults to `null`.
+ * - [symbol]: Ticker symbol confirmed by Yahoo (e.g., `"AAPL"`); defaults to `null`.
+ */
 data class YahooMeta(
     @SerializedName("regularMarketPrice")
     val regularMarketPrice: Double? = null,
@@ -122,7 +158,7 @@ data class YahooQuote(
     @SerializedName("low")
     val low: List<Double?>?,
 
-    /** Volume for each candle. */
+    /** Volume (number of shares traded) for each candle. */
     @SerializedName("volume")
     val volume: List<Long?>?,
 )
@@ -132,7 +168,8 @@ data class YahooQuote(
 // ---------------------------------------------------------------------------
 
 /**
- * Application-level error returned by Yahoo Finance.
+ * Application-level error returned by Yahoo Finance when a ticker is invalid
+ * or data is unavailable.
  *
  * Example:
  * ```json
@@ -140,9 +177,11 @@ data class YahooQuote(
  * ```
  */
 data class YahooError(
+    // Short error label (e.g., "Not Found").
     @SerializedName("code")
     val code: String?,
 
+    // Detailed human-readable explanation from Yahoo's server.
     @SerializedName("description")
     val description: String?,
 )

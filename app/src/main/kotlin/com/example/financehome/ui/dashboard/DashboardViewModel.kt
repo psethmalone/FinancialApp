@@ -1,3 +1,32 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the "brain" (ViewModel) of the Home Dashboard screen. In MVVM, the ViewModel sits
+ * between your saved data (repositories + calculators) and the visual screen (`DashboardScreen`).
+ * It never draws pixels itself; instead, it crunches numbers in the background and hands the
+ * screen a single, ready-to-draw `DashboardUiState` snapshot.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Reads live data streams (`Flow`) from:
+ *   - `BillRepository` (checking balance, paycheck schedule, bills, paid occurrences)
+ *   - `DebtRepository` (debts & payments)
+ *   - `WageRepository` (hourly/salary settings & time clock punches)
+ *   - `TravelRepository` (work travel weeks, per diem, bonuses, refundable expenses, pinned vault codes)
+ *   - `TransactionRepository` & `ReceiptRepository` (card purchases, categories, scanned receipts)
+ *   - `PortfolioRepository` & `MarketDataRepository` (stock holdings & live quotes)
+ *   - `HomeModulesRepository`, `SpendingAlertRepository`, `AppUpdateRepository`
+ * - Feeds those inputs into domain calculators (`PaycheckCalculator`, `WageCalculator`,
+ *   `TravelCalculator`, `InvestmentProjector`, `CashBufferCalculator`, `AnalyticsEngine`).
+ * - Publishes the combined result via `uiState: StateFlow<DashboardUiState>`, which pushes live
+ *   updates to `DashboardScreen` whenever any database row or setting changes.
+ * - Receives button taps via `onEvent(DashboardUiEvent)` from `DashboardScreen`.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe for beginners to tweak carefully: `UPDATE_CHECK_THROTTLE_MILLIS` (how often updates check),
+ *   the default watchlist tickers `listOf("SPY", "VOO", "QQQ")`, or the `0.07` (7%) investment rate.
+ * - Leave alone: `@HiltViewModel` / `@Inject constructor(...)` (Android's dependency wiring),
+ *   `combine(...)` streams, `Dispatchers.IO` / `Dispatchers.Default` background threading, and
+ *   the snapshot data classes unless you also update `DashboardContract.kt` and the UI files.
+ */
 package com.example.financehome.ui.dashboard
 
 import android.net.Uri
@@ -81,6 +110,11 @@ import java.time.YearMonth
 import java.time.ZoneId
 import javax.inject.Inject
 
+/**
+ * ViewModel for the Home Dashboard.
+ * `@HiltViewModel` + `@Inject constructor(...)` tells Android's Hilt system to automatically
+ * supply all the repositories and managers listed below when the screen opens.
+ */
 @HiltViewModel
 class DashboardViewModel @Inject constructor(
     private val transactionRepo: TransactionRepository,
@@ -97,6 +131,8 @@ class DashboardViewModel @Inject constructor(
     private val travelRepo: TravelRepository
 ) : ViewModel() {
 
+    // Temporary UI state holders (`MutableStateFlow` = a live box whose value can change over time).
+    // Whenever any of these change, `uiState` automatically recalculates and updates the screen.
     private val isScanningReceipt = MutableStateFlow(false)
     private val availableUpdate = MutableStateFlow<AppUpdateInfo?>(null)
     private val downloadState = MutableStateFlow<DownloadState>(DownloadState.Idle)
@@ -115,9 +151,13 @@ class DashboardViewModel @Inject constructor(
     private var lastUpdateAttemptMillis: Long = 0L
 
     companion object {
+        // Wait at least 15 minutes (in milliseconds) between automatic GitHub update checks.
         private const val UPDATE_CHECK_THROTTLE_MILLIS = 15 * 60 * 1000L
     }
 
+    // Group 1 of live flows: Paycheck rules, Wage settings & punches, Alert thresholds,
+    // Checking balance, and Work Travel compensation. We combine them into one `PayCoreSnapshot`
+    // because Kotlin's `combine` works cleanest when related streams are bundled together.
     private val payCoreFlow = combine(
         billRepo.paycheckConfig,
         combine(wageRepo.wageConfig, wageRepo.allTimePunches) { wCfg, punches -> wCfg to punches },
@@ -129,6 +169,7 @@ class DashboardViewModel @Inject constructor(
     ) { pConfig, wagePair, alertCfg, cashBal, travelTriple ->
         val (wConfig, punches) = wagePair
         val (travelWeeks, travelPayConfig, refundableExpenses) = travelTriple
+        // Figure out the active pay cycle dates so TravelCalculator knows which travel weeks apply.
         val workPeriod = PaycheckCalculator.getActiveWorkPeriod(pConfig)
         val travelComp = TravelCalculator.calculatePayPeriodCompensation(
             weeks = travelWeeks,
@@ -149,6 +190,7 @@ class DashboardViewModel @Inject constructor(
         )
     }
 
+    // Group 2 of live flows: Bills, Debts, Bill paid occurrences, and Bank/Manual Transactions.
     private val obligationsAndTxFlow = combine(
         billRepo.getAllBills(),
         debtRepo.getAllDebts(),
@@ -158,18 +200,21 @@ class DashboardViewModel @Inject constructor(
         ObligationsTxSnapshot(bills, debts, occurrences, txs)
     }
 
+    // Group 3 of live flows: Portfolio holdings + live stock prices -> StockWatchlistState.
     private val stockMarketFlow = combine(
         portfolioRepo.holdings,
         livePrices,
         isRefreshingStocks,
         lastStockRefreshMillis
     ) { holdings, priceMap, refreshing, lastUpdated ->
+        // If the user has not added any stocks yet, show 3 popular market ETFs as a starter watchlist.
         val targetTickers = if (holdings.isNotEmpty()) {
             holdings
         } else {
             listOf("SPY", "VOO", "QQQ").map { PortfolioHolding(it, 0.0, 0.0, 0.0) }
         }
         val quotes = targetTickers.map { h ->
+            // Prefer live fetched price, then cached/fallback price, then user's average buy price.
             val price = priceMap[h.ticker] ?: MarketDataRepository.FALLBACK_PRICES[h.ticker] ?: h.averageBuyPrice
             val marketVal = h.totalShares * price
             val gainLoss = marketVal - h.totalCostBasis
@@ -198,6 +243,7 @@ class DashboardViewModel @Inject constructor(
         )
     }
 
+    // Group 4 of live flows: User-controlled filters & toggles on the Home screen.
     private val controlsFlow = combine<Any?, ControlsSnapshot>(
         selectedMonthOffset,
         selectedPeriod,
@@ -216,6 +262,7 @@ class DashboardViewModel @Inject constructor(
         )
     }
 
+    // Group 5 of live flows: Receipt OCR spinner and app update banner/dialog state.
     private val updatesFlow = combine(
         isScanningReceipt,
         availableUpdate,
@@ -225,6 +272,8 @@ class DashboardViewModel @Inject constructor(
         UpdateBannerSnapshot(scanning, update, dl, showDlg)
     }
 
+    // Group 6 of live flows: Live cash buffer, customizable Home module list, Travel summary,
+    // pinned travel vault records, uncategorized count, category totals, and missing receipts.
     private val travelAndMetaFlow = combine(
         billRepo.cashBufferState,
         homeModulesRepo.activeModules,
@@ -251,6 +300,7 @@ class DashboardViewModel @Inject constructor(
             cashBufferState = buffer,
             homeModules = modules,
             travelSummary = travelSum,
+            // Show pinned travel records first; if none are pinned, fall back to the first 3 records.
             pinnedTravelInfos = infoRecords.filter { it.isPinned }.ifEmpty { infoRecords.take(3) },
             uncategorizedCount = uncategorized.size,
             categoryTotals = catTotals,
@@ -258,6 +308,12 @@ class DashboardViewModel @Inject constructor(
         )
     }
 
+    /**
+     * The single live stream (`StateFlow`) observed by `DashboardScreen`.
+     * `combine(...)` merges all 6 snapshot groups above whenever ANY source changes, runs all
+     * paycheck, safe-to-spend, outlook, projection, and time-clock math on a background worker
+     * thread (`Dispatchers.Default`), and keeps the latest `DashboardUiState` ready for the UI.
+     */
     val uiState: StateFlow<DashboardUiState> =
         combine(
             payCoreFlow,
@@ -277,13 +333,20 @@ class DashboardViewModel @Inject constructor(
             val currentDate = LocalDate.now()
             val pConfig = payCore.paycheckConfig
             val wConfig = payCore.wageConfig
+
+            // 1. Wage & Paycheck Take-Home Math:
+            // `wageEst` uses actual time-clock punches/overtime for the current period;
+            // `baseWageEst` uses normal scheduled hours for future months.
             val wageEst = WageCalculator.calculateEstimate(wConfig, pConfig.frequency)
             val baseWageEst = WageCalculator.calculateBaselineEstimate(wConfig, pConfig.frequency)
 
             val baseCurrentTakeHome = if (wConfig.autoSyncPaycheckPlanner) wageEst.effectiveTakeHomePay else pConfig.typicalTakeHomePay
+            // Add extra travel per-diem/bonus earned during this pay cycle to the current check.
             val currentTakeHome = baseCurrentTakeHome + payCore.travelExtra
             val baselineTakeHome = if (wConfig.autoSyncPaycheckPlanner) baseWageEst.effectiveTakeHomePay else pConfig.typicalTakeHomePay
 
+            // 2. Paycheck Breakdown & Safe-to-Spend Math:
+            // Cash cushion = checking balance minus the user's "low cushion" safety floor (never below $0).
             val bufferCushion = (payCore.currentCashBalance - payCore.spendingAlertConfig.lowCushionThreshold)
                 .coerceAtLeast(0.0)
             val breakdown = PaycheckCalculator.calculateBreakdown(
@@ -301,6 +364,8 @@ class DashboardViewModel @Inject constructor(
                 travelCompensation = payCore.travelCompensation
             )
 
+            // Find the start/end timestamps of the current pay cycle so we only count spending
+            // inside this paycheck window.
             val anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay)
             val payPeriodRange = com.example.financehome.domain.DateRangeHelper.getPayPeriodRange(
                 anchorPayDate = anchorPayDate,
@@ -309,6 +374,8 @@ class DashboardViewModel @Inject constructor(
             )
             val cycleStartMs = payPeriodRange.startDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
             val cycleEndMs = payPeriodRange.endDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
+            // Exclude transactions already linked to fixed bills/debts so they aren't subtracted twice
+            // (bills are already reserved inside `breakdown`).
             val paidOccurrenceTxIds = obTx.occurrences.mapNotNull { it.matchedTransactionId }.toSet()
             val cycleTxs = obTx.transactions.filter { it.timestampMillis in cycleStartMs until cycleEndMs }
             val discretionaryTxs = cycleTxs.filter { tx ->
@@ -328,6 +395,9 @@ class DashboardViewModel @Inject constructor(
                 availableBufferCushion = bufferCushion
             )
 
+            // 3. Multi-Month Hero Outlook & Income Breakdown:
+            // Computes expected paychecks, travel per diem/bonuses, refunds, bills, and debts
+            // for whichever month (`ctrl.monthOffset`: 0 = this month, 1 = next month, ...) is selected.
             val paidEpochDays = obTx.occurrences.filter { it.isPaid }.map { it.dueDateEpochDay }.toSet()
             val monthlyIncomeProvider: (YearMonth) -> MonthlyIncomeBreakdown = { targetYm ->
                 PaycheckCalculator.calculateMonthlyIncomeBreakdown(
@@ -408,6 +478,9 @@ class DashboardViewModel @Inject constructor(
                 remainingDebts = remainingDebtsInOutlook
             )
 
+            // 4. Bills This Paycheck Sync:
+            // Double-check each bill against recorded `occurrences` so tapping "Mark Paid"
+            // updates the badge immediately and accurately for that specific due date.
             val syncedItems = breakdown.obligationsDueInPeriod.map { item ->
                 if (item.type == ObligationType.BILL) {
                     val occPaid = obTx.occurrences.isBillPaidForDate(item.id, item.dueDate)
@@ -427,6 +500,9 @@ class DashboardViewModel @Inject constructor(
                 takeHomePay = breakdown.currentTakeHomePay
             )
 
+            // 5. Long-Term Wealth Projections:
+            // Converts per-paycheck surplus into a monthly figure and projects 1, 5, and 10 years
+            // of compound growth (at an assumed 7% annual return) on top of current stocks.
             val monthlySurplus = (breakdown.perPaycheckSafeToSpend * pConfig.frequency.paychecksPerYear) / 12.0
             val investableMonthly = maxOf(0.0, monthlySurplus)
             val portfolioBase = stocks.totalPortfolioValue
@@ -440,6 +516,9 @@ class DashboardViewModel @Inject constructor(
                 assumedRatePercent = 7.0
             )
 
+            // 6. Monthly Spend & Category Totals:
+            // Sums this calendar month's spending transactions PLUS any bills marked paid manually
+            // that do not yet have a matching bank transaction (so paid bills aren't missed).
             val startYm = YearMonth.of(currentDate.year, currentDate.monthValue)
             val startMs = startYm.atDay(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
             val nextMonthStartMs = startYm.plusMonths(1).atDay(1).atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
@@ -468,6 +547,7 @@ class DashboardViewModel @Inject constructor(
 
             val totalDebt = obTx.debts.sumOf { it.currentBalance }
 
+            // 7. Search & Category Filter for Recent Activity:
             val filteredTxs = obTx.transactions.filter { item ->
                 val matchesQuery = ctrl.searchQuery.isBlank() ||
                     item.merchant.contains(ctrl.searchQuery, ignoreCase = true) ||
@@ -477,6 +557,8 @@ class DashboardViewModel @Inject constructor(
                 matchesQuery && matchesCategory
             }
 
+            // Enrich the live cash buffer with month-end bills/income so the user sees whether
+            // current cash covers the rest of the month above their minimum threshold.
             val updatedCashBuffer = com.example.financehome.domain.CashBufferCalculator.withMonthEndThreshold(
                 state = meta.cashBufferState,
                 pendingMonthEndObligations = monthlyOutlook.remainingBills,
@@ -484,6 +566,9 @@ class DashboardViewModel @Inject constructor(
                 minimumThreshold = payCore.spendingAlertConfig.lowCushionThreshold
             )
 
+            // 8. Work Time Clock Summary:
+            // Sums net milliseconds worked today and in the active pay period, converting ms -> hours
+            // (1 hour = 3,600,000 ms) rounded to 2 decimal places.
             val nowMillis = System.currentTimeMillis()
             val activeShift = payCore.timePunches.firstOrNull { ShiftStatus.fromString(it.status) != ShiftStatus.CLOCKED_OUT }
             val latestShift = payCore.timePunches.firstOrNull()
@@ -512,6 +597,7 @@ class DashboardViewModel @Inject constructor(
                 workPeriodLabel = "${workPeriod.startDate.format(periodFmt)}–${workPeriod.inclusiveEndDate.format(periodFmt)}"
             )
 
+            // Pack every calculated value into one immutable `DashboardUiState` for the UI.
             DashboardUiState(
                 currentCashBalance = payCore.currentCashBalance,
                 cashBufferState = updatedCashBuffer,
@@ -539,6 +625,7 @@ class DashboardViewModel @Inject constructor(
                 showMissingReceiptsBanner = ctrl.showMissingReceiptsBanner,
                 transactionsMissingReceipts = meta.transactionsMissingReceipts,
                 selectedPeriod = ctrl.selectedPeriod,
+                // Only compute full Analytics charts when the user actually opens the Charts view.
                 analyticsReport = if (ctrl.isAnalyticsActive) {
                     AnalyticsEngine.generateReport(obTx.transactions, ctrl.selectedPeriod)
                 } else {
@@ -550,23 +637,34 @@ class DashboardViewModel @Inject constructor(
                 showUpdateDialog = upd.showUpdateDialog
             )
         }
+            // Run all the math above on a background CPU thread pool (`Dispatchers.Default`)
+            // so the UI never freezes or drops frames.
             .flowOn(Dispatchers.Default)
+            // Keep the stream alive while the screen is visible (+5 seconds grace period on rotation).
             .stateIn(
                 scope = viewModelScope,
                 started = SharingStarted.WhileSubscribed(5000),
                 initialValue = DashboardUiState()
             )
 
+    /**
+     * Single entry point for every button tap, toggle, and dialog action from `DashboardScreen`.
+     * Database writes and network calls run inside `viewModelScope.launch { ... }` so they work
+     * in the background without ever freezing the screen.
+     */
     fun onEvent(event: DashboardUiEvent) {
         when (event) {
+            // Customize which Bento tiles appear on Home and in what order
             is DashboardUiEvent.AddHomeModule -> homeModulesRepo.addModule(event.type)
             is DashboardUiEvent.RemoveHomeModule -> homeModulesRepo.removeModule(event.type)
             is DashboardUiEvent.MoveHomeModuleUp -> homeModulesRepo.moveModuleUp(event.type)
             is DashboardUiEvent.MoveHomeModuleDown -> homeModulesRepo.moveModuleDown(event.type)
             is DashboardUiEvent.MoveHomeModule -> homeModulesRepo.moveModule(event.fromIndex, event.toIndex)
             DashboardUiEvent.ResetHomeModules -> homeModulesRepo.resetToDefaults()
+            // Reconcile checking balance or switch which month the Hero card displays
             is DashboardUiEvent.UpdateCurrentCashBalance -> billRepo.updateCurrentCashBalance(event.balance)
             is DashboardUiEvent.SelectMonthOffset -> selectedMonthOffset.value = event.offset.coerceAtLeast(0)
+            // Mark bills/debts paid or record a custom debt payment + matching transaction log
             is DashboardUiEvent.ToggleBillPaid -> viewModelScope.launch {
                 billRepo.toggleBillPaid(event.bill, event.targetDate)
             }
@@ -577,6 +675,7 @@ class DashboardViewModel @Inject constructor(
                 val cleanAmt = event.paymentAmount.coerceAtLeast(0.0)
                 if (cleanAmt > 0.0) {
                     debtRepo.payDebt(event.debt.id, cleanAmt, targetDate = event.targetDate)
+                    // Also insert a debit transaction linked to this debt so Recent Activity & Cash Flow reflect it.
                     val isExtra = cleanAmt > event.debt.minimumPayment
                     val extraStr = String.format(Locale.US, "%.2f", cleanAmt - event.debt.minimumPayment)
                     val note = if (isExtra) "Debt Payment (\$$extraStr extra)" else "Debt Minimum Payment"
@@ -599,16 +698,19 @@ class DashboardViewModel @Inject constructor(
                     )
                 }
             }
+            // Analytics view & spending alert preferences
             is DashboardUiEvent.SetAnalyticsActive -> isAnalyticsActive.value = event.active
             is DashboardUiEvent.UpdateSpendingAlertConfig -> spendingAlertRepo.updateConfig(event.config)
             DashboardUiEvent.SendTestSpendingAlert -> spendingAlertManager.sendTestAlert()
             is DashboardUiEvent.SetAnalyticsPeriod -> selectedPeriod.value = event.period
+            // Stock watchlist refresh, add ticker (fetches live quote immediately), or remove ticker
             is DashboardUiEvent.RefreshStockPrices -> refreshStockPricesInternal(event.forceRefresh)
             is DashboardUiEvent.AddWatchlistTicker -> {
                 val clean = event.ticker.trim().uppercase()
                 if (clean.isNotBlank()) {
                     viewModelScope.launch {
                         portfolioRepo.addWatchlistTicker(clean)
+                        // Switch to IO thread for network lookup, then store the price if valid.
                         val price = withContext(Dispatchers.IO) { marketDataRepo.getCurrentPrice(clean, forceRefresh = true) }
                         if (price != null && price > 0.0) {
                             livePrices.value = livePrices.value + (clean to price)
@@ -623,6 +725,7 @@ class DashboardViewModel @Inject constructor(
                     portfolioRepo.deleteHoldingByTicker(event.ticker)
                 }
             }
+            // In-app update dialog & APK download
             DashboardUiEvent.OpenUpdateDialog -> {
                 val update = availableUpdate.value
                 val cached = appUpdateRepo.getCachedApk(update?.versionName)
@@ -638,8 +741,10 @@ class DashboardViewModel @Inject constructor(
             is DashboardUiEvent.StartDownload -> viewModelScope.launch {
                 appUpdateRepo.downloadApk(event.downloadUrl).collect { state -> downloadState.value = state }
             }
+            // Transaction search, category chip toggle, editing, and travel reimbursement syncing
             is DashboardUiEvent.UpdateSearchQuery -> searchQuery.value = event.query
             is DashboardUiEvent.SelectCategory -> {
+                // Tapping the already-selected category chip clears the filter.
                 selectedCategory.value = if (selectedCategory.value == event.category) null else event.category
             }
             is DashboardUiEvent.UpdateTransactionCategory -> viewModelScope.launch {
@@ -659,6 +764,7 @@ class DashboardViewModel @Inject constructor(
                 travelRepo.setTransactionReimbursementStatus(event.transaction, event.newStatus)
             }
             is DashboardUiEvent.DeleteTransaction -> viewModelScope.launch {
+                // Roll back any bill/debt paid mark that was tied to this transaction before deleting.
                 ObligationTransactionSyncHelper.deleteTransactionAndRollback(
                     transaction = event.transaction,
                     transactionRepo = transactionRepo,
@@ -666,6 +772,7 @@ class DashboardViewModel @Inject constructor(
                     debtRepo = debtRepo
                 )
             }
+            // Missing receipts banner & OCR receipt scanning / line-item editing
             is DashboardUiEvent.DismissMissingReceiptsBanner -> {
                 showMissingReceiptsBanner.value = false
                 if (event.markAllAsNoReceipt) {
@@ -679,6 +786,7 @@ class DashboardViewModel @Inject constructor(
                 isScanningReceipt.value = true
                 try {
                     val parsed = receiptRepo.processAndAttachReceipt(event.imageUriString, event.transactionId)
+                    // If this purchase is linked to a refundable work-travel expense, mirror the receipt there too.
                     val linkedExpenseId = transactionRepo.getTransactionById(event.transactionId)?.linkedTravelExpenseId
                     if (linkedExpenseId != null) {
                         travelRepo.updateExpenseReceiptUri(
@@ -704,6 +812,7 @@ class DashboardViewModel @Inject constructor(
                     travelRepo.updateExpenseReceiptUri(linkedExpenseId, null, hasItemizedReceipt = false)
                 }
             }
+            // Link or unlink a bank transaction to a scheduled bill/debt (keeps paid status in sync)
             is DashboardUiEvent.LinkTransactionToBill -> viewModelScope.launch {
                 ObligationTransactionSyncHelper.linkTransactionToBill(
                     transactionId = event.transactionId,
@@ -730,6 +839,7 @@ class DashboardViewModel @Inject constructor(
                     debtRepo = debtRepo
                 )
             }
+            // Work Time Clock quick punch (advances Clock In -> Lunch -> Return -> Clock Out)
             DashboardUiEvent.AdvanceShiftPunch -> viewModelScope.launch {
                 wageRepo.advanceShiftPunch(billRepo.paycheckConfig.value)
             }
@@ -739,15 +849,25 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    /** Streams itemized receipt rows for a single transaction so the detail sheet stays live. */
     fun getReceiptItems(transactionId: String): Flow<List<ReceiptItem>> =
         receiptRepo.getReceiptItems(transactionId)
 
+    /** Creates a temporary file + content URI so the Android camera can save a receipt photo. */
     fun createReceiptCaptureFile(): Pair<File, Uri> =
         receiptRepo.createReceiptCaptureFile()
 
+    /**
+     * Copies a photo picked from the gallery into the app's private storage (`suspend` means
+     * it runs safely in the background without blocking the UI thread).
+     */
     suspend fun savePickedImageToInternalStorage(uri: Uri): String =
         receiptRepo.savePickedImageToInternalStorage(uri)
 
+    /**
+     * Fetches stock/ETF prices for all holdings (or SPY/VOO/QQQ if empty).
+     * First shows cached prices immediately so tiles aren't blank, then fetches live quotes in parallel.
+     */
     private fun refreshStockPricesInternal(forceRefresh: Boolean = true) {
         viewModelScope.launch {
             isRefreshingStocks.value = true
@@ -755,6 +875,7 @@ class DashboardViewModel @Inject constructor(
                 val tickers = (portfolioRepo.holdings.firstOrNull() ?: emptyList())
                     .map { it.ticker }
                     .ifEmpty { listOf("SPY", "VOO", "QQQ") }
+                // Step 1: Load quick cached/fallback prices on a disk/network thread (`Dispatchers.IO`).
                 val cachedMap = withContext(Dispatchers.IO) {
                     val map = mutableMapOf<String, Double>()
                     for (t in tickers.distinct()) {
@@ -767,6 +888,7 @@ class DashboardViewModel @Inject constructor(
                     livePrices.value = cachedMap
                 }
 
+                // Step 2: Fetch fresh prices for every ticker at the same time (`async` + `awaitAll`).
                 val updated = withContext(Dispatchers.IO) {
                     coroutineScope {
                         tickers.distinct()
@@ -793,6 +915,7 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    /** Watches for newly added stock tickers and automatically fetches their prices once. */
     private fun observeNewHoldingsForPrices() {
         viewModelScope.launch {
             portfolioRepo.holdings.collect { holdings ->
@@ -818,6 +941,10 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Checks GitHub Releases for a newer app version, respecting the 15-minute cooldown
+     * unless `forceOnStartup` is true.
+     */
     private fun checkUpdatesIfDueInternal(forceOnStartup: Boolean) {
         if (!appUpdateRepo.isAutoCheckEnabled() || isCheckingUpdates) return
         val now = System.currentTimeMillis()
@@ -847,12 +974,16 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    // Runs once when the Home ViewModel is first created: checks updates, loads stock quotes,
+    // and starts watching for any new tickers added on the Invest tab.
     init {
         checkUpdatesIfDueInternal(forceOnStartup = true)
         refreshStockPricesInternal(forceRefresh = true)
         observeNewHoldingsForPrices()
     }
 
+    // Internal helper bundles used only inside this file to pass grouped flow outputs cleanly
+    // into the final `combine(...)` block above.
     private data class PayCoreSnapshot(
         val paycheckConfig: PaycheckConfig,
         val wageConfig: WageConfig,
@@ -901,6 +1032,11 @@ class DashboardViewModel @Inject constructor(
     )
 }
 
+/**
+ * Ready-to-display data for `UnifiedMonthlyHeroCard` and its `MonthlyScheduleSheet` popup:
+ * starting balance, projected month-end buffer, income breakdown (wages, per diem, bonuses,
+ * refunds), monthly bill/debt totals, and the chronological list of events for the chosen month.
+ */
 @androidx.compose.runtime.Immutable
 data class DashboardMonthlyOutlook(
     val selectedYearMonth: YearMonth = YearMonth.now(),
@@ -931,6 +1067,7 @@ data class DashboardMonthlyOutlook(
     val remainingDebts: Double = 0.0
 )
 
+/** Summary of bills and debt minimums due between the current payday and the following payday. */
 @androidx.compose.runtime.Immutable
 data class BillsThisCheckState(
     val payDate: LocalDate = LocalDate.now(),
@@ -943,6 +1080,7 @@ data class BillsThisCheckState(
     val takeHomePay: Double = 0.0
 )
 
+/** One stock or ETF row shown in the Stocks Bento tile or Stock Watchlist card. */
 @androidx.compose.runtime.Immutable
 data class HomeStockQuote(
     val ticker: String,
@@ -953,6 +1091,7 @@ data class HomeStockQuote(
     val gainLossPercent: Double = 0.0
 )
 
+/** Entire watchlist & portfolio gain/loss snapshot for the Home Stocks tile. */
 @androidx.compose.runtime.Immutable
 data class StockWatchlistState(
     val quotes: List<HomeStockQuote> = emptyList(),
@@ -964,6 +1103,7 @@ data class StockWatchlistState(
     val lastUpdatedMillis: Long = 0L
 )
 
+/** 1-, 5-, and 10-year compound wealth projections assuming `assumedRatePercent` annual return. */
 @androidx.compose.runtime.Immutable
 data class ProjectedValuesState(
     val projectedEndOfMonthBuffer: Double = 0.0,

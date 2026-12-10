@@ -1,3 +1,36 @@
+/**
+ * ============================================================================
+ * FILE: WidgetDataLoader.kt
+ * ============================================================================
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * Think of this file as the "kitchen prep station" for all 6 home-screen widgets.
+ * Because home-screen widgets live outside the main app, they can't directly
+ * watch live app screens. Whenever a widget needs to draw or refresh itself,
+ * it asks `WidgetDataLoader.loadSnapshot(...)` to gather every needed number
+ * from phone storage in one clean package (`WidgetSnapshot`):
+ *   - Live Cash Buffer & Month-End Balance Projection
+ *   - Safe-to-Spend cushion & daily spending pace
+ *   - Unpaid vs. paid bills for the current paycheck window
+ *   - Up to 3 stock/ETF quotes + 5-year and 10-year wealth projections
+ *   - Current Time Clock shift status and worked hours
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Defines `WidgetEntryPoint` (a Hilt bridge) so background classes outside
+ *   normal UI screens (`FinanceWidgets`, `WidgetRenderer`, `DailySyncWorker`)
+ *   can access our 8 repositories.
+ * - Uses the exact same domain calculators as the main app (`PaycheckCalculator`,
+ *   `WageCalculator`, `InvestmentProjector`, `DateRangeHelper`) so widgets never
+ *   disagree with the numbers inside the app.
+ *
+ * WHAT IS SAFE FOR A BEGINNER TO EDIT VS. LEAVE ALONE:
+ * - SAFE TO EDIT: The 3 default stock tickers if you have no holdings yet
+ *   (`listOf("SPY", "VOO", "QQQ")`), the 7% assumed annual investment return
+ *   (`0.07`), or the projection years (`5` and `10`).
+ * - LEAVE ALONE: `WidgetEntryPoint` Hilt annotations, `withContext(Dispatchers.IO)`,
+ *   the `async`/`awaitAll` parallel stock loader, and the `PaycheckCalculator`
+ *   / `DateRangeHelper` math.
+ * ============================================================================
+ */
 package com.example.financehome.widget
 
 import android.content.Context
@@ -37,6 +70,11 @@ import java.time.LocalDate
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/**
+ * Hilt EntryPoint bridge that exposes our app-wide singleton repositories to
+ * background components (widgets and WorkManager workers) that Android creates
+ * outside normal Jetpack Compose screens.
+ */
 @EntryPoint
 @InstallIn(SingletonComponent::class)
 interface WidgetEntryPoint {
@@ -50,6 +88,9 @@ interface WidgetEntryPoint {
     fun travelRepository(): TravelRepository
 }
 
+/**
+ * Snapshot of work-shift state needed to draw the Time Clock widget.
+ */
 data class TimeClockWidgetState(
     val status: ShiftStatus = ShiftStatus.CLOCKED_OUT,
     val activeTimestampMillis: Long? = null,
@@ -61,6 +102,10 @@ data class TimeClockWidgetState(
     val isWeeklyFrequency: Boolean = false
 )
 
+/**
+ * Complete bundle of pre-calculated financial data passed to `WidgetRenderer`
+ * so every home-screen widget can draw itself without doing any math or DB calls.
+ */
 data class WidgetSnapshot(
     val cashBuffer: LiveCashBufferState,
     val safeToSpend: SafeToSpendStatus,
@@ -75,12 +120,26 @@ data class WidgetSnapshot(
     val timeClock: TimeClockWidgetState = TimeClockWidgetState()
 )
 
+/**
+ * Singleton helper that loads all widget data cleanly on a background I/O thread.
+ */
 object WidgetDataLoader {
 
+    /**
+     * Reads saved data from all repositories, runs paycheck/investment/time-clock
+     * math, and returns a single `WidgetSnapshot`.
+     *
+     * Marked `suspend` and wrapped in `withContext(Dispatchers.IO)` so heavy database
+     * queries and optional stock API calls never freeze the device.
+     *
+     * @param forceNetworkStockRefresh When true, fetches fresh stock quotes from the
+     *        network; when false, reads fast cached quotes from Room storage.
+     */
     suspend fun loadSnapshot(
         context: Context,
         forceNetworkStockRefresh: Boolean = false
     ): WidgetSnapshot = withContext(Dispatchers.IO) {
+        // Connect to Hilt repositories via WidgetEntryPoint
         val entry = EntryPointAccessors.fromApplication(
             context.applicationContext,
             WidgetEntryPoint::class.java
@@ -101,6 +160,7 @@ object WidgetDataLoader {
         val wageConfig = wageRepo.wageConfig.value
         val alertConfig = alertRepo.config.value
 
+        // `.first()` grabs the current list from each Room Flow snapshot
         val bills = billRepo.getAllBills().first()
         val debts = debtRepo.getAllDebts().first()
         val occurrences = billRepo.allOccurrences.first()
@@ -108,6 +168,7 @@ object WidgetDataLoader {
         val holdings = portfolioRepo.holdings.first()
         val cashBuffer = billRepo.getLiveCashBufferStateSync()
 
+        // Determine the active paycheck date window and any extra travel pay earned in it
         val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
         val payPeriodRange = DateRangeHelper.getPayPeriodRange(
             anchorPayDate = anchorPayDate,
@@ -120,12 +181,14 @@ object WidgetDataLoader {
             cycleEndDate = workPeriod.endDate
         )
 
+        // Compute expected take-home pay (using WageCalculator if auto-sync is on, plus travel pay)
         val wageEst = WageCalculator.calculateEstimate(wageConfig, paycheckConfig.frequency)
         val baseWageEst = WageCalculator.calculateBaselineEstimate(wageConfig, paycheckConfig.frequency)
         val baseCurrentTakeHome = if (wageConfig.autoSyncPaycheckPlanner) wageEst.effectiveTakeHomePay else paycheckConfig.typicalTakeHomePay
         val currentTakeHome = baseCurrentTakeHome + travelComp.totalExtraIncome
         val baselineTakeHome = if (wageConfig.autoSyncPaycheckPlanner) baseWageEst.effectiveTakeHomePay else paycheckConfig.typicalTakeHomePay
 
+        // Subtract protected low-cushion threshold so alerts/widgets only count usable buffer cash
         val bufferCushion = (cashBuffer.liveBalance - alertConfig.lowCushionThreshold).coerceAtLeast(0.0)
         val breakdown = PaycheckCalculator.calculateBreakdown(
             bills = bills,
@@ -142,6 +205,7 @@ object WidgetDataLoader {
             travelCompensation = travelComp
         )
 
+        // Filter transactions to the current pay cycle and exclude fixed bills/debts/rent
         val paidOccurrenceTxIds = occurrences.mapNotNull { it.matchedTransactionId }.toSet()
         val cycleTxs = allTxs.filter { payPeriodRange.containsMillis(it.timestampMillis) }
         val discretionaryTxs = cycleTxs.filter { tx ->
@@ -152,6 +216,7 @@ object WidgetDataLoader {
                 paidOccurrenceTxIds = paidOccurrenceTxIds
             )
         }
+        // Net discretionary spending = debits minus non-transfer refunds/credits (never below $0)
         val debits = discretionaryTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
         val credits = discretionaryTxs.filter { it.type == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
         val spentThisCycle = maxOf(0.0, debits - credits)
@@ -168,6 +233,7 @@ object WidgetDataLoader {
             availableBufferCushion = bufferCushion
         )
 
+        // Calculate projected end-of-month bank balance
         val paidEpochDays = occurrences.filter { it.isPaid }.map { it.dueDateEpochDay }.toSet()
         val outlook = PaycheckCalculator.calculateMultiMonthOutlook(
             currentBalance = cashBuffer.liveBalance,
@@ -182,6 +248,7 @@ object WidgetDataLoader {
             lowBufferThreshold = alertConfig.lowCushionThreshold
         )
 
+        // Sync each bill's paid flag against recorded BillOccurrence rows for accurate widget checkmarks
         val syncedObligations = breakdown.obligationsDueInPeriod.map { item ->
             if (item.type == ObligationType.BILL) {
                 val occPaid = occurrences.isBillPaidForDate(item.id, item.dueDate)
@@ -194,8 +261,10 @@ object WidgetDataLoader {
         val dtf = DateTimeFormatter.ofPattern("MMM d", Locale.US)
         val billsWindow = "${breakdown.currentPayDate.format(dtf)} – ${breakdown.followingPayDate.format(dtf)}"
 
+        // Pick up to 3 display tickers (or default ETFs), plus any tickers you actively own
         val tickers = holdings.map { it.ticker }.ifEmpty { listOf("SPY", "VOO", "QQQ") }.distinct().take(3)
         val priceLookupTickers = (tickers + holdings.filter { it.totalShares > 0.0 }.map { it.ticker }).distinct()
+        // `async` + `awaitAll()` fetches all ticker prices at the same time in parallel
         val fetchedPriceMap = coroutineScope {
             priceLookupTickers.map { t ->
                 async {
@@ -212,6 +281,7 @@ object WidgetDataLoader {
             t to (fetchedPriceMap[t] ?: 0.0)
         }
 
+        // Value existing portfolio and project 5-year & 10-year compound growth at 7% annual return
         val portfolioValue = holdings.filter { it.totalShares > 0.0 }.sumOf { h ->
             val p = fetchedPriceMap[h.ticker] ?: h.averageBuyPrice
             h.totalShares * p
@@ -223,6 +293,7 @@ object WidgetDataLoader {
         val proj10Y = InvestmentProjector.futureValue(portfolioValue, 0.07, 10) +
             InvestmentProjector.dcaFutureValue(investMonthly, 0.07, 10)
 
+        // Load Time Clock shift status, last punch timestamp, and today/cycle hours
         val activeShift = wageRepo.getActiveShiftSync()
         val latestShift = wageRepo.getLatestShiftSync()
         val shiftStatus = ShiftStatus.fromString(activeShift?.status)

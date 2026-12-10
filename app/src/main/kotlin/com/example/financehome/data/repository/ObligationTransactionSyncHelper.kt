@@ -1,3 +1,24 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the shared "Traffic Cop" helper that keeps bank transactions, recurring bills, and
+ * debt balances synchronized in one place. Whenever you link a bank charge to a bill or debt—or
+ * unlink/delete it later—three separate tables (`transactions`, `bills`/`bill_occurrences`, and
+ * `debts`) need to agree. Keeping that multi-step logic here prevents Home, Cash Flow, and
+ * Swipe screens from updating one table and forgetting another.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Called by ViewModels/screens whenever the user links, unlinks, or deletes a transaction that
+ *   pays a bill or debt.
+ * - Coordinates `TransactionRepository`, `BillRepository`, and `DebtRepository` together, and
+ *   uses `MerchantNormalizer` so future transactions from the same merchant can auto-match.
+ * - Also provides `findNearestDueDate`, which `DebtRepository` uses to figure out which billing
+ *   month a payment or reverted payment belongs to.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: Nothing here has UI text or user settings.
+ * - LEAVE ALONE: All link/unlink/rollback sequencing—skipping a step here can leave bills marked
+ *   paid after deletion or debts permanently reduced when a payment is unlinked.
+ */
 package com.example.financehome.data.repository
 
 import com.example.financehome.data.model.Transaction
@@ -11,11 +32,16 @@ import java.time.temporal.ChronoUnit
 import kotlin.math.abs
 
 /**
- * Shared coordinator for linking, unlinking, and deleting bank transactions that settle
- * recurring bills or debt minimum payments so Home, Cash Flow, and Swipe views share one path.
+ * Shared coordinator (`object` means one global helper) for linking, unlinking, and deleting
+ * bank transactions that settle recurring bills or debt minimum payments so Home, Cash Flow,
+ * and Swipe views share one path.
  */
 object ObligationTransactionSyncHelper {
 
+    /**
+     * Links a bank transaction ([transactionId]) to a recurring bill ([billId]), saves a merchant
+     * auto-match rule for future payments, and marks the nearest bill due-date occurrence paid.
+     */
     suspend fun linkTransactionToBill(
         transactionId: String,
         billId: String,
@@ -24,6 +50,7 @@ object ObligationTransactionSyncHelper {
         currentDate: LocalDate = LocalDate.now()
     ) {
         val tx = transactionRepo.getTransactionById(transactionId)
+        // Mark the transaction as a non-discretionary bill payment (no receipt needed).
         transactionRepo.updateTransactionLinks(
             id = transactionId,
             billId = billId,
@@ -32,6 +59,7 @@ object ObligationTransactionSyncHelper {
             noReceiptNeeded = true
         )
         if (tx != null) {
+            // Teach BillRepository to recognize this merchant automatically next month.
             val normalized = MerchantNormalizer.normalize(tx.merchant)
             if (normalized.isNotEmpty()) {
                 billRepo.saveMerchantRule(normalized, billId, isDebt = false)
@@ -41,6 +69,7 @@ object ObligationTransactionSyncHelper {
                 .toLocalDate()
             val bill = (billRepo.getAllBillsSync()).find { it.id == billId }
             if (bill != null) {
+                // Find the closest due date around the transaction date so we settle the right month.
                 val nearestDue = bill.findNearestDueDate(txDate) ?: findNearestDueDate(txDate, bill.dueDayOfMonth)
                 billRepo.markOccurrencePaid(
                     bill = bill,
@@ -57,6 +86,10 @@ object ObligationTransactionSyncHelper {
         }
     }
 
+    /**
+     * Links a bank transaction ([transactionId]) to a debt ([debtId]), saves a merchant rule,
+     * and calls `debtRepo.payDebt` to subtract [amount] and mark that billing cycle paid.
+     */
     suspend fun linkTransactionToDebt(
         transactionId: String,
         debtId: String,
@@ -67,6 +100,7 @@ object ObligationTransactionSyncHelper {
         currentDate: LocalDate = LocalDate.now()
     ) {
         val tx = transactionRepo.getTransactionById(transactionId)
+        // Point the transaction to this debt and clear any old bill link.
         transactionRepo.updateTransactionLinks(
             id = transactionId,
             billId = null,
@@ -94,6 +128,10 @@ object ObligationTransactionSyncHelper {
         }
     }
 
+    /**
+     * Unlinks [transactionId] from any bill or debt: first rolls back the bill/debt side via
+     * [rollbackObligationsForTransaction], then clears the link fields on the transaction itself.
+     */
     suspend fun unlinkTransactionObligation(
         transactionId: String,
         transactionRepo: TransactionRepository,
@@ -105,6 +143,7 @@ object ObligationTransactionSyncHelper {
         if (tx != null) {
             rollbackObligationsForTransaction(tx, transactionRepo, billRepo, debtRepo, currentDate)
         }
+        // Reset back to a normal discretionary expense now that it is no longer tied to a bill/debt.
         transactionRepo.updateTransactionLinks(
             id = transactionId,
             billId = null,
@@ -114,6 +153,10 @@ object ObligationTransactionSyncHelper {
         )
     }
 
+    /**
+     * Cleanly deletes [transaction] after rolling back any bill occurrence or debt balance payment
+     * it had settled, so deleting a transaction never leaves stale "Paid" status behind.
+     */
     suspend fun deleteTransactionAndRollback(
         transaction: Transaction,
         transactionRepo: TransactionRepository,
@@ -125,6 +168,10 @@ object ObligationTransactionSyncHelper {
         transactionRepo.deleteTransaction(transaction)
     }
 
+    /**
+     * Reverses both bill-occurrence settlements (via `billRepo.unmarkOccurrencesForTransaction`)
+     * and debt balance reductions (via `debtRepo.revertDebtPayment`) for [tx].
+     */
     private suspend fun rollbackObligationsForTransaction(
         tx: Transaction,
         transactionRepo: TransactionRepository,
@@ -135,6 +182,8 @@ object ObligationTransactionSyncHelper {
         billRepo.unmarkOccurrencesForTransaction(tx, currentDate = currentDate)
         val debtId = tx.linkedDebtId
         if (debtId != null && tx.type == TransactionType.DEBIT) {
+            // Fetch all remaining transactions linked to this debt so revertDebtPayment knows
+            // whether another payment still covers the same due cycle.
             val remainingDebits = transactionRepo.getTransactionsForDebt(debtId)
             debtRepo.revertDebtPayment(
                 debtId = debtId,
@@ -147,6 +196,10 @@ object ObligationTransactionSyncHelper {
         }
     }
 
+    /**
+     * Given a [referenceDate] and a monthly [dueDayOfMonth] (1–31), checks the previous, current,
+     * and next calendar months and returns whichever due date is closest in days.
+     */
     fun findNearestDueDate(referenceDate: LocalDate, dueDayOfMonth: Int): LocalDate {
         val safeDay = dueDayOfMonth.coerceIn(1, 31)
         val candidateMonths = listOf(

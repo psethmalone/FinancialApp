@@ -1,9 +1,50 @@
+/**
+ * ============================================================================
+ * FILE: NotificationParser.kt
+ * ============================================================================
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * Think of this file as a text-reading detective. Banks, Cash App, credit cards,
+ * and stock apps each phrase their notifications slightly differently — for
+ * example:
+ *   "You paid $12.50 to SQ *STARBUCKS #1234"
+ *   "Your Ally Bank balance is $1,200.00"
+ *   "Bought 2 shares of SPY at $500.00"
+ * This file uses pattern-matching rules (called "regular expressions" or
+ * "regex") to spot real purchases, ignore non-money alerts like balance checks,
+ * pull out the exact dollar amount, and scrub messy store codes down to a
+ * clean merchant name like "STARBUCKS".
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - FinanceNotificationListenerService calls `parse(...)` and
+ *   `parseBrokerageTrade(...)` every time a monitored notification arrives.
+ * - The Unrecognized Notification Inbox calls `extractProbableAmount(...)` and
+ *   `extractProbableMerchant(...)` to guess the amount and store when an
+ *   unknown bank wording needs manual review.
+ * - Uses `TradeAction` and `TransactionType` models so saved transactions know
+ *   whether money went out (DEBIT), came in (CREDIT), or bought/sold stock.
+ *
+ * WHAT IS SAFE FOR A BEGINNER TO EDIT VS. LEAVE ALONE:
+ * - SAFE TO EDIT: Adding a new bank prefix to `cleanMerchant` (like
+ *   `.removePrefix("MyBank:")`), adding noisy words to `DISALLOWED_MERCHANT_WORDS`,
+ *   or adding a brokerage app keyword to `parseBrokerageTrade`.
+ * - BE CAREFUL WITH: The `Regex(...)` patterns. Every symbol inside a regex
+ *   (like `\d`, `\s`, `(?<amount>...)`) has a special meaning; test carefully
+ *   if you add or change a pattern so you don't accidentally match balance alerts.
+ * ============================================================================
+ */
 package com.example.financehome.service
 
 import com.example.financehome.data.model.TradeAction
 import com.example.financehome.data.model.TransactionType
 import java.util.Locale
 
+/**
+ * Simple bundle holding the result of a successfully parsed bank/card alert:
+ * - `amount`: Dollar value as a decimal number (e.g., 12.50).
+ * - `merchant`: Cleaned store or person name (e.g., "McDonald's").
+ * - `type`: DEBIT (money spent/sent) or CREDIT (deposit/refund/money received).
+ * - `rawText`: Original combined notification text kept for diagnostics.
+ */
 data class ParsedTransaction(
     val amount: Double,
     val merchant: String,
@@ -11,6 +52,15 @@ data class ParsedTransaction(
     val rawText: String
 )
 
+/**
+ * Bundle holding a parsed stock/ETF trade alert from a brokerage app like Fidelity.
+ * - `ticker`: Stock symbol (e.g., "SPY", "AAPL").
+ * - `action`: BUY or SELL.
+ * - `shares`: Number of shares traded (0.0 if the alert only gave a dollar amount).
+ * - `pricePerShare`: Price of 1 share.
+ * - `totalAmount`: Total dollar value of the trade.
+ * - `rawText`: Original combined notification text.
+ */
 data class ParsedBrokerageTrade(
     val ticker: String,
     val action: TradeAction,
@@ -23,15 +73,24 @@ data class ParsedBrokerageTrade(
 /**
  * Pure Kotlin parser that inspects notification text from known financial apps
  * (Cash App, Ally Bank, Fidelity, generic banking apps) and extracts transaction details.
+ *
+ * "Pure Kotlin" means this class doesn't touch Android screens or databases at all —
+ * text goes in, and a `ParsedTransaction` (or `null` if it isn't a money transaction)
+ * comes out.
  */
 class NotificationParser {
 
+    /**
+     * Known app package IDs (Android's unique internal IDs for apps) plus a list
+     * of generic words we never want to mistake for a store name.
+     */
     companion object {
         const val PACKAGE_CASH_APP = "com.squareup.cash"
         const val PACKAGE_ALLY_BANK = "com.ally.mobile"
         const val PACKAGE_FIDELITY = "com.fidelity.android"
         const val PACKAGE_FIDELITY_SPIRE = "com.fidelity.spire"
 
+        // Words that look like boilerplate (e.g. "bank", "alert", "com") rather than a real store
         val DISALLOWED_MERCHANT_WORDS = setOf(
             "com", "net", "org", "android", "app", "mobile", "notification", "alert",
             "bank", "your", "an", "the", "a", "card", "debit", "credit", "account",
@@ -40,7 +99,15 @@ class NotificationParser {
     }
 
     /**
-     * Attempt to parse a financial transaction from notification fields.
+     * Main entry point for bank/card alerts: combines all notification text fields
+     * into one string, then picks the right set of regex rules for that app.
+     *
+     * @param packageName Which Android app posted the alert (used to choose app-specific rules).
+     * @param title Bold header line of the notification.
+     * @param text Main body line of the notification.
+     * @param bigText Expanded paragraph text (when the notification can expand).
+     * @param subText Small secondary label (often account nickname or app tag).
+     * @return ParsedTransaction if a purchase/deposit pattern matched, or null if ignored.
      */
     fun parse(
         packageName: String,
@@ -49,8 +116,11 @@ class NotificationParser {
         bigText: String? = null,
         subText: String? = null
     ): ParsedTransaction? {
+        // Glue the non-empty text pieces together with spaces so patterns work even if
+        // one bank puts the amount in `title` and the store in `text`.
         val combined = buildCombined(title, text, bigText, subText) ?: return null
 
+        // Try the app-specific rules first; if none match, fall back to `parseGeneric`.
         return when (packageName) {
             PACKAGE_CASH_APP -> parseCashApp(combined) ?: parseGeneric(combined)
             PACKAGE_ALLY_BANK -> parseAllyBank(combined) ?: parseGeneric(combined)
@@ -134,13 +204,23 @@ class NotificationParser {
         RegexOption.IGNORE_CASE
     )
 
+    /**
+     * Checks Cash App's known alert phrasings in order from most specific to least specific.
+     * Each regex uses named capture groups: `(?<amount>...)` grabs numbers like `1,234.56`
+     * and `(?<merchant>...)` grabs the store or person name up to the end of the sentence.
+     *
+     * Outgoing payments return `TransactionType.DEBIT`; incoming money returns `TransactionType.CREDIT`.
+     */
     private fun parseCashApp(text: String): ParsedTransaction? {
+        // Outgoing: "You paid $X to Store"
         cashAppYouPaidTo.find(text)?.let { m ->
             return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), cleanMerchant(m.groups["merchant"]!!.value), TransactionType.DEBIT, text)
         }
+        // Outgoing: "You paid Store $X"
         cashAppYouPaidMerchant.find(text)?.let { m ->
             return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), cleanMerchant(m.groups["merchant"]!!.value), TransactionType.DEBIT, text)
         }
+        // Outgoing: Cash Card swipe at a store
         cashAppCardPurchase.find(text)?.let { m ->
             return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), cleanMerchant(m.groups["merchant"]!!.value), TransactionType.DEBIT, text)
         }
@@ -159,9 +239,11 @@ class NotificationParser {
         cashAppYouSentRecipient.find(text)?.let { m ->
             return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), cleanMerchant(m.groups["merchant"]!!.value), TransactionType.DEBIT, text)
         }
+        // Fallback when Cash App only says "You sent $X" without naming a recipient
         cashAppYouSent.find(text)?.let { m ->
             return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), "Cash App Transfer", TransactionType.DEBIT, text)
         }
+        // Incoming money from someone else -> CREDIT
         cashAppSenderPaidYou.find(text)?.let { m ->
             return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), cleanMerchant(m.groups["merchant"]!!.value), TransactionType.CREDIT, text)
         }
@@ -178,6 +260,7 @@ class NotificationParser {
     // Ally Bank
     // -----------------------------------------------------------------------
 
+    // Guard pattern: spots informational balance alerts so we NEVER log a balance check as spending
     private val allyBalanceAlert = Regex(
         """your\s+(?:ally\s+bank\s+)?balance\s+is""",
         RegexOption.IGNORE_CASE
@@ -225,7 +308,14 @@ class NotificationParser {
         RegexOption.IGNORE_CASE
     )
 
+    /**
+     * Parses Ally Bank app alerts.
+     * First explicitly skips "Your Ally Bank balance is $..." alerts so routine balance
+     * notifications don't turn into fake transactions, then checks debit card charges
+     * and direct deposits.
+     */
     private fun parseAllyBank(text: String): ParsedTransaction? {
+        // Ignore non-money balance status alerts
         if (allyBalanceAlert.containsMatchIn(text)) return null
 
         allyDebitCardTransaction.find(text)?.let { m ->
@@ -349,6 +439,14 @@ class NotificationParser {
         RegexOption.IGNORE_CASE
     )
 
+    /**
+     * Fallback parser used for all other banks (Chase, Capital One, Amex, Discover,
+     * Wells Fargo, Navy Federal, Citi, etc.) and bank SMS text messages.
+     *
+     * Tries very specific bank/SMS sentence templates first (so we accurately capture
+     * both the dollar amount and the store name), then falls back to broader patterns
+     * like `"$XX.XX debit"`.
+     */
     private fun parseGeneric(text: String): ParsedTransaction? {
         // High-specificity SMS & Bank text alerts first
         smsMadePurchaseAt.find(text)?.let { m ->
@@ -379,7 +477,7 @@ class NotificationParser {
             return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), cleanMerchant(m.groups["merchant"]!!.value), TransactionType.DEBIT, text)
         }
 
-        // General notifications
+        // General notifications (broader patterns if none of the specific bank templates matched)
         genericChargedAt.find(text)?.let { m ->
             return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), cleanMerchant(m.groups["merchant"]!!.value), TransactionType.DEBIT, text)
         }
@@ -395,6 +493,7 @@ class NotificationParser {
         genericAmountAt.find(text)?.let { m ->
             return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), cleanMerchant(m.groups["merchant"]!!.value), TransactionType.DEBIT, text)
         }
+        // Deposits and refunds count as CREDIT (money coming in)
         genericDepositOf.find(text)?.let { m ->
             return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), "Deposit / Refund", TransactionType.CREDIT, text)
         }
@@ -411,14 +510,32 @@ class NotificationParser {
     // Helpers
     // -----------------------------------------------------------------------
 
+    /**
+     * Joins optional notification pieces (title, text, bigText, subText) into a single
+     * trimmed sentence separated by spaces, or returns null if everything was blank.
+     */
     private fun buildCombined(vararg parts: String?): String? {
         val nonBlank = parts.filterNotNull().map { it.trim() }.filter { it.isNotEmpty() }
         return if (nonBlank.isEmpty()) null else nonBlank.joinToString(separator = " ")
     }
 
+    /**
+     * Converts a dollar string like "1,234.50" into a Double (1234.50) by stripping commas.
+     */
     private fun parseAmount(raw: String): Double =
         raw.replace(",", "").toDoubleOrNull() ?: 0.0
 
+    /**
+     * Scrubs a raw merchant string so "Chase: SQ *STARBUCKS.com on 05/12 using your card"
+     * becomes simply "STARBUCKS".
+     *
+     * Runs a pipeline of cleanups in order:
+     * 1. Strips known bank/SMS header prefixes ("FreeMsg:", "Chase:", "Cash App:", etc.).
+     * 2. Removes trailing punctuation (".", ",", ";").
+     * 3. Strips trailing boilerplate ("was approved", "on 05/12", "card ending in 1234").
+     * 4. Strips payment processor tags ("SQ *", "TOAST *", "PAYPAL *"), website endings
+     *    (".com", ".net"), and trailing terminal IDs like "*1A2B".
+     */
     fun cleanMerchant(raw: String): String {
         return raw.trim()
             .removePrefix("Cash App:")
@@ -455,28 +572,33 @@ class NotificationParser {
     // Brokerage & Fidelity Trade Parsing
     // -----------------------------------------------------------------------
 
+    // Matches: "Your order to Buy 5 shares of SPY at $500.00" or "Sold 2 AAPL for $400.00"
     private val fidelityTradeRegex1 = Regex(
         """(?:.*?\border\s+(?:to\s+)?(?:was\s+)?(?:executed|filled)[:\s]*)?(?:Your order to\s+)?(?<action>Buy|Bought|Purchased|Sell|Sold)\s+(?<shares>\d+(?:\.\d+)?)\s+(?:shares?\s+of\s+)?(?<ticker>[A-Z]{1,6})\s+(?<prep>at|for|@)\s+\${'$'}(?<amount>[\d,]+(?:\.\d{1,4})?)""",
         RegexOption.IGNORE_CASE
     )
 
+    // Matches: "Order executed: Bought 5 SPY @ $500.00"
     private val fidelityTradeRegex2 = Regex(
         """(?:Order\s+executed:\s+)?(?<action>Bought|Sold|Buy|Sell)\s+(?<shares>\d+(?:\.\d+)?)\s+(?<ticker>[A-Z]{1,6})\s*@\s*\${'$'}(?<price>[\d,]+(?:\.\d{1,4})?)""",
         RegexOption.IGNORE_CASE
     )
 
+    // Matches: "Executed: Buy 5 shares of SPY at $500.00"
     private val fidelityTradeRegex3 = Regex(
         """(?:Executed|Filled)[:\s]+(?<action>Buy|Sell)\s+(?<shares>\d+(?:\.\d+)?)\s+(?:shares?\s+of\s+)?(?<ticker>[A-Z]{1,6})\s*(?:@|at)\s*\${'$'}(?<price>[\d,]+(?:\.\d{1,4})?)""",
         RegexOption.IGNORE_CASE
     )
 
+    // Matches fractional dollar-based orders: "Bought $100.00 of SPY"
     private val fidelityDollarTradeRegex = Regex(
         """(?<action>Bought|Purchased|Sold|Buy|Sell)\s+\${'$'}(?<amount>[\d,]+(?:\.\d{1,2})?)\s+(?:of|in)\s+(?<ticker>[A-Z]{1,6})""",
         RegexOption.IGNORE_CASE
     )
 
     /**
-     * Parses stock and ETF execution alerts from brokerage apps (Fidelity, etc.).
+     * Parses stock and ETF execution alerts from brokerage apps (Fidelity, Schwab,
+     * Robinhood, E-Trade, Vanguard, Webull). Returns null for non-brokerage apps.
      */
     fun parseBrokerageTrade(
         packageName: String,
@@ -485,6 +607,7 @@ class NotificationParser {
         bigText: String? = null,
         subText: String? = null
     ): ParsedBrokerageTrade? {
+        // Only run brokerage trade regexes if the sender app is a recognized investment app
         val isSupportedBrokerage = packageName == PACKAGE_FIDELITY ||
             packageName == PACKAGE_FIDELITY_SPIRE ||
             listOf("fidelity", "schwab", "robinhood", "etrade", "vanguard", "webull")
@@ -496,9 +619,18 @@ class NotificationParser {
         return parseBrokerageTradeText(combined)
     }
 
+    /**
+     * Runs the brokerage regexes on combined alert text and calculates both
+     * `pricePerShare` and `totalAmount`.
+     *
+     * Note the preposition check:
+     * - "Bought 2 SPY **for** $1,000" -> $1,000 is the total, so price/share = $1,000 / 2.
+     * - "Bought 2 SPY **at** $500"    -> $500 is the share price, so total = 2 * $500.
+     */
     fun parseBrokerageTradeText(text: String): ParsedBrokerageTrade? {
         fidelityTradeRegex1.find(text)?.let { m ->
             val actStr = m.groups["action"]!!.value.uppercase()
+            // "Buy", "Bought", "Purchased" all start with B or P -> BUY; otherwise SELL
             val action = if (actStr.startsWith("B") || actStr.startsWith("P")) TradeAction.BUY else TradeAction.SELL
             val shares = m.groups["shares"]!!.value.toDoubleOrNull() ?: 1.0
             val rawAmount = parseAmount(m.groups["amount"]!!.value)
@@ -549,6 +681,8 @@ class NotificationParser {
 
     /**
      * Extracts a probable dollar amount from unparsed notification text (e.g. "$45.20" -> 45.20).
+     * Used when a notification landed in the Unrecognized Inbox so we can still pre-fill
+     * the amount box for the user.
      */
     fun extractProbableAmount(text: String): Double? {
         val regex = Regex("""(?:\$|USD\s*)([0-9]{1,3}(?:,[0-9]{3})*(?:\.[0-9]{2})?|[0-9]+(?:\.[0-9]{2})?)""", RegexOption.IGNORE_CASE)
@@ -557,8 +691,12 @@ class NotificationParser {
     }
 
     /**
-     * Extracts a probable merchant candidate or keywords from text, taking optional title or package context.
+     * Extracts a probable merchant candidate or keywords from unrecognized notification text,
+     * taking optional title or package context.
      * Guaranteed to never return "com", package tokens, or generic notification words.
+     *
+     * Tries 6 strategies in priority order (clean title -> "at/to/from" -> "purchase at" ->
+     * short title -> friendly app name -> short text snippet -> "Unknown Merchant").
      */
     fun extractProbableMerchant(text: String, title: String? = null, packageName: String? = null): String {
         // 1. If title is a clean, specific merchant or service name (e.g., "Target", "Starbucks", "Venmo")
@@ -606,7 +744,7 @@ class NotificationParser {
             return cleanTitle
         }
 
-        // 5. Friendly app name fallback if packageName is present
+        // 5. Friendly app name fallback if packageName is present (e.g., "com.chase.mobile" -> "Mobile")
         if (!packageName.isNullOrBlank()) {
             val appCandidate = packageName.substringAfterLast(".").replaceFirstChar { it.uppercase() }
             if (appCandidate.lowercase(Locale.US) !in DISALLOWED_MERCHANT_WORDS) {

@@ -1,3 +1,20 @@
+/**
+ * WHAT THIS FILE IS:
+ * A custom-drawn interactive Donut Pie Chart (`DonutPieChart`) and category breakdown legend used
+ * on the Analytics screen to show how much you spent in each category.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Called by `AnalyticsScreen.kt` with `report.categorySlices` and `report.cashFlow.totalExpense`.
+ * - Uses Jetpack Compose's low-level `Canvas` (`drawArc`) to paint curved ring segments in a circle,
+ *   plus `detectTapGestures` so tapping any slice on the ring (or any row in the legend below)
+ *   highlights that slice and shows its exact dollar amount and percentage inside the donut hole.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: the tiny-slice cutoff (`3.0` percent grouped into `"Other"`), the `"Other"` slice
+ *   color (`0xFF9E9E9E`), and gap angle (`2.2f` degrees between slices).
+ * - Leave alone: the `atan2` angle hit-test math and `Stroke` / `drawArc` geometry—those keep taps
+ *   lined up with the drawn ring segments and prevent text from overflowing the center hole.
+ */
 package com.example.financehome.ui.analytics.components
 
 import androidx.compose.animation.core.Animatable
@@ -32,6 +49,13 @@ import java.util.Locale
 import kotlin.math.atan2
 import kotlin.math.sqrt
 
+/**
+ * Draws an interactive category Donut chart with a clickable legend beneath it.
+ *
+ * @param slices List of spending categories with amounts, percentages, and colors.
+ * @param totalAmount Total spending for the selected period (shown in the center when no slice is tapped).
+ * @param currencyFormat US dollar formatter for center readout and legend rows.
+ */
 @Composable
 fun DonutPieChart(
     slices: List<CategorySlice>,
@@ -39,9 +63,10 @@ fun DonutPieChart(
     currencyFormat: NumberFormat,
     modifier: Modifier = Modifier
 ) {
+    // Remembers whichever slice the user tapped so we can highlight it and display it in the center.
     var selectedSlice by remember { mutableStateOf<CategorySlice?>(null) }
 
-    // Pre-aggregate slices under 3% into "Other"
+    // Pre-aggregate slices under 3% into "Other" so the ring stays readable without sliver-thin wedges.
     val displaySlices = remember(slices) {
         if (slices.isEmpty()) emptyList()
         else {
@@ -75,7 +100,7 @@ fun DonutPieChart(
         }
     }
 
-    // Reset selection if slices change
+    // Reset selection if slices change (for example, when the user switches time periods).
     LaunchedEffect(displaySlices) {
         selectedSlice = null
     }
@@ -111,7 +136,7 @@ fun DonutPieChart(
                 val ringBoxSize = outerDiameter - (canvasPadding * 2)
                 val strokeRatio = 0.145f
                 val maxStrokeRatio = strokeRatio * 1.12f
-                // Clear inner hole width inscribed inside the expanded stroke
+                // Clear inner hole width inscribed inside the expanded stroke so center text never touches the ring.
                 val safeCenterWidth = (ringBoxSize * (1f - 2f * maxStrokeRatio) * 0.84f).coerceAtLeast(88.dp)
 
                 Box(
@@ -120,11 +145,13 @@ fun DonutPieChart(
                         .padding(canvasPadding),
                     contentAlignment = Alignment.Center
                 ) {
+                    // `Canvas` lets us draw exact geometric arcs and handle finger taps by angle & radius.
                     Canvas(
                         modifier = Modifier
                             .fillMaxSize()
                             .pointerInput(displaySlices) {
                                 detectTapGestures { offset ->
+                                    // Measure how far the tap landed from the circle's center (dx, dy, dist).
                                     val center = Offset(size.width / 2f, size.height / 2f)
                                     val dx = offset.x - center.x
                                     val dy = offset.y - center.y
@@ -135,7 +162,9 @@ fun DonutPieChart(
                                     val minHit = ringRadius - baseStroke * 0.75f
                                     val maxHit = ringRadius + maxStroke * 0.6f
 
+                                    // Only match a slice if the user tapped on the ring itself (not outside or dead center).
                                     if (dist in minHit..maxHit) {
+                                        // Convert (dx, dy) into a 0..360 degree clockwise angle starting from 12 o'clock (-90°).
                                         var touchAngle = Math.toDegrees(atan2(dy.toDouble(), dx.toDouble())).toFloat()
                                         touchAngle = (touchAngle + 90f + 360f) % 360f
 
@@ -149,6 +178,7 @@ fun DonutPieChart(
                                             }
                                             currentAngle += sweep
                                         }
+                                        // Tapping an already-selected slice clears the selection.
                                         selectedSlice = if (selectedSlice == found) null else found
                                     } else {
                                         selectedSlice = null
@@ -165,6 +195,7 @@ fun DonutPieChart(
                         )
                         val arcSize = Size(chartRadius * 2f, chartRadius * 2f)
 
+                        // Start drawing from 12 o'clock (-90 degrees) and step clockwise around 360 degrees.
                         var startAngle = -90f
                         val hasMultipleSlices = displaySlices.size > 1
                         val gapAngle = if (hasMultipleSlices) 2.2f else 0f
@@ -175,10 +206,12 @@ fun DonutPieChart(
                             val actualSweep = maxOf(0.8f, totalSweep - gapAngle)
                             val segmentStart = startAngle + (gapAngle / 2f)
 
+                            // Dim unselected slices and thicken the active slice by 12% when one is selected.
                             val isHighlighted = selectedSlice == null || selectedSlice == slice
                             val sliceColor = if (isHighlighted) slice.color else slice.color.copy(alpha = 0.35f)
                             val actualStroke = if (selectedSlice == slice) strokeWidth * 1.12f else strokeWidth
 
+                            // `useCenter = false` + `Stroke` draws a hollow ring arc instead of a solid pie wedge.
                             drawArc(
                                 color = sliceColor,
                                 startAngle = segmentStart,

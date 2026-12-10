@@ -1,3 +1,29 @@
+/**
+ * PLAIN-ENGLISH OVERVIEW:
+ * This file powers the Bills & Debts intelligence hub—figuring out for EVERY bill and debt:
+ * - When is it due next?
+ * - Is it Paid, Overdue, Due Today, Due Soon (within 5 days), or Upcoming?
+ * - Is it due BEFORE your next paycheck arrives (`isDueBeforeNextPaycheck`)?
+ * - What is your monthly "Fixed Nut" (total monthly bills + debt minimums), how much have you
+ *   paid so far this month, and which debt is your #1 priority under Avalanche or Snowball?
+ * - Plus a full payment history timeline combining bank transactions and manual "Mark Paid" taps!
+ *
+ * WHY IT LIVES SEPARATELY FROM UI SCREENS ("MATH ENGINE"):
+ * Separating due-date and urgency rules from Jetpack Compose cards guarantees the Home
+ * `BILLS_THIS_CHECK` card and the dedicated Bills & Debts screen never disagree on whether a
+ * bill is paid or overdue.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Calls `DebtCalculator.prioritizeActiveDebts(debts, strategy)` to rank debts 1, 2, 3...
+ * - Reads `PaycheckBreakdown` (produced by `PaycheckCalculator`) for `currentPayDate`,
+ *   `followingPayDate`, and `perPaycheckReserve`.
+ * - Called by `BillsDebtsViewModel` and `DashboardViewModel` to populate bills/debt UI cards.
+ *
+ * SAFE VS. UNSAFE TO EDIT:
+ * - SAFE: Adjusting the `daysUntilDue <= 5L` "Due Soon" threshold inside `urgencyFor` if you want
+ *   earlier or later warnings.
+ * - LEAVE ALONE: `DueUrgency` enum names, data class properties, and `BillRecurrence` date-stepping logic.
+ */
 package com.example.financehome.domain
 
 import com.example.financehome.data.model.Bill
@@ -13,6 +39,9 @@ import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
+/**
+ * Five-step urgency badge shown next to every bill and debt item.
+ */
 enum class DueUrgency {
     OVERDUE,
     DUE_TODAY,
@@ -21,6 +50,9 @@ enum class DueUrgency {
     PAID
 }
 
+/**
+ * Computed status card data for a single recurring [bill] in the active cycle.
+ */
 data class BillCycleStatus(
     val bill: Bill,
     val displayDueDate: LocalDate,
@@ -35,6 +67,9 @@ data class BillCycleStatus(
     val perPaycheckShare: Double
 )
 
+/**
+ * Computed status card data for a single [debt] account, including priority rank and monthly interest burn.
+ */
 data class DebtCycleStatus(
     val debt: Debt,
     val displayDueDate: LocalDate,
@@ -50,6 +85,10 @@ data class DebtCycleStatus(
     val isPriorityTarget: Boolean
 )
 
+/**
+ * One entry in a bill's or debt's payment history log—either backed by a real bank/manual
+ * `Transaction` or recorded via a "Mark Paid" occurrence tap (`isOccurrenceOnly = true`).
+ */
 data class ObligationPaymentRecord(
     val id: String,
     val amount: Double,
@@ -60,8 +99,13 @@ data class ObligationPaymentRecord(
     val isOccurrenceOnly: Boolean = false
 )
 
+/** Alias so bill-specific callers can refer to [ObligationPaymentRecord] clearly. */
 typealias BillPaymentRecord = ObligationPaymentRecord
 
+/**
+ * Top-level summary card metrics for the Bills & Debts screen (monthly fixed nut, paid progress,
+ * items due before next payday, and total debt progress).
+ */
 data class ObligationsSummaryInsights(
     val totalMonthlyBillsNormalized: Double = 0.0,
     val totalMonthlyDebtMinimums: Double = 0.0,
@@ -84,8 +128,14 @@ data class ObligationsSummaryInsights(
     val overallDebtPayoffFraction: Float = 0f
 )
 
+/**
+ * Pure calculator that evaluates bills, debts, urgency badges, monthly progress, and payment history.
+ */
 object ObligationInsightsCalculator {
 
+    /**
+     * Converts paid status + days remaining into a [DueUrgency] badge (`DUE_SOON` = 1 to 5 days out).
+     */
     private fun urgencyFor(isPaid: Boolean, daysUntilDue: Long): DueUrgency {
         return when {
             isPaid -> DueUrgency.PAID
@@ -96,6 +146,10 @@ object ObligationInsightsCalculator {
         }
     }
 
+    /**
+     * Picks the next upcoming payday boundary after [currentDate] from [breakdown] so we know
+     * which unpaid bills/debts must be paid before the next paycheck arrives.
+     */
     fun resolveUpcomingPaydayBoundary(
         breakdown: PaycheckBreakdown,
         currentDate: LocalDate = LocalDate.now()
@@ -107,6 +161,13 @@ object ObligationInsightsCalculator {
         }
     }
 
+    /**
+     * Evaluates one [bill]'s paid/unpaid status, due date, urgency badge, and per-paycheck reserve share.
+     *
+     * Handles Monthly, Weekly/Bi-Weekly, and Yearly recurrences differently using saved
+     * [occurrences] (from Room's `bill_occurrences` table) plus fallback flags on the [Bill] itself.
+     * Calls [urgencyFor] to compute the final [DueUrgency] badge.
+     */
     fun evaluateBillStatus(
         bill: Bill,
         occurrences: List<BillOccurrenceEntity>,
@@ -121,6 +182,7 @@ object ObligationInsightsCalculator {
             paidOccDates.maxOrNull()
         ).maxOrNull()
 
+        // Clamp dueDayOfMonth to the length of the current month (e.g., 31st -> Feb 28/29).
         val thisMonthDue = currentDate.withDayOfMonth(minOf(bill.dueDayOfMonth.coerceIn(1, 31), currentDate.lengthOfMonth()))
         val effectiveNext = bill.getEffectiveNextDueDate(currentDate)
 
@@ -167,6 +229,7 @@ object ObligationInsightsCalculator {
                     scheduledCandidates.firstOrNull { !it.isBefore(searchWindowStart) && !paidOccDates.contains(it) }
                         ?: effectiveNext
                 }
+                // Step forward past any already-paid occurrences (up to 12 cycles guard).
                 var guard = 0
                 while (paidOccDates.contains(nextUnpaid) && guard < 12) {
                     nextUnpaid = bill.advanceDueDate(nextUnpaid)
@@ -210,6 +273,7 @@ object ObligationInsightsCalculator {
         val urgency = urgencyFor(isPaidCycle, daysUntilDue)
         val isDueBeforePaycheck = !isPaidCycle && displayDue.isBefore(nextPaydayBoundary)
         val monthlyEq = bill.monthlyEquivalentAmount()
+        // Spread annual bill cost evenly across all paychecks in a year.
         val perPaycheck = if (paychecksPerYear > 0.0) (monthlyEq * 12.0) / paychecksPerYear else 0.0
 
         return BillCycleStatus(
@@ -227,6 +291,10 @@ object ObligationInsightsCalculator {
         )
     }
 
+    /**
+     * Evaluates a single [debt] account's monthly payment status, estimated monthly interest burn
+     * (`balance * apr / 12`), payoff progress bar fraction, and priority rank from [priorityRankMap].
+     */
     fun evaluateDebtStatus(
         debt: Debt,
         priorityRankMap: Map<String, Int>,
@@ -269,6 +337,16 @@ object ObligationInsightsCalculator {
         )
     }
 
+    /**
+     * Master entry point that computes all [BillCycleStatus] items, [DebtCycleStatus] items, and
+     * [ObligationsSummaryInsights] totals in one coordinated pass.
+     *
+     * WHY IT CALLS OTHER HELPERS:
+     * 1. [resolveUpcomingPaydayBoundary] finds the next payday cutoff from [paycheckBreakdown].
+     * 2. [evaluateBillStatus] and [billSortComparator] evaluate & sort bills (unpaid & earliest first).
+     * 3. [DebtCalculator.prioritizeActiveDebts] ranks debts according to Avalanche or Snowball [strategy]
+     *    before [evaluateDebtStatus] builds each debt's card data.
+     */
     fun computeAllInsights(
         bills: List<Bill>,
         debts: List<Debt>,
@@ -285,6 +363,7 @@ object ObligationInsightsCalculator {
             evaluateBillStatus(bill, occurrences, nextPaydayBoundary, paychecksPerYear, currentDate)
         }.sortedWith(billSortComparator())
 
+        // Rank active debts (1 = top target) using the user's chosen Snowball or Avalanche strategy.
         val prioritizedIds = DebtCalculator.prioritizeActiveDebts(debts, strategy)
             .mapIndexed { idx, d -> d.id to (idx + 1) }
             .toMap()
@@ -379,6 +458,10 @@ object ObligationInsightsCalculator {
         return Triple(billStatuses, debtStatuses, summary)
     }
 
+    /**
+     * Builds a map of `billId -> payment history` (newest first), merging actual linked debit
+     * [transactions] with any manual "Mark Paid" [occurrences] that don't have a linked transaction.
+     */
     fun buildBillPaymentHistory(
         bills: List<Bill>,
         occurrences: List<BillOccurrenceEntity>,
@@ -394,6 +477,7 @@ object ObligationInsightsCalculator {
             val billOccs = occsByBillId[bill.id].orEmpty()
             val linkedTxIdsFromOcc = billOccs.mapNotNull { it.matchedTransactionId }.toSet()
 
+            // Real debit transactions linked directly to this bill or matched via an occurrence.
             val txRecords = transactions
                 .filter { tx ->
                     tx.type == TransactionType.DEBIT &&
@@ -413,6 +497,7 @@ object ObligationInsightsCalculator {
                     )
                 }
 
+            // Include manual "Mark Paid" taps that have no backing bank transaction so history isn't missing.
             val txRecordIds = transactions.map { it.id }.toSet()
             val unmatchedOccRecords = billOccs
                 .filter { occ ->
@@ -439,6 +524,10 @@ object ObligationInsightsCalculator {
         }
     }
 
+    /**
+     * Builds a map of `debtId -> payment history` (newest first) from debit [transactions]
+     * linked to each debt via `linkedDebtId`.
+     */
     fun buildDebtPaymentHistory(
         debts: List<Debt>,
         transactions: List<Transaction>
@@ -468,6 +557,7 @@ object ObligationInsightsCalculator {
         }
     }
 
+    /** Sorts unpaid bills first, then by earliest due date, then alphabetically by name. */
     private fun billSortComparator(): Comparator<BillCycleStatus> {
         return compareBy<BillCycleStatus>(
             { if (it.isPaidThisCycle) 1 else 0 },
@@ -476,6 +566,7 @@ object ObligationInsightsCalculator {
         )
     }
 
+    /** Sorts active unpaid debts first, then paid-this-cycle debts, then settled-in-full debts last. */
     private fun debtSortComparator(): Comparator<DebtCycleStatus> {
         return compareBy<DebtCycleStatus>(
             { if (it.isSettledInFull) 2 else if (it.isPaidThisCycle) 1 else 0 },

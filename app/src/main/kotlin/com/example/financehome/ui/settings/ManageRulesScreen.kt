@@ -1,3 +1,21 @@
+/**
+ * WHAT THIS FILE IS:
+ * The "Auto-Categorize Rules" management screen where you can view, search, add, delete, or clean up
+ * keyword rules that tell the app how to automatically categorize merchants (for example, always
+ * tagging `"kroger"` as Groceries / Need).
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Reads the live `rules` `StateFlow` from `ManageRulesViewModel` (which loads saved `CategoryRule`
+ *   rows from Room via `TransactionRepository`).
+ * - Those same rules are learned automatically when you swipe cards in `SwipeCategorizeScreen`, and
+ *   are evaluated by `AutoCategorizer` whenever bank notifications or CSV imports arrive.
+ * - Flags "malformed" rules (short `< 2` char words or generic words in `NotificationParser.DISALLOWED_MERCHANT_WORDS`
+ *   like `"com"` or `"android"`) so you can purge them in one tap.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: instructional text, search placeholder, button labels, and spacing.
+ * - Leave alone: the `DISALLOWED_MERCHANT_WORDS` validation checks and `viewModel` calls.
+ */
 package com.example.financehome.ui.settings
 
 import androidx.compose.foundation.layout.*
@@ -16,8 +34,13 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.financehome.data.model.CategoryRule
+import com.example.financehome.ui.transactions.AddCustomCategoryDialog
 import com.example.financehome.ui.transactions.PREDEFINED_CATEGORIES
 
+/**
+ * Scrollable screen listing every saved `CategoryRule`, with search, malformed-rule cleanup,
+ * and a floating "+" button to create new rules manually.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ManageRulesScreen(
@@ -26,15 +49,20 @@ fun ManageRulesScreen(
     modifier: Modifier = Modifier
 ) {
     val rules by viewModel.rules.collectAsState()
+    val customCategories by viewModel.customCategories.collectAsState()
+    val availableCategories by viewModel.availableCategories.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
+    // Detect overly broad rules (e.g. 1-letter words or generic words like "com") that would mis-tag too many notifications.
     val malformedRules = remember(rules) {
         rules.filter {
             it.keyword.trim().length < 2 || com.example.financehome.service.NotificationParser.DISALLOWED_MERCHANT_WORDS.contains(it.keyword.trim().lowercase())
         }
     }
 
+    // Narrow the list by keyword or category whenever the user types in the search box.
     val filteredRules = remember(rules, searchQuery) {
         if (searchQuery.isBlank()) rules
         else rules.filter {
@@ -138,6 +166,65 @@ fun ManageRulesScreen(
                 }
             }
 
+            item {
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Custom Categories (${customCategories.size})",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                            TextButton(onClick = { showAddCategoryDialog = true }) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Add Category")
+                            }
+                        }
+                        if (customCategories.isEmpty()) {
+                            Text(
+                                text = "No custom categories yet. Tap Add Category (or + Custom in any category picker) to create your own.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        } else {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                items(customCategories, key = { it.name }) { custom ->
+                                    InputChip(
+                                        selected = false,
+                                        onClick = {},
+                                        label = { Text("${custom.icon} ${custom.name}") },
+                                        trailingIcon = {
+                                            IconButton(
+                                                onClick = { viewModel.deleteCustomCategory(custom.name) },
+                                                modifier = Modifier.size(18.dp)
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.Delete,
+                                                    contentDescription = "Delete ${custom.name}",
+                                                    modifier = Modifier.size(14.dp)
+                                                )
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+
             if (rules.size > 5) {
                 item {
                     OutlinedTextField(
@@ -227,8 +314,23 @@ fun ManageRulesScreen(
         }
     }
 
+    if (showAddCategoryDialog) {
+        AddCustomCategoryDialog(
+            existingCategoryNames = availableCategories,
+            onDismiss = { showAddCategoryDialog = false },
+            onConfirm = { name, icon, defaultDisc ->
+                viewModel.addCustomCategory(name, icon, defaultDisc)
+                showAddCategoryDialog = false
+            }
+        )
+    }
+
     if (showAddDialog) {
         AddRuleDialog(
+            availableCategories = availableCategories,
+            onAddCustomCategory = { name, icon, defaultDisc ->
+                viewModel.addCustomCategory(name, icon, defaultDisc)
+            },
             onDismiss = { showAddDialog = false },
             onAddRule = { keyword, category, isDiscretionary, isRent ->
                 viewModel.addRule(keyword, category, isDiscretionary, isRent)
@@ -238,15 +340,35 @@ fun ManageRulesScreen(
     }
 }
 
+/**
+ * Pop-up dialog for creating a new `CategoryRule` (merchant keyword, category, Need/Want switch,
+ * and optional "Monthly Rent" flag). Blocks generic/too-short keywords before allowing Save.
+ */
 @Composable
 fun AddRuleDialog(
+    availableCategories: List<String> = PREDEFINED_CATEGORIES,
+    onAddCustomCategory: ((name: String, icon: String, defaultIsDiscretionary: Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
     onAddRule: (keyword: String, category: String, isDiscretionary: Boolean, isRent: Boolean) -> Unit
 ) {
     var keyword by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf(PREDEFINED_CATEGORIES.first()) }
+    var selectedCategory by remember { mutableStateOf(availableCategories.firstOrNull() ?: PREDEFINED_CATEGORIES.first()) }
     var isDiscretionary by remember { mutableStateOf(false) }
     var isRent by remember { mutableStateOf(false) }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
+
+    if (showAddCategoryDialog && onAddCustomCategory != null) {
+        AddCustomCategoryDialog(
+            existingCategoryNames = availableCategories,
+            onDismiss = { showAddCategoryDialog = false },
+            onConfirm = { name, icon, defaultDisc ->
+                onAddCustomCategory(name, icon, defaultDisc)
+                selectedCategory = name
+                isDiscretionary = defaultDisc
+                showAddCategoryDialog = false
+            }
+        )
+    }
 
     val cleanKeyword = keyword.trim().lowercase()
     val isDisallowed = com.example.financehome.service.NotificationParser.DISALLOWED_MERCHANT_WORDS.contains(cleanKeyword)
@@ -277,7 +399,7 @@ fun AddRuleDialog(
 
                 Text("Category:", style = MaterialTheme.typography.labelMedium)
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    items(PREDEFINED_CATEGORIES) { cat ->
+                    items(availableCategories) { cat ->
                         FilterChip(
                             selected = selectedCategory == cat,
                             onClick = {
@@ -289,6 +411,14 @@ fun AddRuleDialog(
                             },
                             label = { Text(cat, style = MaterialTheme.typography.labelSmall) }
                         )
+                    }
+                    if (onAddCustomCategory != null) {
+                        item {
+                            AssistChip(
+                                onClick = { showAddCategoryDialog = true },
+                                label = { Text("+ Custom", style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
                     }
                 }
 

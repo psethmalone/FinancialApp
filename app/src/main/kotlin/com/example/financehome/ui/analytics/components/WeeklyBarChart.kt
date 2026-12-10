@@ -1,3 +1,19 @@
+/**
+ * WHAT THIS FILE IS:
+ * A custom Week-by-Week Spending bar chart (`WeeklyBarChart`) that displays weekly spending columns
+ * side-by-side, overlays a horizontal average benchmark line, and lets you tap any week to compare
+ * it against your weekly average.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Called by `AnalyticsScreen.kt` with `report.weeklyBars` and `report.averageWeeklySpend`.
+ * - Scales each bar's height proportionally in Compose (`(bar.spending / ceiling) * 120.dp`),
+ *   highlighting the current week in the primary theme color and any tapped week in tertiary.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: bar width (`28.dp`), title/pill labels, and corner radius (`6.dp`).
+ * - Leave alone: `ceiling` calculation (`maxOf(maxSpend, averageWeeklySpend * 1.25, 10.0)`) and
+ *   `.coerceIn(...)`, which keep bars and the average reference line aligned and crash-free.
+ */
 package com.example.financehome.ui.analytics.components
 
 import androidx.compose.foundation.background
@@ -24,6 +40,9 @@ import com.example.financehome.domain.WeeklyBarData
 import java.text.NumberFormat
 import java.util.Locale
 
+/**
+ * Draws a weekly spending bar chart with an average-spend benchmark line and tap-to-inspect banner.
+ */
 @Composable
 fun WeeklyBarChart(
     weeklyBars: List<WeeklyBarData>,
@@ -40,9 +59,11 @@ fun WeeklyBarChart(
         return
     }
 
+    // Tracks which week bar was tapped so we can highlight it and show "+/- vs avg" above the bars.
     var selectedBarIndex by remember(weeklyBars) { mutableStateOf<Int?>(null) }
     val selectedBar = selectedBarIndex?.let { weeklyBars.getOrNull(it) }
     val maxSpend = weeklyBars.maxOfOrNull { it.spending } ?: 1.0
+    // Leave 25% headroom above the average (and at least $10) so the chart never looks squashed.
     val ceiling = maxOf(maxSpend, averageWeeklySpend * 1.25, 10.0)
 
     Column(
@@ -100,14 +121,14 @@ fun WeeklyBarChart(
             }
         }
 
-        // Bars Container
+        // Bars Container: Box lets us layer the horizontal average line underneath the week columns
         Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .height(170.dp)
                 .padding(top = 16.dp, bottom = 4.dp)
         ) {
-            // Dotted Average Line
+            // Horizontal Average Line positioned at the exact proportional height of `averageWeeklySpend`
             if (averageWeeklySpend > 0) {
                 val avgFraction = (averageWeeklySpend / ceiling).toFloat().coerceIn(0.05f, 0.95f)
                 Box(
@@ -129,6 +150,7 @@ fun WeeklyBarChart(
                 verticalAlignment = Alignment.Bottom
             ) {
                 weeklyBars.forEachIndexed { idx, bar ->
+                    // Scale bar height between 2% and 100% of 120.dp so even tiny weeks remain tappable.
                     val fraction = (bar.spending / ceiling).toFloat().coerceIn(0.02f, 1f)
                     val barHeight = (fraction * 120).dp
                     val isSelected = selectedBarIndex == idx

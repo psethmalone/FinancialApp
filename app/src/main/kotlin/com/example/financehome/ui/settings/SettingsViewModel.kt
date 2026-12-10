@@ -1,3 +1,26 @@
+/**
+ * WHAT THIS FILE IS:
+ * The "brain" (ViewModel) behind `SettingsScreen`. It ties together almost every utility feature
+ * in the app:
+ * - Checking & reconnecting Android notification permissions
+ * - Choosing which bank apps and SMS keywords to monitor (`NotificationFilterRepository`)
+ * - Saving Safe-to-Spend alert thresholds and firing test push alerts (`SpendingAlertRepository` / `SpendingAlertManager`)
+ * - Exporting/restoring full JSON backups and wiping data (`DataBackupManager`)
+ * - Exporting transactions as CSV
+ * - Checking for and downloading app updates from GitHub (`AppUpdateRepository`)
+ * - Running developer notification simulators and the parser sandbox (`NotificationLogRepository`, `NotificationParser`, `AutoCategorizer`)
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Combines multiple background `Flow`s (permissions, backup status, update status, logs, filter config,
+ *   and spending alert config) into one live `uiState: StateFlow<SettingsUiState>` watched by `SettingsScreen`.
+ * - Receives every user action via `onEvent(event: SettingsUiEvent)`.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: sample text strings in the simulators (`SimulateCashApp`, `SimulateAllyBank`, `SimulateBankSms`)
+ *   and status messages.
+ * - Leave alone: the `combine(...)` array indices in `uiState`, `Dispatchers.IO` file writing, and
+ *   `backupManager` / `appUpdateRepo` calls.
+ */
 package com.example.financehome.ui.settings
 
 import android.content.Context
@@ -35,6 +58,10 @@ import java.util.Date
 import java.util.Locale
 import javax.inject.Inject
 
+/**
+ * Result returned by the Notification Parser Sandbox in Developer Tools, showing what
+ * `NotificationParser` + `AutoCategorizer` extracted without saving anything to the database.
+ */
 data class ParserTestResult(
     val amount: Double?,
     val merchant: String,
@@ -43,6 +70,9 @@ data class ParserTestResult(
     val rawText: String
 )
 
+/**
+ * Hilt-injected ViewModel driving all Settings toggles, backups, updates, and diagnostics.
+ */
 @HiltViewModel
 class SettingsViewModel @Inject constructor(
     private val transactionRepo: TransactionRepository,
@@ -54,6 +84,7 @@ class SettingsViewModel @Inject constructor(
     private val backupManager: DataBackupManager
 ) : ViewModel() {
 
+    // Individual internal state holders combined into `uiState` below.
     private val isCloudSyncEnabled = MutableStateFlow(false)
     private val hasNotificationPermission = MutableStateFlow(false)
     private val isPostNotificationsGranted = MutableStateFlow(false)
@@ -70,6 +101,7 @@ class SettingsViewModel @Inject constructor(
     private val isAutoCheckUpdatesEnabled = MutableStateFlow(appUpdateRepo.isAutoCheckEnabled())
     private val showUpdateDialog = MutableStateFlow(false)
 
+    // Group 1: Cloud sync toggle + Android notification permissions + live listener connection status.
     private val permissionsAndSyncFlow = combine(
         isCloudSyncEnabled,
         hasNotificationPermission,
@@ -79,6 +111,7 @@ class SettingsViewModel @Inject constructor(
         arrayOf(cloud, listenerPerm, postPerm, listenerConnected)
     }
 
+    // Group 2: Temporary progress/feedback messages for CSV export, JSON backup/restore/reset, simulators, and sandbox.
     private val statusFeedbackFlow = combine(
         exportState,
         simulationFeedback,
@@ -91,6 +124,7 @@ class SettingsViewModel @Inject constructor(
         args
     }
 
+    // Group 3: App update check result, APK download progress, repo URL, auto-check flag, and dialog visibility.
     private val updateFlow = combine(
         updateCheckResult,
         downloadState,
@@ -101,6 +135,10 @@ class SettingsViewModel @Inject constructor(
         UpdateSnapshot(result, dl, repo, autoCheck, showDlg)
     }
 
+    /**
+     * Master `StateFlow` combining all settings groups and repository streams into one `SettingsUiState`
+     * so `SettingsScreen` automatically redraws whenever any preference, permission, or progress changes.
+     */
     val uiState: StateFlow<SettingsUiState> =
         combine(
             permissionsAndSyncFlow,
@@ -150,6 +188,9 @@ class SettingsViewModel @Inject constructor(
             )
         )
 
+    /**
+     * Routes every user action (`SettingsUiEvent`) from `SettingsScreen` to the right repository or helper.
+     */
     fun onEvent(event: SettingsUiEvent) {
         when (event) {
             is SettingsUiEvent.LoadSettings -> {
@@ -175,6 +216,7 @@ class SettingsViewModel @Inject constructor(
             is SettingsUiEvent.RestoreBackupFromUri -> restoreBackupFromUriInternal(event.context, event.uri, event.onComplete)
             is SettingsUiEvent.ResetAllData -> resetAllDataInternal(event.keepMonitoredApps, event.onComplete)
             is SettingsUiEvent.TestParseNotification -> viewModelScope.launch {
+                // Dry-run the parser & AutoCategorizer against custom text without writing to Room.
                 val parser = NotificationParser()
                 val amount = parser.extractProbableAmount(event.rawText)
                 val merchant = parser.extractProbableMerchant(event.rawText, event.title, event.packageName)
@@ -251,12 +293,14 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /** Queries Android to see whether Notification Listener Access and POST_NOTIFICATIONS are enabled. */
     private fun checkNotificationPermissionInternal(context: Context) {
         val enabledPackages = NotificationManagerCompat.getEnabledListenerPackages(context)
         hasNotificationPermission.value = enabledPackages.contains(context.packageName)
         isPostNotificationsGranted.value = NotificationManagerCompat.from(context).areNotificationsEnabled()
     }
 
+    /** Creates a full JSON snapshot of all Room tables & preferences via `DataBackupManager` and invokes `onBackupReady`. */
     private fun exportFullBackupInternal(onBackupReady: (File) -> Unit) {
         viewModelScope.launch {
             isBackingUp.value = true
@@ -272,6 +316,7 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /** Reads JSON text from the user-chosen backup file URI and restores all saved records via `DataBackupManager`. */
     private fun restoreBackupFromUriInternal(context: Context, uri: android.net.Uri, onComplete: (String) -> Unit) {
         viewModelScope.launch {
             isRestoring.value = true
@@ -297,6 +342,7 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /** Wipes local app data via `DataBackupManager` and notifies the UI when finished. */
     private fun resetAllDataInternal(keepMonitoredApps: Boolean, onComplete: () -> Unit) {
         viewModelScope.launch {
             isResetting.value = true
@@ -312,6 +358,10 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Checks `AppUpdateRepository` (GitHub releases or custom JSON manifest) for a newer app version.
+     * If a newer APK was already downloaded into cache, sets `DownloadState.Success` so it's ready to install.
+     */
     private fun checkForUpdatesInternal() {
         viewModelScope.launch {
             updateCheckResult.value = UpdateCheckResult.Checking
@@ -333,6 +383,10 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Writes all saved transactions to a temporary `.csv` file on a background I/O thread (`Dispatchers.IO`),
+     * properly escaping quotes inside merchant/notes fields, then hands the file back on the Main thread.
+     */
     private fun exportTransactionsAsCsvInternal(context: Context, onExportReady: (File) -> Unit) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) {
@@ -365,6 +419,7 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    /** Small internal snapshot bundling all update-related flows together before merging into `SettingsUiState`. */
     private data class UpdateSnapshot(
         val updateCheckResult: UpdateCheckResult,
         val downloadState: DownloadState,

@@ -1,3 +1,26 @@
+/**
+ * PLAIN-ENGLISH OVERVIEW:
+ * This file is the app's "Charts & Reports Math Engine." Given your list of saved transactions
+ * and a chosen time window (like "This Month" or "Last 90 Days"), it computes cash flow totals,
+ * Needs vs. Wants percentages, category pie-chart slices, weekly spending bars, 6-month trends,
+ * and your top 5 merchants.
+ *
+ * WHY IT LIVES SEPARATELY FROM UI SCREENS ("MATH ENGINE"):
+ * Doing grouping, sorting, and percentage math here (instead of inside Compose UI screens) keeps
+ * the Analytics screen fast and readable, and lets automated tests verify every chart calculation.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Calls `DateRangeHelper.getRangeForAnalytics(...)` so "This Month" matches the Dashboard's month bounds.
+ * - Calls `Transaction.isQualifiedSpending()` and `Transaction.isInternalTransfer()` from
+ *   `TransactionSpendingRules.kt` so transfers, credit card payments, refunds, and work-reimbursable
+ *   expenses don't inflate your personal spending charts.
+ * - Returns an `AnalyticsReport` (defined in `AnalyticsModels.kt`) to `AnalyticsViewModel`.
+ *
+ * SAFE VS. UNSAFE TO EDIT:
+ * - SAFE: Changing hex colors in `CategoryColors` or `FallbackPalette` if you want different chart colors,
+ *   or changing `.take(5)` in `computeTopMerchants` to show more/fewer top merchants.
+ * - LEAVE ALONE: `generateReport` signature and spending/transfer exclusion checks.
+ */
 package com.example.financehome.domain
 
 import androidx.compose.ui.graphics.Color
@@ -10,8 +33,12 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/**
+ * Pure analytics calculator that transforms raw [Transaction] lists into [AnalyticsReport] charts/metrics.
+ */
 object AnalyticsEngine {
 
+    // Fixed color assignments for common spending categories so charts stay visually consistent.
     val CategoryColors = mapOf(
         "Groceries" to Color(0xFF2E7D32),       // Rich Green
         "Food & Dining" to Color(0xFFFF8F00),   // Amber/Orange
@@ -30,6 +57,7 @@ object AnalyticsEngine {
         "Other" to Color(0xFF546E7A)            // Blue Grey
     )
 
+    // Rotating backup palette used when a user creates a custom category not listed above.
     private val FallbackPalette = listOf(
         Color(0xFF1E88E5), Color(0xFF43A047), Color(0xFFFB8C00),
         Color(0xFF8E24AA), Color(0xFF00ACC1), Color(0xFFE53935),
@@ -37,14 +65,27 @@ object AnalyticsEngine {
         Color(0xFFD81B60), Color(0xFF00897B), Color(0xFF6D4C41)
     )
 
+    /**
+     * Picks a consistent chart [Color] for [category], trying exact match first, then partial
+     * keyword match, then hashing unknown/custom names deterministically into [FallbackPalette].
+     */
     fun getCategoryColor(category: String, index: Int = 0): Color {
-        return CategoryColors[category]
-            ?: CategoryColors.entries.firstOrNull { it.key.contains(category, ignoreCase = true) }?.value
-            ?: FallbackPalette[index % FallbackPalette.size]
+        CategoryColors[category]?.let { return it }
+        CategoryColors.entries.firstOrNull { it.key.contains(category, ignoreCase = true) }?.let { return it.value }
+        val hashIndex = if (index != 0) index else (category.trim().lowercase(Locale.US).hashCode() and 0x7fffffff)
+        return FallbackPalette[hashIndex % FallbackPalette.size]
     }
 
     /**
-     * Generates a comprehensive analytical report from the full list of transactions.
+     * Generates a comprehensive [AnalyticsReport] from the full list of [transactions] for the
+     * selected [period].
+     *
+     * Orchestrates five specialized helpers:
+     * 1. [computeDateRange] (via `DateRangeHelper`) to pick exact start/end boundaries
+     * 2. [computeCashFlow] for total income, spending, savings rate, and Needs vs. Wants
+     * 3. [computeCategorySlices] for category pie chart percentages
+     * 4. [computeWeeklyBars] for weekly spending bars & average weekly spend
+     * 5. [computeMonthlyTrends] and [computeTopMerchants] for 6-month trends and top stores
      */
     fun generateReport(
         transactions: List<Transaction>,
@@ -54,30 +95,30 @@ object AnalyticsEngine {
     ): AnalyticsReport {
         val (startDate, endDate) = computeDateRange(period, today, transactions, zoneId)
 
-        // Map transactions with local dates
+        // Convert each transaction's epoch-millisecond timestamp into a local calendar date once up front.
         val transactionsWithDates = transactions.map { t ->
             val date = Instant.ofEpochMilli(t.timestampMillis).atZone(zoneId).toLocalDate()
             t to date
         }
 
-        // Filter for period
+        // Keep only transactions inside [startDate, endDate] for period-specific totals.
         val periodTransactions = transactionsWithDates.filter { (_, date) ->
             !date.isBefore(startDate) && !date.isAfter(endDate)
         }.map { it.first }
 
-        // Cash flow summary
+        // Cash flow summary (income, expense, savings, needs vs wants)
         val cashFlow = computeCashFlow(periodTransactions)
 
-        // Category breakdown
+        // Category breakdown (sorted largest to smallest)
         val categorySlices = computeCategorySlices(periodTransactions, cashFlow.totalExpense)
 
-        // Weekly breakdown
+        // Weekly breakdown (always uses transactionsWithDates so rolling windows have full history)
         val (weeklyBars, avgWeekly) = computeWeeklyBars(transactionsWithDates, period, startDate, endDate, today)
 
-        // Monthly trends across last 6 calendar months
+        // Monthly trends across last 6 calendar months (independent of selected period filter)
         val monthlyTrends = computeMonthlyTrends(transactionsWithDates, today)
 
-        // Top merchants
+        // Top 5 merchants in the selected period
         val topMerchants = computeTopMerchants(periodTransactions)
 
         return AnalyticsReport(
@@ -93,6 +134,10 @@ object AnalyticsEngine {
         )
     }
 
+    /**
+     * Delegates to [DateRangeHelper.getRangeForAnalytics] so Analytics uses the same date rules
+     * as the rest of the app.
+     */
     private fun computeDateRange(
         period: AnalyticsPeriod,
         today: LocalDate,
@@ -103,6 +148,10 @@ object AnalyticsEngine {
         return range.startDate to range.endDate
     }
 
+    /**
+     * Sums income (non-transfer credits) and qualified spending (via `isQualifiedSpending()`),
+     * splitting spending into Needs (`!isDiscretionary`) vs. Wants (`isDiscretionary`).
+     */
     private fun computeCashFlow(transactions: List<Transaction>): CashFlowSummary {
         var totalIncome = 0.0
         var totalExpense = 0.0
@@ -111,10 +160,12 @@ object AnalyticsEngine {
 
         for (t in transactions) {
             if (t.type == TransactionType.CREDIT) {
+                // Only count real inbound money, not internal transfers from another personal account.
                 if (!t.isInternalTransfer()) {
                     totalIncome += t.amount
                 }
             } else if (t.isQualifiedSpending()) {
+                // `isQualifiedSpending()` already filters out transfers, card payments, refunds, and work-reimbursable items.
                 totalExpense += t.amount
                 if (t.isDiscretionary) {
                     wantsTotal += t.amount
@@ -146,6 +197,10 @@ object AnalyticsEngine {
         )
     }
 
+    /**
+     * Groups qualified spending transactions by category, computes each category's share of
+     * [totalExpense], and assigns chart colors via [getCategoryColor].
+     */
     private fun computeCategorySlices(
         transactions: List<Transaction>,
         totalExpense: Double
@@ -174,6 +229,11 @@ object AnalyticsEngine {
             }
     }
 
+    /**
+     * Builds weekly spending bars and calculates the average weekly spend.
+     * - For `THIS_MONTH` / `LAST_MONTH`: splits the month into 4 calendar buckets (Days 1-7, 8-14, 15-21, 22-end).
+     * - For `LAST_30_DAYS` / `LAST_90_DAYS` / `ALL_TIME`: builds rolling 7-day chunks ending at [endDate].
+     */
     private fun computeWeeklyBars(
         transactionsWithDates: List<Pair<Transaction, LocalDate>>,
         period: AnalyticsPeriod,
@@ -217,7 +277,7 @@ object AnalyticsEngine {
                 )
             }
         } else {
-            // 4 rolling 7-day chunks ending at endDate
+            // 4 rolling 7-day chunks ending at endDate (or 8 chunks for Last 90 Days)
             var currentEnd = endDate
             val numWeeks = if (period == AnalyticsPeriod.LAST_90_DAYS) 8 else 4
 
@@ -250,6 +310,10 @@ object AnalyticsEngine {
         return bars to avgWeekly
     }
 
+    /**
+     * Computes monthly income, qualified spending, and net cash flow across the past 6 calendar
+     * months (oldest to newest) for the multi-month trend chart.
+     */
     private fun computeMonthlyTrends(
         transactionsWithDates: List<Pair<Transaction, LocalDate>>,
         today: LocalDate
@@ -257,7 +321,7 @@ object AnalyticsEngine {
         val trends = mutableListOf<MonthlyTrendData>()
         val dtf = DateTimeFormatter.ofPattern("MMM", Locale.US)
 
-        // Past 6 calendar months
+        // Past 6 calendar months (5 months ago down to 0 = current month)
         for (i in 5 downTo 0) {
             val ym = YearMonth.from(today).minusMonths(i.toLong())
             val start = ym.atDay(1)
@@ -294,6 +358,9 @@ object AnalyticsEngine {
         return trends
     }
 
+    /**
+     * Ranks merchants by total qualified spending in the period and returns the top 5.
+     */
     private fun computeTopMerchants(transactions: List<Transaction>): List<MerchantSpend> {
         return transactions.filter { it.isQualifiedSpending() }
             .groupBy { it.merchant }

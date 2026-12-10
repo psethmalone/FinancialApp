@@ -1,3 +1,24 @@
+/**
+ * What this file is:
+ * This is the "brain" (ViewModel) for the Work Travel Hub (`TravelScreen`). It collects saved
+ * travel weeks, refundable expenses, Travel Vault booking records, bank transactions, and paycheck
+ * schedule settings, runs all travel pay & linking math in the background, and exposes a single
+ * live `TravelUiState` to the screen.
+ *
+ * How it connects to the rest of the app:
+ * - Talks to `TravelRepository` to read/save travel weeks, refundable expenses, and Travel Vault info.
+ * - Talks to `ReceiptRepository` to save receipt photos, run OCR receipt scanning, and edit receipt line items.
+ * - Talks to `BillRepository` (`billRepo.paycheckConfig`) so travel weeks are automatically grouped into
+ *   your Active Pay Period vs archived Pay Period History.
+ * - Calls `TravelCalculator` (domain layer) for per-diem & weekly bonus math, pay-period partitioning,
+ *   and deployment-linked Travel Vault receipt filtering.
+ *
+ * Safe for beginners to edit vs leave alone:
+ * - Safe to edit: small limits like `.take(40)` (how many candidate bank debits appear in the link picker)
+ *   or `.coerceIn(0, 7)` / `.coerceIn(1, 7)` if days-per-week bounds ever changed.
+ * - Leave alone: `combine(...)` streams, `StateFlow` setup, `attachReceiptInternal`, and
+ *   `DeleteRefundableExpense` logic (which carefully protects linked bank transactions and their receipts).
+ */
 package com.example.financehome.ui.travel
 
 import android.net.Uri
@@ -31,6 +52,11 @@ import kotlinx.coroutines.launch
 import java.io.File
 import javax.inject.Inject
 
+/**
+ * ViewModel for the Work Travel Hub (`TravelScreen`).
+ * Uses a primary private constructor so production builds inject `BillRepository`'s live paycheck
+ * schedule via Hilt (`@Inject constructor`), while tests can construct it without `BillRepository`.
+ */
 @HiltViewModel
 class TravelViewModel private constructor(
     private val travelRepo: TravelRepository,
@@ -38,6 +64,7 @@ class TravelViewModel private constructor(
     private val paycheckConfigFlow: Flow<PaycheckConfig>
 ) : ViewModel() {
 
+    // Main constructor used automatically by Android/Hilt dependency injection.
     @Inject
     constructor(
         travelRepo: TravelRepository,
@@ -45,15 +72,19 @@ class TravelViewModel private constructor(
         billRepo: BillRepository
     ) : this(travelRepo, receiptRepo, billRepo.paycheckConfig)
 
+    // Convenience constructor using default PaycheckConfig (used mainly in unit tests).
     constructor(
         travelRepo: TravelRepository,
         receiptRepo: ReceiptRepository
     ) : this(travelRepo, receiptRepo, flowOf(PaycheckConfig()))
 
+    // Temporary UI state held in memory while the Travel Hub is open (search text, category chip, OCR spinner).
     private val infoSearchQuery = MutableStateFlow("")
     private val selectedInfoType = MutableStateFlow<TravelInfoType?>(null)
     private val isScanningReceipt = MutableStateFlow(false)
 
+    // Live-filters Travel Vault cards whenever saved records, the search box, or the type chip changes.
+    // Searches across title, provider, confirmation/PNR, ticket/KTN, date, details, deployment name, Yard #, and notes.
     private val recordsFilterFlow = combine(
         travelRepo.travelInfoRecords,
         infoSearchQuery,
@@ -77,6 +108,7 @@ class TravelViewModel private constructor(
         Triple(query, typeFilter, filtered)
     }
 
+    // Pairs your default travel pay rates with your biweekly paycheck schedule.
     private val configsFlow = combine(
         travelRepo.travelPayConfig,
         paycheckConfigFlow
@@ -84,6 +116,7 @@ class TravelViewModel private constructor(
         travelCfg to payCfg
     }
 
+    // Bundles bank transactions, work-tagged transactions, and the OCR loading flag so the main `combine` fits 5 inputs.
     private val transactionsGroupFlow = combine(
         travelRepo.allTransactions,
         travelRepo.reimbursableTransactions,
@@ -92,6 +125,11 @@ class TravelViewModel private constructor(
         Triple(allTxs, reimbTxs, scanning)
     }
 
+    /**
+     * Master live `StateFlow` observed by `TravelScreen`.
+     * Whenever any saved week, expense, receipt, bank transaction, or Travel Vault card changes in
+     * Room storage, this block automatically recalculates everything on a background thread (`Dispatchers.Default`).
+     */
     val uiState: StateFlow<TravelUiState> =
         combine(
             configsFlow,
@@ -101,22 +139,28 @@ class TravelViewModel private constructor(
             transactionsGroupFlow
         ) { configPair, weeks, expenses, recordState, txGroup ->
             val (config, payConfig) = configPair
+            // Compute top-bar totals (active extra pay, active days out, pending/reimbursed refund totals).
             val summary = TravelCalculator.summarize(weeks, expenses, payConfig)
+            // Split travel weeks into the current Active Work Pay Period vs archived Pay Period History.
             val schedulePartition = TravelCalculator.partitionWeeksByPayPeriod(weeks, payConfig)
             val (allTxs, reimbTxs, scanning) = txGroup
+            // Build fast lookup maps so each refundable expense knows its linked bank transaction (if any).
             val txById = allTxs.associateBy { it.id }
             val linkedExpenseIds = expenses.mapNotNull { it.linkedTransactionId }.toSet()
             val linkedMap = expenses.mapNotNull { exp ->
                 exp.linkedTransactionId?.let { txId -> txById[txId]?.let { exp.id to it } }
             }.toMap()
+            // For every Travel Vault card, find qualifying receipt-backed expenses matching its Deployment Name or Yard #.
             val vaultExpensesMap = recordState.third.associate { rec ->
                 rec.id to TravelCalculator.filterReceiptedVaultExpenses(rec, expenses, linkedMap)
             }
+            // Work-tagged bank debits that don't yet have a refundable trip container.
             val unlinkedReimb = reimbTxs.filter { tx ->
                 tx.type == TransactionType.DEBIT &&
                     tx.linkedTravelExpenseId == null &&
                     !linkedExpenseIds.contains(tx.id)
             }
+            // Up to 40 recent unlinked debit transactions that can be manually linked to a refundable expense.
             val candidateDebits = allTxs.filter { tx ->
                 tx.type == TransactionType.DEBIT && !linkedExpenseIds.contains(tx.id)
             }.take(40)
@@ -146,18 +190,28 @@ class TravelViewModel private constructor(
                 initialValue = TravelUiState()
             )
 
+    /** Creates a temporary image file + URI so the phone camera can save a snapped receipt photo. */
     fun createReceiptCaptureFile(): Pair<File, Uri> = receiptRepo.createReceiptCaptureFile()
 
+    /** Copies a photo chosen from the phone's gallery into private app storage (`suspend` = background work). */
     suspend fun savePickedImageToInternalStorage(uri: Uri): String = receiptRepo.savePickedImageToInternalStorage(uri)
 
+    /** Runs OCR text recognition on a receipt photo before the expense is saved (to pre-fill merchant & amount). */
     suspend fun scanReceiptOnly(imageUriString: String): ParsedReceipt =
         receiptRepo.parseReceiptFromUri(imageUriString)
 
+    /** Streams itemized receipt line items if this expense is linked to a bank transaction. */
     fun getReceiptItemsForExpense(expense: RefundableExpenseEntity): Flow<List<ReceiptItem>> {
         val txId = expense.linkedTransactionId ?: return flowOf(emptyList())
         return receiptRepo.getReceiptItems(txId)
     }
 
+    /**
+     * Attaches a receipt photo to an expense and scans it with OCR.
+     * If the expense has a linked bank transaction, `processAndAttachReceipt` also saves the parsed
+     * line items onto that bank transaction so both screens stay in sync; otherwise it only parses
+     * the image and stores the photo URI on the travel expense.
+     */
     private suspend fun attachReceiptInternal(
         expenseId: String,
         linkedTransactionId: String?,
@@ -176,10 +230,15 @@ class TravelViewModel private constructor(
         return parsed
     }
 
+    /**
+     * Handles every `TravelUiEvent` sent by `TravelScreen`.
+     * Database and OCR operations run inside `viewModelScope.launch` so they execute off the UI thread.
+     */
     fun onEvent(event: TravelUiEvent) {
         when (event) {
             is TravelUiEvent.UpdateInfoSearchQuery -> infoSearchQuery.value = event.query
             is TravelUiEvent.SelectInfoType -> selectedInfoType.value = event.type
+            // Save updated default per diem, Business/CAT bonus rates, and bonus growth formula.
             is TravelUiEvent.UpdateDefaultConfig -> {
                 travelRepo.updateTravelPayConfig(
                     TravelPayConfig(
@@ -192,6 +251,7 @@ class TravelViewModel private constructor(
                     )
                 )
             }
+            // Create or update a travel week, reading the current PaycheckConfig so the week gets tagged to the right pay period.
             is TravelUiEvent.SaveTravelWeek -> viewModelScope.launch {
                 val activePayConfig = paycheckConfigFlow.first()
                 travelRepo.saveTravelWeek(
@@ -207,12 +267,21 @@ class TravelViewModel private constructor(
                     isPaidOut = event.isPaidOut,
                     notes = event.notes,
                     paycheckConfig = activePayConfig,
-                    isCatSupport = event.isCatSupport
+                    isCatSupport = event.isCatSupport,
+                    autoIncrementDays = event.autoIncrementDays,
+                    tripStartDate = event.tripStartDate
                 )
             }
+            // Adjust days out via the +/- buttons on a week card (from today's effective days out) and pause auto-increment.
             is TravelUiEvent.AdjustWeekDaysOut -> viewModelScope.launch {
-                travelRepo.updateWeekDaysOut(event.week, (event.week.daysOut + event.delta).coerceIn(0, 7))
+                val effectiveDays = TravelCalculator.resolveEffectiveDaysOut(event.week)
+                travelRepo.updateWeekDaysOut(event.week, (effectiveDays + event.delta).coerceIn(0, 7))
             }
+            // Toggle automatic +1 day/day counting on an active travel week.
+            is TravelUiEvent.ToggleWeekAutoIncrement -> viewModelScope.launch {
+                travelRepo.toggleWeekAutoIncrement(event.week)
+            }
+            // Toggle strictly this week between Business Support and CAT Support weekly bonus rates.
             is TravelUiEvent.ToggleWeekCatSupport -> viewModelScope.launch {
                 travelRepo.toggleWeekCatSupport(event.week)
             }
@@ -225,6 +294,7 @@ class TravelViewModel private constructor(
             is TravelUiEvent.DeleteTravelWeek -> viewModelScope.launch {
                 travelRepo.deleteTravelWeek(event.week)
             }
+            // Save a new refundable expense (optionally creating a linked bank transaction) and OCR-scan any attached receipt.
             is TravelUiEvent.AddRefundableExpense -> viewModelScope.launch {
                 val created = travelRepo.addRefundableExpense(
                     merchant = event.merchant,
@@ -248,6 +318,7 @@ class TravelViewModel private constructor(
                     }
                 }
             }
+            // Bidirectional edit: updates the travel expense AND propagates merchant, amount, category, date, and Yard # to any linked bank transaction.
             is TravelUiEvent.UpdateRefundableExpenseDetails -> viewModelScope.launch {
                 travelRepo.updateRefundableExpenseDetails(
                     expense = event.expense,
@@ -270,6 +341,7 @@ class TravelViewModel private constructor(
                     alsoLogReimbursementCredit = event.alsoLogReimbursementCredit
                 )
             }
+            // Converts an unlinked work-tagged bank transaction into a tracked refundable expense container.
             is TravelUiEvent.SetTransactionReimbursementStatus -> viewModelScope.launch {
                 travelRepo.setTransactionReimbursementStatus(
                     transaction = event.transaction,
@@ -281,6 +353,7 @@ class TravelViewModel private constructor(
             is TravelUiEvent.LinkTransactionToExpense -> viewModelScope.launch {
                 travelRepo.linkTransactionToExpense(event.expenseId, event.transaction)
             }
+            // Creates a matching bank transaction for a standalone expense and attaches any existing receipt photo + line items to it.
             is TravelUiEvent.CreateBankTransactionForExpense -> viewModelScope.launch {
                 val createdTx = travelRepo.createLinkedBankTransactionForExpense(event.expense)
                 val uri = event.expense.receiptImageUri
@@ -351,6 +424,7 @@ class TravelViewModel private constructor(
             is TravelUiEvent.DeleteTravelInfo -> viewModelScope.launch {
                 travelRepo.deleteTravelInfo(event.record)
             }
+            // Marks all open expenses for a selected trip (or all trips if tripName is null) as Submitted or Reimbursed.
             is TravelUiEvent.BatchUpdateTripStatus -> viewModelScope.launch {
                 travelRepo.batchUpdateTripReimbursementStatus(
                     tripName = event.tripName,

@@ -1,3 +1,39 @@
+/**
+ * ============================================================================
+ * UnrecognizedNotificationsSheet.kt — Review Unrecognized Bank Alerts Sheet
+ * ============================================================================
+ *
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * When the app's background notification listener catches an alert from one of
+ * your banking/card apps that it can't automatically parse into a dollar
+ * amount and merchant, it saves the alert for you to review here. Tapping the
+ * bell icon at the top of the Cash Flow tab opens this bottom sheet, where
+ * each card lets you:
+ * - "Log": Pre-fills a transaction popup with our best guess at the dollar
+ *   amount and merchant so you can save it into your budget.
+ * - "Rule": Creates an automatic categorization rule for that merchant keyword
+ *   so future alerts from that store are logged automatically.
+ * - Dismiss (trash icon): Marks the alert as handled/ignored (for example,
+ *   a security code or promo message that isn't a real purchase).
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Uses `NotificationParser` to guess the probable amount and merchant name
+ *   from the raw notification text, and checks `DISALLOWED_MERCHANT_WORDS` so
+ *   generic words aren't saved as auto-rules.
+ * - Uses Android's `PackageManager` and `NotificationFilterRepository.POPULAR_APPS`
+ *   to turn an internal package ID (like "com.chase.sig.android") into a
+ *   friendly app name (like "Chase").
+ * - Sends `onLogTransaction`, `onCreateRule`, and `onDismissNotification` back
+ *   to `CashFlowScreen` -> `DebtsViewModel` to save to phone storage.
+ *
+ * SAFE FOR BEGINNERS TO EDIT:
+ * - Default category string ("Food & Dining"), button labels ("Log", "Rule"),
+ *   header description text, padding, and card corner shapes.
+ *
+ * LEAVE ALONE UNLESS YOU KNOW KOTLIN/COMPOSE:
+ * - `NotificationParser` extraction calls and `DISALLOWED_MERCHANT_WORDS` check.
+ * ============================================================================
+ */
 package com.example.financehome.ui.cashflow
 
 import androidx.compose.foundation.background
@@ -27,6 +63,16 @@ import com.example.financehome.ui.theme.ColorWarning
 import androidx.compose.ui.platform.LocalContext
 import java.text.NumberFormat
 
+/**
+ * Modal bottom sheet listing all unresolved banking notifications captured by the
+ * notification listener, plus two popup dialogs for logging a transaction or
+ * saving a permanent merchant categorization rule.
+ *
+ * Inputs:
+ * - [notifications]: Unresolved alerts from `DebtsViewModel`.
+ * - [onLogTransaction], [onCreateRule], [onDismissNotification]: Callbacks routed
+ *   through `CashFlowScreen` to `DebtsViewModel`.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun UnrecognizedNotificationsSheet(
@@ -37,6 +83,7 @@ fun UnrecognizedNotificationsSheet(
     onCreateRule: (merchantKeyword: String, category: String, isDiscretionary: Boolean, notificationId: String?) -> Unit,
     onDismissNotification: (notificationId: String) -> Unit
 ) {
+    // Holds whichever notification card the user tapped "Log" or "Rule" on (null = dialog closed).
     var notificationToLog by remember { mutableStateOf<UnrecognizedNotification?>(null) }
     var notificationToCreateRule by remember { mutableStateOf<UnrecognizedNotification?>(null) }
 
@@ -127,7 +174,7 @@ fun UnrecognizedNotificationsSheet(
         }
     }
 
-    // Quick Log Transaction Dialog
+    // Quick Log Transaction Dialog: asks `NotificationParser` for a best-guess amount & merchant.
     if (notificationToLog != null) {
         val target = notificationToLog!!
         val parser = remember { NotificationParser() }
@@ -212,7 +259,7 @@ fun UnrecognizedNotificationsSheet(
         )
     }
 
-    // Quick Create Rule Dialog
+    // Quick Create Rule Dialog: creates a reusable merchant-keyword rule in `DebtsViewModel`.
     if (notificationToCreateRule != null) {
         val target = notificationToCreateRule!!
         val parser = remember { NotificationParser() }
@@ -286,6 +333,11 @@ fun UnrecognizedNotificationsSheet(
     }
 }
 
+/**
+ * Converts an Android package ID (e.g., "com.chase.sig.android") into a friendly
+ * app name by checking the phone's installed apps first, then falling back to
+ * [NotificationFilterRepository.POPULAR_APPS] or the last segment of the package name.
+ */
 fun getAppDisplayName(context: android.content.Context, packageName: String): String {
     return try {
         val pm = context.packageManager
@@ -297,6 +349,10 @@ fun getAppDisplayName(context: android.content.Context, packageName: String): St
     }
 }
 
+/**
+ * Displays a single unrecognized bank alert card with app name badge, timestamp,
+ * notification text, and Log / Rule / Dismiss action buttons.
+ */
 @Composable
 private fun UnrecognizedNotificationCard(
     notification: UnrecognizedNotification,

@@ -1,16 +1,50 @@
+/**
+ * PLAIN-ENGLISH OVERVIEW:
+ * This file turns your hourly wage, overtime rules, holiday/sick pay, and time-clock shifts into
+ * estimated gross pay and after-tax take-home pay—and organizes your past clocked shifts into
+ * neat pay-period history buckets.
+ *
+ * WHY IT LIVES SEPARATELY FROM UI SCREENS ("MATH ENGINE"):
+ * Keeping payroll and overtime math here instead of inside the Time Clock or Paycheck UI screens
+ * ensures your Dashboard, Paycheck Planner, and Monthly Income Breakdown always agree to the penny.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Calls `PaycheckCalculator.calculateWeeklyGrossPay(...)` so regular/overtime/holiday/sick pay
+ *   uses one central formula.
+ * - Calls `PaycheckCalculator.getActiveWorkPeriod(...)` so shifts land in the right Week 1 or Week 2.
+ * - Calls `TravelCalculator.formatPeriodRangeLabel(...)` to format date headers for past shift groups.
+ * - Produces `WageEstimate` and `WorkPeriodShiftHistoryGroup` objects (defined in `WageModels.kt`)
+ *   used by `DashboardViewModel`, `TimeClockViewModel`, and `PaycheckCalculator.calculateMonthlyIncomeBreakdown`.
+ *
+ * SAFE VS. UNSAFE TO EDIT:
+ * - SAFE: Nothing normally needs changing here—edit rates/hours via `WageConfig` or the app Settings.
+ * - LEAVE ALONE: Rounding math (`* 100.0 / 100.0`), `3_600_000.0` (milliseconds in 1 hour), and
+ *   method signatures.
+ */
 package com.example.financehome.domain
 
 import com.example.financehome.data.model.TimePunchEntity
 import java.time.LocalDate
 import kotlin.math.roundToLong
 
+/**
+ * Pure payroll calculator converting [WageConfig] and [TimePunchEntity] shifts into pay estimates.
+ */
 object WageCalculator {
 
+    /**
+     * Estimates gross pay, tax/benefit deductions, and net take-home pay for the active pay period
+     * defined by [config] and [frequency].
+     *
+     * Calls [PaycheckCalculator.calculateWeeklyGrossPay] separately for Week 1 and Week 2 so
+     * overtime (hours > `standardWeeklyHours`) is calculated per calendar week, just like real payroll.
+     */
     fun calculateEstimate(
         config: WageConfig,
         frequency: PayFrequency = PayFrequency.BI_WEEKLY
     ): WageEstimate {
         val holidayRate = config.effectiveHolidayRate
+        // Compute Week 1 wages using the central weekly gross formula.
         val week1 = PaycheckCalculator.calculateWeeklyGrossPay(
             workedHours = config.week1Hours,
             hourlyRate = config.hourlyWage,
@@ -20,6 +54,7 @@ object WageCalculator {
             holidayBonusAmount = config.week1HolidayBonusAmount,
             overtimeThresholdHours = config.standardWeeklyHours
         )
+        // Weekly pay schedules only have Week 1; Bi-weekly/others also compute Week 2.
         val week2 = if (frequency == PayFrequency.WEEKLY) {
             WeeklyGrossBreakdown()
         } else {
@@ -49,10 +84,12 @@ object WageCalculator {
         val holidayPay = week1.totalHolidayPay + week2.totalHolidayPay
         val grossPay = week1.totalGrossPay + week2.totalGrossPay
 
+        // Apply the user's estimated tax/deduction percentage (clamped between 0% and 100%).
         val deductionFraction = (config.estimatedDeductionPercent / 100.0).coerceIn(0.0, 1.0)
         val estimatedDeductions = grossPay * deductionFraction
         val estimatedNetPay = maxOf(0.0, grossPay - estimatedDeductions)
 
+        // If the user verified their exact deposited paycheck amount, use that real number instead of the estimate.
         val effectiveTakeHome = if (config.isPaycheckVerified && config.verifiedNetPay != null && config.verifiedNetPay > 0.0) {
             config.verifiedNetPay
         } else {
@@ -82,13 +119,17 @@ object WageCalculator {
     /**
      * Calculates the baseline/standard paycheck take-home pay based on standard regular hours
      * (e.g. 40 hrs/wk, 80 hrs bi-weekly), completely free of temporary overtime and holiday extras.
-     * This is used for all future pay periods and equalized annual reserve targets.
+     *
+     * WHY THIS EXISTS:
+     * Future paychecks shouldn't assume you'll work overtime every single week! `PaycheckCalculator`
+     * uses this steady baseline for future pay periods and for equalized annual reserve targets.
      */
     fun calculateBaselineEstimate(
         config: WageConfig,
         frequency: PayFrequency = PayFrequency.BI_WEEKLY
     ): WageEstimate {
         val stdWeekly = maxOf(0.0, config.standardWeeklyHours)
+        // Convert weekly standard hours into standard hours per paycheck for each pay schedule.
         val baselineHours = when (frequency) {
             PayFrequency.WEEKLY -> stdWeekly
             PayFrequency.BI_WEEKLY -> stdWeekly * 2.0
@@ -118,6 +159,9 @@ object WageCalculator {
     /**
      * Returns up to [count] past (ended) work pay periods immediately preceding the active work
      * pay period containing [currentDate], ordered newest first.
+     *
+     * Calls [PaycheckCalculator.getActiveWorkPeriod] repeatedly, stepping 1 day before each period's
+     * start date to walk backward through prior pay periods cleanly.
      */
     fun previousWorkPeriods(
         config: PaycheckConfig,
@@ -140,6 +184,10 @@ object WageCalculator {
         return result
     }
 
+    /**
+     * Intermediate summary bundle returned by [summarizePeriodPunches] containing Week 1 / Week 2
+     * hours, gross pay, holiday totals, and sick pay totals for one work period.
+     */
     data class PeriodPunchesGrossSummary(
         val week1Hours: Double,
         val week2Hours: Double,
@@ -164,6 +212,9 @@ object WageCalculator {
     /**
      * Aggregates hours, holiday pay, and sick pay from [periodPunches] within [period]
      * using the employer's overtime thresholds and premium rates from [wageConfig].
+     *
+     * Calls [PaycheckCalculator.calculateWeeklyGrossPay] for Week 1 (and Week 2 if not weekly)
+     * so punched time-clock shifts follow the exact same payroll rules as manual hours.
      */
     fun summarizePeriodPunches(
         period: WorkPayPeriod,
@@ -177,6 +228,7 @@ object WageCalculator {
         val w2Start = period.week2Start?.toEpochDay() ?: w1End
         val w2End = period.week2End?.toEpochDay() ?: w1End
 
+        // Collect all punches whose shift date falls inside Week 1 [w1Start, w1End).
         val w1Punches = periodPunches.filter { it.shiftDateEpochDay in w1Start until w1End }
         val w1Millis = w1Punches.sumOf { maxOf(0L, computeNetWorkedMillis(it)) }
         val w1HolidayHours = (w1Punches.sumOf { maxOf(0.0, it.holidayHours) } * 100.0).roundToLong() / 100.0
@@ -184,6 +236,7 @@ object WageCalculator {
         val w1SickHours = (w1Punches.sumOf { maxOf(0.0, it.sickHours) } * 100.0).roundToLong() / 100.0
         val w1SickBonus = w1Punches.sumOf { maxOf(0.0, it.sickPayAmount) }
 
+        // Collect all punches whose shift date falls inside Week 2 [w2Start, w2End), if applicable.
         val w2Punches = if (!isWeekly && w2End > w2Start) {
             periodPunches.filter { it.shiftDateEpochDay in w2Start until w2End }
         } else {
@@ -195,6 +248,7 @@ object WageCalculator {
         val w2SickHours = (w2Punches.sumOf { maxOf(0.0, it.sickHours) } * 100.0).roundToLong() / 100.0
         val w2SickBonus = w2Punches.sumOf { maxOf(0.0, it.sickPayAmount) }
 
+        // Convert milliseconds to decimal hours rounded to 2 decimal places (3,600,000 ms = 1 hour).
         val w1Hrs = (w1Millis / 3_600_000.0 * 100.0).roundToLong() / 100.0
         val w2Hrs = (w2Millis / 3_600_000.0 * 100.0).roundToLong() / 100.0
         val totalHrs = ((w1Hrs + w2Hrs) * 100.0).roundToLong() / 100.0
@@ -254,6 +308,10 @@ object WageCalculator {
     /**
      * Groups time punches that belong to ended work pay periods into collapsible history buckets,
      * computing Week 1 / Week 2 hours and estimated gross pay for each period.
+     *
+     * Calls [PaycheckCalculator.getActiveWorkPeriod] to assign each punch to its exact period,
+     * [summarizePeriodPunches] to total its wages, and [TravelCalculator.formatPeriodRangeLabel]
+     * for clean date-range headers.
      */
     fun partitionPunchesByPayPeriod(
         punches: List<TimePunchEntity>,
@@ -265,6 +323,7 @@ object WageCalculator {
         val activePeriod = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, currentDate)
         val buckets = linkedMapOf<WorkPayPeriod, MutableList<TimePunchEntity>>()
 
+        // Put every punch from ENDED periods (before the active period started) into its period bucket.
         punches.forEach { punch ->
             val shiftDate = LocalDate.ofEpochDay(punch.shiftDateEpochDay)
             val period = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, shiftDate)

@@ -1,5 +1,35 @@
+/**
+ * PLAIN-ENGLISH OVERVIEW:
+ * This file defines the building blocks ("modules") that can appear on your customizable Home
+ * screen—such as Safe-to-Spend, Bills This Paycheck, Work Travel, and Recent Activity—and
+ * organizes them into a clean "Bento grid" (a mix of full-width banners and side-by-side square-ish tiles).
+ *
+ * WHY IT LIVES SEPARATELY FROM UI SCREENS ("MATH ENGINE"):
+ * Separating layout rules (which cards belong side-by-side vs. full-width) from Jetpack Compose
+ * rendering code lets us verify the row-packing algorithm independently and keeps the Dashboard UI clean.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - `DashboardViewModel` and `UserPreferencesRepository` store which `HomeModuleType` items the
+ *   user enabled and in what order.
+ * - `DashboardScreen` calls `HomeModuleType.partitionForBentoGrid(enabledModules)` to turn that flat
+ *   list into `FullRow` and `BentoPairRow` items before drawing them on screen.
+ *
+ * SAFE VS. UNSAFE TO EDIT:
+ * - SAFE: Changing human-readable `title`, `description`, or `defaultEnabled = true/false` on a module.
+ * - LEAVE ALONE: Enum entry names (e.g., `SAFE_TO_SPEND`, `WORK_TRAVEL`) because saved user
+ *   preferences reference those exact names!
+ */
 package com.example.financehome.domain
 
+/**
+ * Every customizable card/tile available on the Home Dashboard.
+ *
+ * @property title Display name shown in the "Customize Home" sheet and card headers.
+ * @property description Short explanation shown in the Customize Home picker.
+ * @property defaultEnabled Whether new users see this module turned on by default.
+ * @property isBentoTile If `true`, this card can sit side-by-side in a 2-column Bento row;
+ *   if `false`, it always stretches across the full width of the screen.
+ */
 enum class HomeModuleType(
     val title: String,
     val description: String,
@@ -86,16 +116,25 @@ enum class HomeModuleType(
     );
 
     companion object {
+        /** Returns the starter list of Home modules enabled on a fresh install. */
         fun defaultOrder(): List<HomeModuleType> = entries.filter { it.defaultEnabled }
 
         /**
-         * Groups consecutive Bento-tile modules into 2-up rows while preserving full-width
-         * anchors (`MONTHLY_OUTLOOK_HERO`, `RECENT_ACTIVITY`, etc.) in their exact order.
+         * Bento tile partitioning: groups consecutive Bento-tile modules (`isBentoTile == true`)
+         * into 2-column rows (`BentoPairRow`) while preserving full-width anchor cards (`FullRow`
+         * such as `MONTHLY_OUTLOOK_HERO` or `RECENT_ACTIVITY`) in the user's exact custom order.
+         *
+         * HOW IT WORKS:
+         * As we walk through [modules], Bento tiles wait in a temporary bucket (`pendingTiles`).
+         * Whenever we hit a full-width card—or reach the end of the list—we call `flushTiles()`,
+         * which pairs up waiting tiles 2 at a time (if there's an odd one left over, `right` is `null`
+         * so it renders nicely as a half-width or single tile without scrambling order).
          */
         fun partitionForBentoGrid(modules: List<HomeModuleType>): List<HomeBentoRow> {
             val rows = mutableListOf<HomeBentoRow>()
             val pendingTiles = mutableListOf<HomeModuleType>()
 
+            // Helper that turns accumulated Bento tiles into pairs of 2 and clears the waiting bucket.
             fun flushTiles() {
                 pendingTiles.chunked(2).forEach { pair ->
                     rows.add(HomeBentoRow.BentoPairRow(left = pair[0], right = pair.getOrNull(1)))
@@ -105,18 +144,25 @@ enum class HomeModuleType(
 
             modules.forEach { module ->
                 if (module.isBentoTile) {
+                    // Save this compact tile to pair up with the next compact tile.
                     pendingTiles.add(module)
                 } else {
+                    // Flush any waiting compact tiles BEFORE placing this full-width banner so order never shifts.
                     flushTiles()
                     rows.add(HomeBentoRow.FullRow(module))
                 }
             }
+            // Flush any trailing compact tiles at the bottom of the dashboard.
             flushTiles()
             return rows
         }
     }
 }
 
+/**
+ * Represents one visual row on the Home screen after Bento partitioning:
+ * either a single full-width card ([FullRow]) or a 2-column side-by-side row ([BentoPairRow]).
+ */
 sealed interface HomeBentoRow {
     data class FullRow(val module: HomeModuleType) : HomeBentoRow
     data class BentoPairRow(val left: HomeModuleType, val right: HomeModuleType?) : HomeBentoRow

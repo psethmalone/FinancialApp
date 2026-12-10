@@ -1,4 +1,22 @@
-﻿package com.example.financehome.ui.theme
+﻿/**
+ * PLAIN-ENGLISH OVERVIEW OF THIS FILE:
+ * (a) What this file is:
+ *     FinanceHome's master "paint palette". Every brand color, light-mode/dark-mode background,
+ *     and financial meaning color (green for income, red for expenses/debt, amber for budget
+ *     warnings) is defined in this single place.
+ * (b) How it connects to the rest of the app:
+ *     - Theme.kt reads the "md_theme_light_..." and "md_theme_dark_..." colors from here to build
+ *       MaterialTheme's colorScheme, which is then shared automatically with every screen inside
+ *       MainActivity.kt.
+ *     - Individual screens also import ColorIncome, ColorExpense, and ColorWarning directly for
+ *       money amounts and status badges.
+ * (c) What is safe for a beginner to edit vs. leave alone:
+ *     - VERY SAFE TO EDIT: You can change any hex color code (the 0xFFRRGGBB numbers, where FF is
+ *       100 percent solid and the last 6 characters are Red/Green/Blue) to customize the app's look
+ *       across every screen at once!
+ *     - Leave alone: the variable names (like Teal40 or ColorIncome) so other files don't break.
+ */
+package com.example.financehome.ui.theme
 
 import androidx.compose.ui.graphics.Color
 

@@ -1,3 +1,23 @@
+/**
+ * What this file is:
+ * This is the Jetpack Compose UI for the Invest / Opportunity Cost screen (`OpportunityScreen`).
+ * It renders 3 tabs:
+ * 1. "Real Portfolio" — tracks stocks/ETFs you actually own (via Fidelity sync or manual entry).
+ * 2. "Fake Portfolio ('What If')" — converts your non-essential ("Want") spending into phantom
+ *    shares of SPY, QQQ, or another benchmark on the day you spent it, showing what it'd be worth now.
+ * 3. "Projections" — simulates 5, 10, 20, and 30 years of compound growth using your real portfolio
+ *    plus a simulated monthly contribution.
+ *
+ * How it connects to the rest of the app:
+ * - Collects live `OpportunityUiState` from `OpportunityViewModel` via `collectAsState()`.
+ * - Sends user taps/sliders back to the ViewModel via `viewModel.onEvent(OpportunityUiEvent....)`.
+ *
+ * Safe for beginners to edit vs leave alone:
+ * - Safe to edit: button labels, card corner shapes (`RoundedCornerShape(...)`), spacing (`dp`),
+ *   quick-preset amounts `listOf(50.0, 100.0, 200.0, 500.0)`, and slider min/max bounds (`3f..18f`).
+ * - Leave alone: `viewModel.onEvent(...)` calls, `LazyColumn` `key = ...` parameters, and state
+ *   collection (`collectAsState()`), which keep lists smooth and data synced.
+ */
 package com.example.financehome.ui.opportunity
 
 import androidx.compose.animation.AnimatedVisibility
@@ -38,13 +58,21 @@ import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/**
+ * Main entry point for the Invest / Opportunity Cost screen.
+ * Displays the 3-tab bar, optional benchmark selector bar on tab 2, and pops open dialogs for
+ * adding a custom index fund, logging a trade, or setting a stock position directly.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OpportunityScreen(
     viewModel: OpportunityViewModel,
     modifier: Modifier = Modifier
 ) {
+    // Subscribes to the ViewModel's StateFlow so the screen redraws automatically when data changes.
     val uiState by viewModel.uiState.collectAsState()
+    // `remember { mutableIntStateOf(0) }` keeps temporary UI state (which tab is open, which dialog is open)
+    // across screen redraws while staying on this screen.
     var selectedTabIndex by remember { mutableIntStateOf(0) }
     val tabTitles = listOf("Real Portfolio", "Fake Portfolio ('What If')", "Projections")
 
@@ -76,6 +104,7 @@ fun OpportunityScreen(
     var newFundTickerText by remember { mutableStateOf("") }
     var newFundReturnText by remember { mutableStateOf("10.0") }
 
+    // `Scaffold` provides standard Material layout slots (here, a floating "+" button on Real Portfolio).
     Scaffold(
         floatingActionButton = {
             if (selectedTabIndex == 0) {
@@ -90,6 +119,7 @@ fun OpportunityScreen(
         },
         modifier = modifier
     ) { innerPadding ->
+        // `Column` stacks the tab bar, optional benchmark strip, and active tab vertically.
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -105,7 +135,7 @@ fun OpportunityScreen(
                 }
             }
 
-            // Benchmark selector for Fake Portfolio ('What If')
+            // Benchmark selector for Fake Portfolio ('What If'): horizontal chip strip + refresh icon.
             if (selectedTabIndex == 1) {
                 Column(
                     modifier = Modifier
@@ -167,6 +197,7 @@ fun OpportunityScreen(
                 }
             }
 
+            // Swap which tab body is drawn based on `selectedTabIndex` (0 = Real, 1 = Fake, 2 = Projections).
             when (selectedTabIndex) {
                 0 -> RealPortfolioTab(
                     summary = portfolioSummary,
@@ -221,6 +252,7 @@ fun OpportunityScreen(
         }
     }
 
+    // Popup dialog for adding a custom index fund symbol and annual return % to Projections.
     if (showAddFundDialog) {
         AlertDialog(
             onDismissRequest = { showAddFundDialog = false },
@@ -297,6 +329,12 @@ fun OpportunityScreen(
     }
 }
 
+/**
+ * Tab 1 ("Real Portfolio"):
+ * Shows the Fidelity auto-sync status banner, total portfolio market value & P&L hero card,
+ * buttons to log a trade or set a position manually, the list of current holdings, and up to
+ * the 20 most recent BUY/SELL trade records.
+ */
 @Composable
 fun RealPortfolioTab(
     summary: PortfolioSummary,
@@ -312,6 +350,7 @@ fun RealPortfolioTab(
 ) {
     val isPositive = summary.totalGainLoss >= 0.0
 
+    // `LazyColumn` is a scrollable vertical list that only draws cards currently visible on screen.
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -575,6 +614,11 @@ fun RealPortfolioTab(
     }
 }
 
+/**
+ * Card for a single real stock/ETF position (`perf`).
+ * Shows ticker, share count, current market value, gain/loss ($ and %), plus a bottom row
+ * comparing Current Price, Average Cost Basis, and Total Invested. Includes a delete confirmation popup.
+ */
 @Composable
 fun PortfolioHoldingCard(
     perf: HoldingPerformance,
@@ -583,6 +627,7 @@ fun PortfolioHoldingCard(
 ) {
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val isGain = perf.totalGainLoss >= 0.0
+    // Format whole share counts cleanly (e.g. "2" instead of "2.0000"), while keeping fractional shares up to 4 decimals.
     val sharesStr = if (perf.holding.totalShares % 1.0 == 0.0) {
         perf.holding.totalShares.toLong().toString()
     } else {
@@ -731,6 +776,10 @@ fun PortfolioHoldingCard(
     }
 }
 
+/**
+ * Compact row representing one recorded BUY or SELL trade (`trade`).
+ * Highlights whether it came from automatic Fidelity notification parsing ("Fidelity Sync") or manual entry.
+ */
 @Composable
 fun PortfolioTradeItem(
     trade: PortfolioTrade,
@@ -860,6 +909,10 @@ fun PortfolioTradeItem(
     }
 }
 
+/**
+ * Modal popup dialog for manually logging a BUY or SELL stock trade.
+ * Automatically calculates `Total Order Amount = shares * price` and disables Save until valid.
+ */
 @Composable
 fun AddTradeDialog(
     currencyFormat: NumberFormat,
@@ -974,6 +1027,10 @@ fun AddTradeDialog(
     )
 }
 
+/**
+ * Modal popup dialog for directly setting or overwriting a holding's total shares and average cost basis
+ * (useful when importing an existing brokerage balance without logging every past trade).
+ */
 @Composable
 fun SetHoldingDialog(
     currencyFormat: NumberFormat,
@@ -1058,6 +1115,12 @@ fun SetHoldingDialog(
     )
 }
 
+/**
+ * Tab 2 ("Fake Portfolio ('What If')"):
+ * Displays the opportunity cost of your non-essential ("Want") spending if it had been invested
+ * into `ticker` (e.g., SPY or QQQ) on each purchase date. Lets you toggle between Monthly cohorts
+ * and an All-purchases list.
+ */
 @Composable
 fun RealMarketTrackingTab(
     ticker: String,
@@ -1072,6 +1135,7 @@ fun RealMarketTrackingTab(
     val isPositive = totalGainLoss >= 0.0
     var showMonthlyView by remember { mutableStateOf(true) }
 
+    // `LazyColumn` is a scrollable vertical list that only draws cards currently visible on screen.
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1263,6 +1327,11 @@ fun RealMarketTrackingTab(
     }
 }
 
+/**
+ * Expandable card summarizing one calendar month's discretionary purchases (`cohort`) as if invested
+ * in `ticker`. Shows Spent vs Current Value, a 10Y/20Y compound future-value preview, and expands
+ * to reveal every individual purchase inside that month.
+ */
 @Composable
 fun MonthlyCohortCard(
     cohort: MonthlyDiscretionaryCohort,
@@ -1438,6 +1507,7 @@ fun MonthlyCohortCard(
                 }
             }
 
+            // Smoothly expands/collapses the list of individual purchases inside this month's card.
             AnimatedVisibility(visible = isExpanded) {
                 Column(
                     modifier = Modifier.fillMaxWidth(),
@@ -1453,6 +1523,10 @@ fun MonthlyCohortCard(
     }
 }
 
+/**
+ * Card for a single discretionary purchase (`item`), comparing what you actually paid vs what
+ * those phantom shares would be worth today, along with the benchmark price on the spend day vs now.
+ */
 @Composable
 fun PhantomTransactionRow(
     item: PhantomInvestmentItem,
@@ -1562,6 +1636,13 @@ fun PhantomTransactionRow(
     }
 }
 
+/**
+ * Tab 3 ("Projections"):
+ * Interactive long-term compound interest simulator. Lets you include/exclude your Real Portfolio
+ * starting balance, pick an index fund benchmark (or add a custom fund), adjust monthly deposits
+ * (with quick presets or your actual monthly discretionary spend) and expected annual return %,
+ * and view 5, 10, 20, and 30-year compound growth cards.
+ */
 @Composable
 fun LongTermProjectionsTab(
     portfolioSummary: PortfolioSummary,
@@ -1582,6 +1663,7 @@ fun LongTermProjectionsTab(
 ) {
     val returnPercent = (assumedReturn * 100.0).roundToInt()
 
+    // `LazyColumn` is a scrollable vertical list that only draws cards currently visible on screen.
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -1718,6 +1800,7 @@ fun LongTermProjectionsTab(
                         )
                     }
 
+                    // Round the slider's upper limit up to the next $500 step so actual spending always fits on the slider.
                     val sliderMax = remember(simulatedMonthly, actualMonthlySpend) {
                         val peak = maxOf(1000.0, simulatedMonthly, actualMonthlySpend)
                         (kotlin.math.ceil(peak / 500.0) * 500.0).toFloat()
@@ -1787,6 +1870,7 @@ fun LongTermProjectionsTab(
                         )
                     }
 
+                    // Return slider spans 3% to 18% (`steps = 14` gives 1% increments: 3, 4, 5, ..., 18).
                     Slider(
                         value = (assumedReturn * 100.0).toFloat().coerceIn(3f, 18f),
                         onValueChange = { onReturnChange(it.toDouble() / 100.0) },

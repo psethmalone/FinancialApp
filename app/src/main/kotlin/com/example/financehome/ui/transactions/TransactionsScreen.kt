@@ -1,3 +1,21 @@
+/**
+ * WHAT THIS FILE IS:
+ * The Transactions tab UI—the searchable, filterable list of all your income and spending entries,
+ * along with the shared `PREDEFINED_CATEGORIES` list used across the app.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Reads live `TransactionsUiState` from `TransactionsViewModel` and sends filter/search clicks back
+ *   as `TransactionsUiEvent`s.
+ * - Uses domain helper checks (`isInternalTransfer()`, `isCreditCardOrDebtPayment()`, `isRefundOrCredit()`)
+ *   to show helpful colored status badges on each row.
+ * - When you tap a row, `onTransactionClick` tells the parent screen to open `TransactionDetailSheetHost`.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: category names in `PREDEFINED_CATEGORIES` (though existing transactions keep their
+ *   old text), placeholder text, badge emojis/labels, and spacing (`16.dp`, `10.dp`).
+ * - Leave alone: `key = { it.id }` inside `LazyColumn` (helps Compose animate/scroll smoothly) and
+ *   the `viewModel.onEvent(...)` calls.
+ */
 package com.example.financehome.ui.transactions
 
 import androidx.compose.foundation.background
@@ -32,6 +50,10 @@ import com.example.financehome.ui.theme.ColorIncome
 import java.text.NumberFormat
 import java.util.Locale
 
+/**
+ * Standard spending/income category list shared across Add Transaction, Transaction Details,
+ * Transactions filter chips, and Auto-Categorize Rules.
+ */
 val PREDEFINED_CATEGORIES = listOf(
     "Food & Dining",
     "Groceries",
@@ -47,12 +69,19 @@ val PREDEFINED_CATEGORIES = listOf(
     "Uncategorized"
 )
 
+/**
+ * Main scrollable content of the Transactions tab.
+ *
+ * @param viewModel Supplies the live filtered transactions list and handles search/filter taps.
+ * @param onTransactionClick Called when the user taps a transaction card so the detail sheet can open.
+ */
 @Composable
 fun TransactionsContent(
     viewModel: TransactionsViewModel,
     onTransactionClick: (Transaction) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Collect live state from the ViewModel; whenever the database or filters change, this screen redraws.
     val uiState by viewModel.uiState.collectAsState()
     val searchQuery = uiState.searchQuery
     val selectedCategory = uiState.selectedCategory
@@ -60,11 +89,33 @@ fun TransactionsContent(
     val selectedTypeFilter = uiState.selectedTypeFilter
     val transactions = uiState.filteredTransactions
     val qualifiedTotal = uiState.qualifiedSpendingTotal
+    // `remember` keeps the US dollar formatter from being recreated on every screen redraw.
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
 
+    if (showAddCategoryDialog) {
+        AddCustomCategoryDialog(
+            existingCategoryNames = uiState.availableCategories,
+            onDismiss = { showAddCategoryDialog = false },
+            onConfirm = { name, icon, defaultIsDiscretionary ->
+                viewModel.onEvent(
+                    TransactionsUiEvent.AddCustomCategory(
+                        name = name,
+                        icon = icon,
+                        defaultIsDiscretionary = defaultIsDiscretionary
+                    )
+                )
+                viewModel.onEvent(TransactionsUiEvent.SelectCategory(name))
+                showAddCategoryDialog = false
+            }
+        )
+    }
+
+    // `Column` stacks the search bar, filter chip rows, summary bar, and list vertically top-to-bottom.
     Column(
         modifier = modifier.fillMaxSize()
     ) {
+        // Search box: matches merchant, category, notes, or work yard number.
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { viewModel.onEvent(TransactionsUiEvent.UpdateSearchQuery(it)) },
@@ -84,6 +135,7 @@ fun TransactionsContent(
                 .padding(horizontal = 16.dp, vertical = 8.dp)
         )
 
+        // `LazyRow` creates a horizontally scrollable strip of Category filter chips.
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 4.dp),
@@ -96,15 +148,30 @@ fun TransactionsContent(
                     label = { Text("All") }
                 )
             }
-            items(PREDEFINED_CATEGORIES) { cat ->
+            items(uiState.availableCategories) { cat ->
                 FilterChip(
                     selected = selectedCategory == cat,
                     onClick = { viewModel.onEvent(TransactionsUiEvent.SelectCategory(cat)) },
                     label = { Text(cat) }
                 )
             }
+            item {
+                AssistChip(
+                    onClick = { showAddCategoryDialog = true },
+                    label = { Text("+ New") },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Add,
+                            contentDescription = "Add Custom Category",
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
+                )
+            }
         }
 
+        // Second `LazyRow` for Date Range chips ("All Dates", "This Cycle", "This Month")
+        // plus Type chips ("Debits", "Credits", "Work/Reimbursable").
         LazyRow(
             modifier = Modifier.fillMaxWidth(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 2.dp),
@@ -121,6 +188,7 @@ fun TransactionsContent(
                 FilterChip(
                     selected = selectedTypeFilter == tf,
                     onClick = {
+                        // Tapping an already-active type chip toggles it back to ALL.
                         viewModel.onEvent(
                             TransactionsUiEvent.SelectTypeFilter(
                                 if (selectedTypeFilter == tf) TransactionTypeFilter.ALL else tf
@@ -132,6 +200,7 @@ fun TransactionsContent(
             }
         }
 
+        // Compact banner showing the total "qualified" spending for whatever filters are active.
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -139,6 +208,7 @@ fun TransactionsContent(
             shape = RoundedCornerShape(10.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
         ) {
+            // `Row` places the label on the left and the dollar total on the right.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -159,6 +229,7 @@ fun TransactionsContent(
             }
         }
 
+        // Show an empty-state message if no transactions match, otherwise render the scrolling list.
         if (transactions.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -191,6 +262,7 @@ fun TransactionsContent(
                 }
             }
         } else {
+            // `LazyColumn` only builds the rows currently visible on screen, keeping scrolling fast even with thousands of rows.
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 80.dp),
@@ -208,6 +280,10 @@ fun TransactionsContent(
     }
 }
 
+/**
+ * Draws a single clickable transaction card showing an income/expense arrow, merchant name,
+ * category, smart status badge, receipt indicator, formatted dollar amount, and date.
+ */
 @Composable
 fun TransactionRowItem(
     transaction: Transaction,
@@ -227,6 +303,7 @@ fun TransactionRowItem(
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
     ) {
+        // `Row` puts the icon + merchant info on the left, and the amount + date on the right.
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -239,6 +316,7 @@ fun TransactionRowItem(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
                 modifier = Modifier.weight(1f)
             ) {
+                // Circular icon badge: red down-arrow for money out, green up-arrow for money in.
                 Box(
                     modifier = Modifier
                         .size(40.dp)
@@ -278,6 +356,7 @@ fun TransactionRowItem(
                             overflow = TextOverflow.Ellipsis
                         )
 
+                        // Displays whether this transaction is a transfer, linked bill/debt, travel reimbursement, etc.
                         TransactionTypeBadge(transaction = transaction, isDebit = isDebit)
 
                         if (hasReceipt) {
@@ -328,11 +407,16 @@ fun TransactionRowItem(
     }
 }
 
+/**
+ * Picks and renders a small colored pill badge describing the role of a transaction:
+ * Transfer, Card Payment, Fixed Bill, Fixed Debt, Work Reimbursement status, Refund, Discretionary, or Essential.
+ */
 @Composable
 private fun TransactionTypeBadge(
     transaction: Transaction,
     isDebit: Boolean
 ) {
+    // Priority order matters: for example, linked bills/debts and work reimbursements take precedence over generic Essential/Discretionary.
     val badge: Triple<String, Color, Color>? = when {
         transaction.isInternalTransfer() -> Triple(
             "🔄 Transfer",

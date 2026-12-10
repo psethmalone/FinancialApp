@@ -1,3 +1,44 @@
+/**
+ * PLAIN-ENGLISH OVERVIEW:
+ * This file is the heart of the app's financial "Math Engine." It answers the big everyday
+ * paycheck questions:
+ * 1. **Scheduling Paydays & Bank Holiday Shifts**: Given one known payday (`anchorPayDate`) and
+ *    how often you get paid (`WEEKLY`, `BI_WEEKLY`, `SEMI_MONTHLY`, `MONTHLY`), what are all
+ *    your past/future paydays—and if one lands on a weekend or US federal holiday, which earlier
+ *    business day does the bank actually deposit it?
+ * 2. **Work Periods (Week 1 & Week 2)**: Aligns time-clock shifts and travel weeks to your real
+ *    work schedule (for example, Sun–Sat paid the following Friday).
+ * 3. **Safe-to-Spend Cushion & Deficit Smoothing**: Equalizes annual bills/debts into a steady
+ *    per-paycheck reserve, deducts real spending, optionally lifts the cushion with spare cash
+ *    buffer above your safety floor, and warns/pre-reserves cash before heavy-bill future checks.
+ * 4. **Monthly Per-Cycle Income & Multi-Month Outlook**: Combines wages (including overtime,
+ *    holiday, and sick pay) + travel per diem + travel bonuses + settled/pending work refunds to
+ *    project where your checking balance will end up this month and in future months.
+ *
+ * WHY IT LIVES SEPARATELY FROM UI SCREENS ("MATH ENGINE"):
+ * Putting ~2,000 lines of calendar, payroll, and cash-runway formulas in a pure Kotlin file—
+ * completely separate from Jetpack Compose UI screens—means:
+ * - Multiple screens (Home Dashboard, Paycheck Planner, Cash Flow, Bills & Debts, Work Travel)
+ *   all get the exact same numbers without copy-pasting math.
+ * - Automated unit tests can run thousands of calendar/holiday edge cases in milliseconds without
+ *   needing a phone or emulator.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Calls `BankHolidayUtil` for weekend/federal-holiday payday shifts.
+ * - Calls `WageCalculator` (`summarizePeriodPunches`) for logged time-clock shift pay.
+ * - Calls `TravelCalculator` (`calculatePayPeriodCompensation`) for per diem & weekly bonuses.
+ * - Calls `DateRangeHelper` (`getPayPeriodRange`, `getCalendarMonthRange`, `getCustomRange`) so
+ *   transactions line up with the exact same boundaries used in Analytics.
+ * - Calls `TransactionSpendingRules` (`isQualifiedSpending`, `isInternalTransfer`,
+ *   `isWorkReimbursable`, `isRefundOrCredit`) so transfers, card payments, and work expenses
+ *   don't skew personal Safe-to-Spend numbers.
+ *
+ * SAFE VS. UNSAFE TO EDIT:
+ * - SAFE: Nothing here should usually need beginner tweaks—user-editable values live in
+ *   `PaycheckConfig`, `WageConfig`, `TravelPayConfig`, and `SpendingAlertConfig` defaults.
+ * - LEAVE ALONE: Modular arithmetic (`Math.floorMod`), exclusive vs. inclusive date boundaries,
+ *   deficit smoothing phases, and spending filter calls.
+ */
 package com.example.financehome.domain
 
 import com.example.financehome.data.model.Bill
@@ -21,15 +62,26 @@ import java.time.format.DateTimeFormatter
 import java.time.temporal.ChronoUnit
 import java.util.Locale
 
+/**
+ * Master pure-Kotlin calculation engine for paydays, work periods, Safe-to-Spend,
+ * multi-period deficit smoothing, monthly per-cycle income, and multi-month cash runway.
+ */
 object PaycheckCalculator {
 
     /**
      * Calculates the equalized and window-matched paycheck allocation for fixed obligations.
      *
      * Equalized Reserve Formula:
-     *   Annual Fixed Nut = (Monthly Bills + Monthly Minimum Debt Payments) * 12
-     *   Per-Paycheck Reserve = Annual Fixed Nut / Paychecks Per Year
-     *   Safe-To-Spend = Take-Home Pay - Per-Paycheck Reserve
+     * - Annual Fixed Nut = `(Monthly Bills + Monthly Minimum Debt Payments) * 12`
+     * - Per-Paycheck Reserve = `Annual Fixed Nut / Paychecks Per Year`
+     * - Safe-To-Spend = `Take-Home Pay - Per-Paycheck Reserve`
+     *
+     * WHY IT CALLS OTHER HELPERS:
+     * - [calculateNextEffectivePayDate], [calculateFollowingPayDate], and [adjustPayDateForSchedule]
+     *   pinpoint the exact bank-holiday-adjusted current and next paydays.
+     * - [getScheduledObligationsForPeriod] finds which specific bills/debts are due before the next check.
+     * - [projectUpcomingPayPeriods] simulates the next 3 paychecks and runs deficit smoothing.
+     * - [findThreePaycheckMonths] highlights upcoming bonus 3-paycheck months for bi-weekly earners.
      */
     fun calculateBreakdown(
         bills: List<Bill>,
@@ -45,6 +97,8 @@ object PaycheckCalculator {
         wageEstimate: WageEstimate? = null,
         travelCompensation: PayPeriodTravelCompensation = PayPeriodTravelCompensation()
     ): PaycheckBreakdown {
+        // Step 1: Convert all bills (even weekly/yearly) to monthly equivalents, add debt minimums,
+        // multiply by 12 for the yearly fixed nut, then divide evenly across all paychecks per year.
         val totalMonthlyBills = bills.sumOf { it.monthlyEquivalentAmount() }
         val totalMonthlyDebtMinimums = debts.sumOf { it.minimumPayment }
         val totalMonthlyFixedNut = totalMonthlyBills + totalMonthlyDebtMinimums
@@ -56,18 +110,18 @@ object PaycheckCalculator {
             0.0
         }
 
-        // Baseline safe to spend (standard recurring cushion)
+        // Step 2: Baseline safe to spend (standard recurring cushion before temporary overtime/bonuses)
         val baselineSafeToSpend = baselineTakeHomePay - perPaycheckReserve
         val effectiveIsCurrentPeriodOvertime = isCurrentPeriodOvertime || (currentTakeHomePay > baselineTakeHomePay + 0.01)
 
-        // Anchor payday & upcoming effective pay dates (advancing past already-deposited holiday early paydays)
+        // Step 3: Anchor payday & upcoming effective pay dates (advancing past already-deposited holiday early paydays)
         val anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay)
         val (nominalCurrentPayDate, currentPayDate) = calculateNextEffectivePayDate(anchorPayDate, config.frequency, currentDate)
         val nominalFollowingPayDate = calculateFollowingPayDate(nominalCurrentPayDate, config.frequency, anchorPayDate.dayOfMonth)
         val followingPayDate = adjustPayDateForSchedule(nominalFollowingPayDate, anchorPayDate, config.frequency)
         val daysUntilPay = ChronoUnit.DAYS.between(currentDate, currentPayDate).coerceAtLeast(0)
 
-        // Obligations (bills + debts) due in this exact pay window
+        // Step 4: Obligations (bills + debts) due in this exact pay window
         val obligationsDueInPeriod = getScheduledObligationsForPeriod(
             bills = bills,
             debts = debts,
@@ -87,17 +141,17 @@ object PaycheckCalculator {
         val unpaidWindowDebtsTotal = obligationsDueInPeriod.filter { it.type == ObligationType.DEBT && !it.isPaid }.sumOf { it.amount }
         val unpaidWindowObligationsTotal = unpaidWindowBillsTotal + unpaidWindowDebtsTotal
 
-        // Variance between steady deposit and cash needed in this window
+        // Variance between steady deposit reserve and cash actually needed in this specific window
         val windowVariance = perPaycheckReserve - windowObligationsTotal
 
-        // Recommended buffer in bills checking account
+        // Recommended buffer in bills checking account (at least the largest single bill or heavy-window shortfall)
         val maxSingleObligation = maxOf(
             bills.maxOfOrNull { it.amount } ?: 0.0,
             debts.maxOfOrNull { it.minimumPayment } ?: 0.0
         )
         val recommendedBuffer = maxOf(maxSingleObligation, (windowObligationsTotal - perPaycheckReserve).coerceAtLeast(0.0))
 
-        // Multi-pay period forward projection:
+        // Step 5: Multi-pay period forward projection:
         // Period 1 uses currentTakeHomePay (actual hours logged).
         // Periods 2+ strictly use baselineTakeHomePay (standard 40 hrs/wk baseline).
         val upcomingPayPeriods = projectUpcomingPayPeriods(
@@ -114,7 +168,7 @@ object PaycheckCalculator {
             occurrences = occurrences
         )
 
-        // Current pay period safe to spend (incorporates current hours/overtime/verified pay)
+        // Step 6: Current pay period safe to spend (incorporates current hours/overtime/verified pay)
         val currentSafeToSpend = currentTakeHomePay - perPaycheckReserve
         val safeToSpend = currentSafeToSpend
         val isSurplus = safeToSpend >= 0.0
@@ -127,13 +181,14 @@ object PaycheckCalculator {
             0.0
         }
 
-        // 3-Paycheck Bonus Months (for bi-weekly schedules)
+        // Step 7: 3-Paycheck Bonus Months (for bi-weekly schedules)
         val threePayMonths = if (config.frequency == PayFrequency.BI_WEEKLY) {
             findThreePaycheckMonths(currentDate.year, anchorPayDate, includeNextYearIfLate = true, currentDate = currentDate)
         } else {
             emptyList()
         }
 
+        // Step 8: Merge wage estimate details and travel per diem / bonus totals
         val week1GrossPay = wageEstimate?.week1Breakdown?.totalGrossPay ?: 0.0
         val week2GrossPay = wageEstimate?.week2Breakdown?.totalGrossPay ?: 0.0
         val holidayHoursTotal = wageEstimate?.holidayHours ?: 0.0
@@ -190,8 +245,8 @@ object PaycheckCalculator {
     }
 
     /**
-     * Splits hours worked in a week into standard regular hours and overtime hours
-     * above [regularThreshold] without mixing non-worked holiday credit hours.
+     * Splits [hours] worked in a week into standard regular hours and overtime hours
+     * above [regularThreshold] (usually 40 hrs) without mixing non-worked holiday credit hours.
      */
     fun splitStandardAndOvertimeHours(
         hours: Double,
@@ -207,6 +262,9 @@ object PaycheckCalculator {
     /**
      * Computes weekly gross wage components across worked regular/overtime hours,
      * dedicated holiday hours/bonuses, and paid sick hours/pay without altering standard overtime thresholds.
+     *
+     * Calls [splitStandardAndOvertimeHours] first, and is called by `WageCalculator` for both
+     * manual hour configs and punched time-clock shift summaries.
      */
     fun calculateWeeklyGrossPay(
         workedHours: Double,
@@ -253,8 +311,12 @@ object PaycheckCalculator {
     }
 
     /**
-     * Calculates the next upcoming payday on or after `currentDate` based on an anchor payday.
-     * Automatically advances past anchor dates to today's current cycle.
+     * Calculates the next scheduled ("nominal") payday on or after [currentDate] based on
+     * [anchorPayDate] and [frequency], before any bank holiday shifts.
+     *
+     * For `WEEKLY` and `BI_WEEKLY`, uses `Math.floorMod` (day-remainder math) so even if the
+     * anchor date was set years ago, it jumps straight to the right cycle without looping.
+     * For `SEMI_MONTHLY` and `MONTHLY`, clamps to the length of shorter months (like February).
      */
     fun calculateNextPayDate(
         anchorPayDate: LocalDate,
@@ -305,6 +367,14 @@ object PaycheckCalculator {
         }
     }
 
+    /**
+     * Shifts a scheduled [nominalDate] backward if it lands on a bank holiday or weekend,
+     * calling [BankHolidayUtil].
+     *
+     * Special rule: if the user explicitly anchored a Weekly or Bi-Weekly payday on a Saturday
+     * or Sunday (for example, a weekend paycard payout), we preserve that weekend day UNLESS it
+     * happens to be a federal bank holiday.
+     */
     fun adjustPayDateForSchedule(
         nominalDate: LocalDate,
         anchorPayDate: LocalDate,
@@ -326,8 +396,10 @@ object PaycheckCalculator {
     }
 
     /**
-     * Returns (nominalPayDate, effectivePayDate) such that `effectivePayDate >= currentDate`,
+     * Returns `(nominalPayDate, effectivePayDate)` such that `effectivePayDate >= currentDate`,
      * avoiding stale dates in the past when a weekend/holiday backward shift already settled yesterday.
+     *
+     * Calls [calculateNextPayDate], [adjustPayDateForSchedule], and [calculateFollowingPayDate].
      */
     fun calculateNextEffectivePayDate(
         anchorPayDate: LocalDate,
@@ -337,6 +409,8 @@ object PaycheckCalculator {
         var nominal = calculateNextPayDate(anchorPayDate, frequency, currentDate)
         var effective = adjustPayDateForSchedule(nominal, anchorPayDate, frequency)
         var guard = 0
+        // Example: if payday was Saturday May 2 (shifted to Friday May 1) and today is Saturday May 2,
+        // Friday's check already deposited! Advance to the following paycheck cycle.
         while (effective.isBefore(currentDate) && guard < 4) {
             nominal = calculateFollowingPayDate(nominal, frequency, anchorPayDate.dayOfMonth)
             effective = adjustPayDateForSchedule(nominal, anchorPayDate, frequency)
@@ -346,7 +420,9 @@ object PaycheckCalculator {
     }
 
     /**
-     * Calculates the pay date following `payDate`, preserving original month-end anchor days across short months.
+     * Calculates the nominal pay date immediately following [payDate], preserving
+     * [preferredAnchorDay] so a 31st-of-month schedule doesn't permanently shrink to the 28th
+     * after passing through February.
      */
     fun calculateFollowingPayDate(
         payDate: LocalDate,
@@ -382,7 +458,7 @@ object PaycheckCalculator {
     }
 
     /**
-     * Calculates the pay date preceding `payDate`.
+     * Calculates the nominal pay date immediately preceding [payDate], mirroring [calculateFollowingPayDate].
      */
     fun calculatePreviousPayDate(
         payDate: LocalDate,
@@ -422,8 +498,11 @@ object PaycheckCalculator {
     }
 
     /**
-     * Determines the exact active pay cycle window [startDate, endDate) for [currentDate],
+     * Determines the exact active pay cycle window `[startDate, endDate)` containing [currentDate],
      * accounting for pay frequency and bank holiday adjustments.
+     *
+     * Calls [getEffectivePayDatesForMonth] across a 5-month window (`-2..+2`) so holiday shifts
+     * across month/year boundaries are always captured accurately.
      */
     fun getActivePayCycle(
         anchorPayDate: LocalDate,
@@ -456,8 +535,8 @@ object PaycheckCalculator {
     }
 
     /**
-     * Resolves the active work pay period [startDate, endDate) used to assign time-clock punches
-     * and manual hours into Week 1 and Week 2 of the paycheck estimator.
+     * Resolves the active work pay period `[startDate, endDate)` used to assign time-clock punches
+     * and travel weeks into Week 1 and Week 2 of the paycheck estimator.
      *
      * When [PaycheckConfig.anchorWorkPeriodStartEpochDay] is configured, Week 1 / Week 2 align
      * directly to the employer's work schedule (e.g., Sun–Sat paid the following Friday);
@@ -513,6 +592,7 @@ object PaycheckCalculator {
             cycle.startDate to cycle.endDate
         }
 
+        // Split the work period into Week 1 (first 7 days) and Week 2 (remaining days, if not weekly).
         val safeEnd = if (endDate.isAfter(startDate)) endDate else startDate.plusDays(config.frequency.daysInPeriod.toLong())
         val week1End = if (config.frequency == PayFrequency.WEEKLY) {
             safeEnd
@@ -533,7 +613,8 @@ object PaycheckCalculator {
 
     /**
      * Suggests a work pay period start date aligned to a weekly end day (e.g. Saturday for Sun–Sat
-     * or Sunday for Mon–Sun) immediately preceding [anchorPayDate].
+     * or Sunday for Mon–Sun) immediately preceding [anchorPayDate]. Used in Settings when the
+     * user sets up "paid in arrears" work schedules.
      */
     fun suggestWorkPeriodStart(
         anchorPayDate: LocalDate,
@@ -549,7 +630,8 @@ object PaycheckCalculator {
 
     /**
      * Resolves the travel work-week start date containing [targetDate], aligned directly to the
-     * user's configured work pay period (or Sunday–Saturday when no work anchor is explicitly set).
+     * user's configured work pay period via [getActiveWorkPeriod] (or Sunday–Saturday when no
+     * work anchor is explicitly set).
      */
     fun defaultTravelWeekStart(
         config: PaycheckConfig,
@@ -563,9 +645,8 @@ object PaycheckCalculator {
     }
 
     /**
-     * Calculates the start date of the pay cycle that includes `currentDate`.
+     * Calculates the start date of the pay cycle that includes [currentDate] by calling [getActivePayCycle].
      * If today IS payday, the new cycle starts today.
-     * Otherwise, the current cycle started on the payday immediately preceding the upcoming payday.
      */
     fun calculateCurrentCycleStartDate(
         anchorPayDate: LocalDate,
@@ -576,10 +657,15 @@ object PaycheckCalculator {
     }
 
     /**
-     * Determines whether a given transaction represents a fixed obligation (recurring bill,
+     * Determines whether a given [transaction] represents a fixed obligation (recurring bill,
      * debt minimum payment, rent, loan, or non-discretionary fixed cost).
-     * Fixed obligations are covered by the per-paycheck bills reserve and must NOT be
-     * subtracted again from the discretionary safe-to-spend cushion.
+     *
+     * WHY THIS MATTERS FOR SAFE-TO-SPEND:
+     * Fixed obligations are ALREADY paid for out of your `perPaycheckReserve` ("Bills Reserve").
+     * If we subtracted a rent or electric-bill transaction from your Safe-to-Spend cushion a second
+     * time, your Safe-to-Spend would look artificially empty! Checking 5 signals (explicit link,
+     * non-discretionary flag, bill-occurrence match, category, or merchant/notes name match)
+     * prevents double-counting fixed bills against discretionary cash.
      */
     fun isFixedObligationTransaction(
         transaction: Transaction,
@@ -638,8 +724,16 @@ object PaycheckCalculator {
     }
 
     /**
-     * Calculates the real-time Safe-to-Spend status for the current pay cycle,
-     * deducting the actual spending incurred since the start of the cycle.
+     * Calculates the real-time [SafeToSpendStatus] for the current pay cycle,
+     * deducting actual discretionary spending ([spentThisCycle]) since the start of the cycle.
+     *
+     * HOW BUFFER CUSHION LIFT WORKS:
+     * If `spentThisCycle` exceeds this single paycheck's `currentSafeToSpend`, we check whether
+     * the user has spare cash in their checking account (`availableBufferCushion`, computed by
+     * `CashBufferCalculator` ABOVE upcoming bills and ABOVE their safety floor). If so, that
+     * safe spare buffer covers the overage without dipping below the safety floor or flashing a
+     * false red "Deficit" stop!
+     * Calls [getActivePayCycle] when custom cycle start/end dates aren't supplied.
      */
     fun calculateSafeToSpendStatus(
         breakdown: PaycheckBreakdown,
@@ -670,6 +764,9 @@ object PaycheckCalculator {
             it - remainingObls - alertConfig.lowCushionThreshold
         }
 
+        // Only lift initialCushion with spare buffer cash when:
+        // (1) spending exceeded the paycheck-only cushion, (2) buffer cash exists above threshold,
+        // (3) live bank balance still covers unpaid cycle bills + low threshold, and (4) total surplus+buffer covers spending.
         val initialCushion = if (
             rawRemaining < 0.0 &&
             availableBufferCushion > 0.0 &&
@@ -722,6 +819,10 @@ object PaycheckCalculator {
     /**
      * Returns `(nominalPayDate, effectivePayDate)` pairs for every payday landing in the given
      * [year] and [month] after US Federal Reserve bank holiday backward adjustments.
+     *
+     * Calls [BankHolidayUtil.adjustPayDateForBankHoliday] and searches slightly before/after the
+     * month boundaries (`-14..+14` days or adjacent months) so a Jan 1 payday that shifts back
+     * to Dec 31 is correctly counted in December instead of January!
      */
     fun getPayDateEntriesForMonth(
         year: Int,
@@ -739,6 +840,7 @@ object PaycheckCalculator {
                 val searchStart = monthStart.minusDays(14)
                 val searchEnd = monthEnd.plusDays(14)
 
+                // Jump directly to the first scheduled payday >= searchStart using modular math.
                 val diff = searchStart.toEpochDay() - anchorPayDate.toEpochDay()
                 val rem = Math.floorMod(diff, step)
                 val firstEpoch = if (rem == 0L) searchStart.toEpochDay() else searchStart.toEpochDay() + (step - rem)
@@ -796,8 +898,8 @@ object PaycheckCalculator {
     }
 
     /**
-     * Returns the list of effective LocalDate paydays in the given year and month,
-     * adjusting for US Federal Reserve bank holidays and weekends (shifting backward to preceding banking business day).
+     * Returns the list of effective [LocalDate] paydays in the given [year] and [month],
+     * adjusting for US Federal Reserve bank holidays and weekends (calls [getPayDateEntriesForMonth]).
      */
     fun getEffectivePayDatesForMonth(
         year: Int,
@@ -811,6 +913,9 @@ object PaycheckCalculator {
      * Resolves the work pay period paid by a paycheck on [nominalPayDate] / [effectivePayDate].
      * Handles both arrears work anchors (e.g., Sun–Sat paid the following Friday) and direct
      * payday-to-payday cycles, including bank-holiday shifted paydays.
+     *
+     * Calls [getActiveWorkPeriod] and steps backward if needed so the work period always ends on or
+     * before [nominalPayDate] (you can't be paid for work weeks that haven't finished yet!).
      */
     fun getWorkPeriodForPayDate(
         config: PaycheckConfig,
@@ -830,7 +935,8 @@ object PaycheckCalculator {
     }
 
     /**
-     * Returns the set of day-of-month numbers (1..31) that are paydays in the given year and month.
+     * Returns the set of day-of-month numbers (1..31) that are paydays in the given [year] and [month].
+     * Calls [getEffectivePayDatesForMonth].
      */
     fun getPayDatesForMonth(
         year: Int,
@@ -844,8 +950,9 @@ object PaycheckCalculator {
     }
 
     /**
-     * Finds which calendar months in `year` will have 3 bi-weekly pay dates from `anchorPayDate`.
-     * Uses airtight modular arithmetic grounded in effective banking day adjustments.
+     * Finds which calendar months in [year] will have 3 bi-weekly pay dates from [anchorPayDate].
+     * Calls [getEffectivePayDatesForMonth] for each month 1..12 so holiday-shifted bonus months
+     * are detected accurately.
      */
     fun findThreePaycheckMonths(
         year: Int,
@@ -878,8 +985,8 @@ object PaycheckCalculator {
     }
 
     /**
-     * Filters both bills and debts due between startDate and endDate (inclusive of startDate, exclusive of endDate)
-     * and maps each to a concrete `UpcomingObligationItem` with its exact due date.
+     * Filters both [bills] and [debts] due between [startDate] (inclusive) and [endDate] (exclusive)
+     * and maps each to a concrete [UpcomingObligationItem] with its exact due date and paid status.
      */
     fun getScheduledObligationsInWindow(
         bills: List<Bill>,
@@ -954,8 +1061,8 @@ object PaycheckCalculator {
     }
 
     /**
-     * Filters bills due between startDate and endDate (inclusive of startDate, exclusive of endDate)
-     * and maps each to a concrete `UpcomingBillScheduleItem` with its exact due date.
+     * Filters bills due between [startDate] (inclusive) and [endDate] (exclusive)
+     * by calling [getScheduledObligationsInWindow] with an empty debt list.
      */
     fun getScheduledBillsInWindow(
         bills: List<Bill>,
@@ -968,7 +1075,7 @@ object PaycheckCalculator {
     }
 
     /**
-     * Backwards-compatible overload returning List<Bill>.
+     * Backwards-compatible overload returning `List<Bill>` via [getScheduledBillsInWindow].
      */
     fun getUpcomingBills(
         bills: List<Bill>,
@@ -979,20 +1086,9 @@ object PaycheckCalculator {
     }
 
     /**
-     * Projects forward multi-paycheck schedules (e.g. next 3 pay periods) with bills and debts mapped to each check.
-     * Period 1 uses currentTakeHomePay (reflecting logged hours/overtime/verified pay).
-     * Periods 2+ strictly use baselineTakeHomePay (reflecting standard 40 hrs/wk baseline).
-     *
-     * Deficit Smoothing:
-     * If any future paycheck (e.g. Pay #3) has a deficit (obligations > take-home),
-     * preceding paychecks (closest preceding check first) reserve funds to pre-fund that deficit.
-     * The future check's safe-to-spend is brought up to $0.00 (covered), and the prior check's safe-to-spend
-     * is reduced by the reserved amount so the user cannot overspend and be left stranded.
-     */
-    /**
-     * Resolves scheduled obligations for a pay period.
+     * Resolves scheduled obligations for a pay period by calling [getScheduledObligationsInWindow].
      * For MONTHLY pay schedules, holiday-shifted effective boundaries can span > 31 days
-     * (e.g. Dec 31 .. Feb 1 when Jan 1 shifts to Dec 31); using [nominalStart, nominalEnd)
+     * (e.g. Dec 31 .. Feb 1 when Jan 1 shifts to Dec 31); using `[nominalStart, nominalEnd)`
      * prevents double-counting day-30/31 bills or dropping month-end obligations across boundaries.
      */
     private fun getScheduledObligationsForPeriod(
@@ -1013,6 +1109,21 @@ object PaycheckCalculator {
         }
     }
 
+    /**
+     * Projects forward multi-paycheck schedules (e.g. next 3 pay periods) with bills and debts mapped to each check.
+     * Period 1 uses [currentTakeHomePay] (reflecting logged hours/overtime/verified pay).
+     * Periods 2+ strictly use [baselineTakeHomePay] (reflecting standard 40 hrs/wk baseline).
+     *
+     * HOW DEFICIT SMOOTHING WORKS (4 PHASES):
+     * - Phase 1: Build raw take-home vs. unpaid bills/debts for each upcoming paycheck window.
+     * - Phase 2 (Backward Deficit Smoothing): Walk backward from future checks—if Pay #3 has more
+     *   bills than income (a deficit), earlier checks with surplus reserve cash (`reserveHeldForFuture`)
+     *   so you don't accidentally spend that cash before the heavy-bill check arrives.
+     * - Phase 3 (Forward Buffer & Carry-Over Pass): If a check still falls short, absorb what we can
+     *   from [availableCashBuffer] (spare cash above your safety floor); any remaining shortfall
+     *   carries forward so the next check accounts for it.
+     * - Phase 4: Build [PayPeriodSchedule] cards with human-readable notes like `(-$150 held for Pay #2)`.
+     */
     fun projectUpcomingPayPeriods(
         bills: List<Bill>,
         debts: List<Debt> = emptyList(),
@@ -1089,7 +1200,7 @@ object PaycheckCalculator {
         val fundingBreakdown = Array(periodCount) { mutableListOf<Pair<Int, Double>>() }
         val fundedByBreakdown = Array(periodCount) { mutableListOf<Pair<Int, Double>>() }
 
-        // Find raw net for each period
+        // Find raw net (income minus unpaid obligations) for each period
         val rawNet = DoubleArray(periodCount) { i ->
             rawPeriods[i].takeHome - rawPeriods[i].unpaidTotalObligations
         }
@@ -1230,7 +1341,7 @@ object PaycheckCalculator {
     }
 
     /**
-     * Backwards-compatible overload using single take-home pay.
+     * Backwards-compatible overload using a single take-home pay amount for both current and future checks.
      */
     fun projectUpcomingPayPeriods(
         bills: List<Bill>,
@@ -1251,8 +1362,9 @@ object PaycheckCalculator {
 
     /**
      * Finds the next 3-paycheck month (or 5-paycheck month for weekly) starting from [fromDate].
-     * If the current month is an active 3-paycheck month and [fromDate] has not passed its final payday,
-     * returns countdown with isCurrentMonth = true.
+     * Calls [getPayDatesForMonth] across up to 24 months ahead.
+     * If the current month is an active 3-paycheck month and [fromDate] has not passed its final
+     * payday, returns countdown with `isCurrentMonth = true`.
      */
     fun calculateThreePaycheckCountdown(
         anchorPayDate: LocalDate,
@@ -1304,7 +1416,7 @@ object PaycheckCalculator {
 
     /**
      * Calculates the total upcoming unpaid liabilities (unsettled bills and active debt minimums)
-     * between [startDate] and [endDate] (inclusive of startDate, exclusive of endDate).
+     * between [startDate] (inclusive) and [endDate] (exclusive) via [getScheduledObligationsInWindow].
      */
     fun calculateUpcomingUnpaidLiabilities(
         bills: List<Bill>,
@@ -1317,9 +1429,8 @@ object PaycheckCalculator {
     }
 
     /**
-     * Calculates monthly quick glimpse for a specified [year] and [month].
-     * Includes estimated income based on scheduled paychecks count,
-     * total bills, active debt minimums, and projected net surplus.
+     * Calculates a [MonthlyGlimpse] for a specified [year] and [month], calling [getPayDatesForMonth]
+     * to count paychecks, summing scheduled bills & active debt minimums, and counting unpaid items.
      */
     fun calculateMonthlyGlimpse(
         year: Int,
@@ -1386,9 +1497,23 @@ object PaycheckCalculator {
 
     /**
      * Computes full-month estimated income across EVERY pay cycle landing in [yearMonth],
-     * including each cycle's wages (from active WageConfig, logged period shifts/holiday/sick pay,
-     * or baseline take-home), period-aligned travel per diem & weekly bonuses, plus settled and
-     * pending work refunds/reimbursements.
+     * including each cycle's wages, period-aligned travel per diem & weekly bonuses, plus
+     * settled and pending work refunds/reimbursements.
+     *
+     * HOW EACH PAY CYCLE IN A MONTH IS PRICED:
+     * 1. Calls [getPayDateEntriesForMonth] to find every bank-holiday-adjusted payday in [yearMonth].
+     * 2. Calls [getWorkPeriodForPayDate] to match each paycheck to its exact work period (Week 1/2).
+     * 3. Picks wages for that cycle:
+     *    - If it's the active work cycle (`isActiveCycle`): uses `activeTakeHome` (+ any logged sick pay).
+     *    - If it's another cycle with logged time-clock shifts: calls [WageCalculator.summarizePeriodPunches]
+     *      and applies `netFactor` (after-tax %) so real punched overtime/holiday hours count!
+     *    - Otherwise (future untouched cycles): uses `baselineTakeHome` (standard 40 hr/wk pay).
+     * 4. Calls [TravelCalculator.calculatePayPeriodCompensation] twice (`includePaidOut = true` for total
+     *    travel earned, `false` for unpaid travel still expected) so per diem and weekly bonuses
+     *    land on the right check.
+     * 5. Adds settled work refunds received in [yearMonth] plus (for the current month only) pending
+     *    outstanding reimbursements, avoiding double-counting any `Transaction` already linked to a
+     *    [RefundableExpenseEntity].
      */
     fun calculateMonthlyIncomeBreakdown(
         yearMonth: YearMonth,
@@ -1430,9 +1555,11 @@ object PaycheckCalculator {
             paycheckConfig.typicalTakeHomePay
         }
 
+        // Build per-cycle income breakdown (wages + travel per diem + weekly bonuses) for every payday in the month.
         val payCycles = payDateEntries.map { (nominalPayDate, effectivePayDate) ->
             val period = getWorkPeriodForPayDate(paycheckConfig, nominalPayDate, effectivePayDate)
             val isActiveCycle = period.startDate == activeWorkPeriod.startDate && period.endDate == activeWorkPeriod.endDate
+            // A paycheck on or after today hasn't settled yet (or is arriving today), so it still counts toward remaining inflows.
             val isRemaining = !effectivePayDate.isBefore(currentDate)
 
             val startEpoch = period.startDate.toEpochDay()
@@ -1474,12 +1601,14 @@ object PaycheckCalculator {
                 else -> baselineTakeHome
             }
 
+            // Full travel pay for this cycle (for monthly total) vs. unpaid travel pay (for remaining expected inflows).
             val fullTravel = TravelCalculator.calculatePayPeriodCompensation(
                 weeks = travelWeeks,
                 config = travelPayConfig,
                 cycleStartDate = period.startDate,
                 cycleEndDate = period.endDate,
-                includePaidOut = true
+                includePaidOut = true,
+                currentDate = currentDate
             )
             val remainingTravel = if (isRemaining) {
                 TravelCalculator.calculatePayPeriodCompensation(
@@ -1487,7 +1616,8 @@ object PaycheckCalculator {
                     config = travelPayConfig,
                     cycleStartDate = period.startDate,
                     cycleEndDate = period.endDate,
-                    includePaidOut = false
+                    includePaidOut = false,
+                    currentDate = currentDate
                 )
             } else {
                 PayPeriodTravelCompensation()
@@ -1508,6 +1638,7 @@ object PaycheckCalculator {
             )
         }
 
+        // Settled reimbursements in this month (Travel Vault expenses marked REIMBURSED + any unlinked refund credits).
         val reimbursedExpensesInMonth = refundableExpenses.filter { expense ->
             if (expense.status != RefundableStatus.REIMBURSED) return@filter false
             val dateMillis = expense.reimbursedDateMillis ?: expense.expenseDateMillis
@@ -1527,6 +1658,7 @@ object PaycheckCalculator {
         }.sumOf { it.amount }
         val settledRefunds = reimbursedExpenseTotal + unlinkedRefundCreditTotal
 
+        // Pending work reimbursements (only included for the active current month so future months aren't overstated).
         val isCurrentMonth = yearMonth == YearMonth.from(currentDate)
         val pendingRefunds = if (isCurrentMonth) {
             val outstandingExpenses = refundableExpenses
@@ -1557,14 +1689,15 @@ object PaycheckCalculator {
     }
 
     /**
-     * Calculates multi-month rollover outlook:
+     * Calculates multi-month rollover cash outlook (`offset = 0` is this month, `1` is next month, etc.):
      * - Month 1 (Current Month):
-     *     projectedEndOfMonthBuffer = currentBalance + remainingPaychecksThisMonth - remainingUnpaidBillsThisMonth
+     *     `projectedEndOfMonthBuffer = currentBalance + remainingInflowsThisMonth - remainingUnpaidBillsThisMonth`
      * - Month 2+ (Future Months):
-     *     projectedEndOfMonthBuffer = priorMonthProjectedBuffer + scheduledPaychecksInMonth - scheduledBillsInMonth
+     *     `projectedEndOfMonthBuffer = priorMonthProjectedBuffer + scheduledInflowsInMonth - scheduledBillsInMonth`
      *
-     * When [monthlyIncomeProvider] is supplied, each pay cycle uses its own wages, travel per diem &
-     * bonuses, and expected refunds instead of assuming uniform check sizes.
+     * When [monthlyIncomeProvider] is supplied (typically backed by [calculateMonthlyIncomeBreakdown]),
+     * each pay cycle uses its own wages, travel per diem & bonuses, and expected refunds instead
+     * of assuming identical paycheck sizes. Calls [getEffectivePayDatesForMonth] as fallback.
      */
     fun calculateMultiMonthOutlook(
         currentBalance: Double,
@@ -1653,7 +1786,7 @@ object PaycheckCalculator {
                 refundEvents = extras
                 expectedInflows = incomeBreakdown.remainingInflows
             } else {
-                // 1. Paychecks for this month with bank holiday adjustment
+                // 1. Paychecks for this month with bank holiday adjustment (uniform check-size fallback)
                 val anchorPayDate = LocalDate.ofEpochDay(config.anchorPayDateEpochDay)
                 val allMonthPayDates = getEffectivePayDatesForMonth(year, month, anchorPayDate, config.frequency)
                 val payDatesInScope = if (isCurrentMonth) {
@@ -1758,7 +1891,7 @@ object PaycheckCalculator {
                     !it.isPaid && !it.date.isBefore(currentDate) && !it.id.startsWith("pending_refunds_")
                 } ?: allEvents.firstOrNull { !it.isPaid && !it.date.isBefore(currentDate) }
                 if (immediateNext == null) {
-                    // Look ahead to next month (offset + 1) to find the first upcoming unpaid event
+                    // Look ahead to next month (offset + 1) to find the first upcoming unpaid event when this month is done
                     val nextYm = ym.plusMonths(1)
                     val nextYear = nextYm.year
                     val nextMonth = nextYm.monthValue
@@ -1877,8 +2010,19 @@ object PaycheckCalculator {
     }
 
     /**
-     * Calculates the full financial summary (fixed vs discretionary spending,
-     * cushion, expected deposits, safe-to-spend, upcoming obligations) for the selected cycle filter mode.
+     * Calculates the full [CycleFinancialSummary] (fixed vs. discretionary spending, reimbursable
+     * work expenses, cushion, expected deposits, safe-to-spend, and upcoming obligations) for the
+     * selected [CycleFilterMode] (`PAY_PERIOD`, `CALENDAR_MONTH`, or `CUSTOM_RANGE`).
+     *
+     * WHY IT CALLS OTHER HELPERS:
+     * - [DateRangeHelper] supplies the standardized date window so Cash Flow matches Analytics/Dashboard.
+     * - `isWorkReimbursable()`, `isQualifiedSpending()`, and `isInternalTransfer()` (from
+     *   `TransactionSpendingRules`) ensure work expenses, transfers, and card payments don't
+     *   corrupt personal Safe-to-Spend math.
+     * - [isFixedObligationTransaction] separates fixed bills from discretionary spending so bills
+     *   covered by the bills reserve aren't subtracted twice.
+     * - [getScheduledObligationsInWindow] and [getEffectivePayDatesForMonth] list upcoming bills
+     *   and count paydays inside Calendar Month mode.
      */
     fun calculateCycleFinancialSummary(
         filterState: CycleFilterState,
@@ -1935,6 +2079,7 @@ object PaycheckCalculator {
             .filter { (it.type as TransactionType?) == TransactionType.DEBIT }
             .sumOf { it.amount }
 
+        // Subtract any non-transfer refund credits in each bucket from that bucket's qualified debits.
         val fixedDebits = fixedTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
         val fixedCredits = fixedTxs.filter { (it.type as TransactionType?) == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
         val fixedSpent = maxOf(0.0, fixedDebits - fixedCredits)
@@ -1945,7 +2090,7 @@ object PaycheckCalculator {
 
         val totalSpent = fixedSpent + discretionarySpent
 
-        // Upcoming obligations due within the window
+        // Upcoming obligations due within the window (Calendar Month & Custom Range are inclusive, so +1 day for exclusive end).
         val obligationsEndDate = if (filterState.mode == CycleFilterMode.PAY_PERIOD) windowEnd else windowEnd.plusDays(1)
         val upcomingInWindow = getScheduledObligationsInWindow(
             bills = bills,
@@ -1978,6 +2123,7 @@ object PaycheckCalculator {
                 Triple(safeCushion, monthlyTakeHome, monthlyFixedNut)
             }
             CycleFilterMode.CUSTOM_RANGE -> {
+                // Prorate annual take-home and annual fixed nut evenly by calendar days in the custom range.
                 val daysInWindow = maxOf(1L, ChronoUnit.DAYS.between(windowStart, windowEnd) + 1L)
                 val dailyIncome = annualTakeHome / 365.0
                 val dailyFixedNut = breakdown.annualFixedNut / 365.0

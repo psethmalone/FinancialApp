@@ -11,6 +11,7 @@ import com.example.financehome.data.model.BillRecurrence
 import com.example.financehome.data.model.DebtType
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.data.repository.BillRepository
+import com.example.financehome.data.repository.CustomCategoryRepository
 import com.example.financehome.data.repository.DebtRepository
 import com.example.financehome.data.repository.ReceiptRepository
 import com.example.financehome.data.repository.SpendingAlertRepository
@@ -276,9 +277,10 @@ class UiStateEventsTest {
         )
         val debtRepo = DebtRepository(db.debtDao())
         val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val customCategoryRepo = CustomCategoryRepository(context)
         val store = ViewModelStore()
         val vm = store.obtain(TransactionsViewModel::class.java) {
-            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo)
+            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo, customCategoryRepo)
         }
         val collector = launch(mainDispatcher) { vm.uiState.collect {} }
 
@@ -484,9 +486,10 @@ class UiStateEventsTest {
         )
         val debtRepo = DebtRepository(db.debtDao())
         val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val customCategoryRepo = CustomCategoryRepository(context)
         val store = ViewModelStore()
         val txVm = store.obtain(TransactionsViewModel::class.java) {
-            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo)
+            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo, customCategoryRepo)
         }
         val travelVm = store.obtain(TravelViewModel::class.java) {
             TravelViewModel(travelRepo, receiptRepo)
@@ -626,10 +629,11 @@ class UiStateEventsTest {
             context
         )
         val debtRepo = DebtRepository(db.debtDao())
+        val customCategoryRepo = CustomCategoryRepository(context)
 
         val store = ViewModelStore()
         val txVm = store.obtain(TransactionsViewModel::class.java) {
-            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo)
+            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo, customCategoryRepo)
         }
         val travelVm = store.obtain(TravelViewModel::class.java) {
             TravelViewModel(travelRepo, receiptRepo)
@@ -760,10 +764,11 @@ class UiStateEventsTest {
         val alertRepo = SpendingAlertRepository(context)
         val alertManager = SpendingAlertManager(context, alertRepo, billRepo, db.billDao(), db.debtDao(), db.transactionDao(), wageRepo)
         val unrecRepo = UnrecognizedNotificationRepository(db.unrecognizedNotificationDao())
+        val customCategoryRepo = CustomCategoryRepository(context)
 
         val store = ViewModelStore()
         val txVm = store.obtain(TransactionsViewModel::class.java) {
-            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo)
+            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo, customCategoryRepo)
         }
         val debtsVm = store.obtain(DebtsViewModel::class.java) {
             DebtsViewModel(debtRepo, billRepo, wageRepo, txRepo, alertRepo, alertManager, unrecRepo, travelRepo)
@@ -800,6 +805,99 @@ class UiStateEventsTest {
         } finally {
             txCollector.cancel()
             debtsCollector.cancel()
+            store.clear()
+        }
+    }
+
+    @Test
+    fun travelAutoIncrementAndCustomCategories_workEndToEndAcrossViewModels() = runBlocking {
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val receiptRepo = ReceiptRepository(context, db.receiptDao(), db.transactionDao())
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val billRepo = BillRepository(
+            db.billDao(),
+            db.billOccurrenceDao(),
+            db.merchantBillRuleDao(),
+            db.transactionDao(),
+            context
+        )
+        val debtRepo = DebtRepository(db.debtDao())
+        val customCategoryRepo = CustomCategoryRepository(context)
+        customCategoryRepo.resetToDefaults()
+
+        val store = ViewModelStore()
+        val travelVm = store.obtain(TravelViewModel::class.java) { TravelViewModel(travelRepo, receiptRepo) }
+        val txVm = store.obtain(TransactionsViewModel::class.java) {
+            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo, customCategoryRepo)
+        }
+        val travelCollector = launch(mainDispatcher) { travelVm.uiState.collect {} }
+        val txCollector = launch(mainDispatcher) { txVm.uiState.collect {} }
+
+        try {
+            val today = LocalDate.now()
+            travelVm.onEvent(
+                TravelUiEvent.SaveTravelWeek(
+                    weekStartDate = today,
+                    daysOut = 1,
+                    perDiemDailyRate = 45.0,
+                    weeklyBonusRate = 100.0,
+                    bonusMode = TravelBonusMode.WEEKLY_PRORATED,
+                    targetDaysForFullBonus = 7,
+                    autoIncrementDays = true,
+                    tripStartDate = today
+                )
+            )
+            val day1State = withTimeout(15000) {
+                travelVm.uiState.first { it.weekBreakdowns.size == 1 }
+            }
+            val day1Breakdown = day1State.weekBreakdowns.first()
+            assertEquals(1, day1Breakdown.clampedDaysOut)
+            assertEquals(45.0, day1Breakdown.perDiemTotal, 0.01)
+            assertEquals(100.0 / 7.0, day1Breakdown.weeklyBonusTotal, 0.05)
+
+            // Backdate tripStartDate by 2 days -> auto-increments to 3 days out for both per diem and bonus.
+            travelVm.onEvent(
+                TravelUiEvent.SaveTravelWeek(
+                    id = day1Breakdown.week.id,
+                    weekStartDate = today.minusDays(2),
+                    daysOut = 1,
+                    perDiemDailyRate = 45.0,
+                    weeklyBonusRate = 100.0,
+                    bonusMode = TravelBonusMode.WEEKLY_PRORATED,
+                    targetDaysForFullBonus = 7,
+                    autoIncrementDays = true,
+                    tripStartDate = today.minusDays(2)
+                )
+            )
+            val day3State = withTimeout(15000) {
+                travelVm.uiState.first { it.weekBreakdowns.firstOrNull()?.clampedDaysOut == 3 }
+            }
+            val day3Breakdown = day3State.weekBreakdowns.first()
+            assertEquals(135.0, day3Breakdown.perDiemTotal, 0.01)
+            assertEquals(300.0 / 7.0, day3Breakdown.weeklyBonusTotal, 0.05)
+
+            // Stepping +1 via AdjustWeekDaysOut steps from 3 -> 4 and pauses auto-increment.
+            travelVm.onEvent(TravelUiEvent.AdjustWeekDaysOut(day3Breakdown.week, +1))
+            val manualState = withTimeout(15000) {
+                travelVm.uiState.first { it.weekBreakdowns.firstOrNull()?.clampedDaysOut == 4 }
+            }
+            assertFalse(manualState.weekBreakdowns.first().week.autoIncrementDays)
+
+            // Custom category add + delete flows into TransactionsUiState.
+            txVm.onEvent(TransactionsUiEvent.AddCustomCategory("Side Hustle", "💼", true))
+            val withCat = withTimeout(15000) {
+                txVm.uiState.first { it.availableCategories.contains("Side Hustle") }
+            }
+            assertTrue(withCat.customCategories.any { it.name == "Side Hustle" && it.icon == "💼" })
+
+            txVm.onEvent(TransactionsUiEvent.DeleteCustomCategory("Side Hustle"))
+            val afterCatDelete = withTimeout(15000) {
+                txVm.uiState.first { state -> state.customCategories.none { it.name == "Side Hustle" } }
+            }
+            assertFalse(afterCatDelete.availableCategories.contains("Side Hustle"))
+        } finally {
+            travelCollector.cancel()
+            txCollector.cancel()
             store.clear()
         }
     }

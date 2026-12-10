@@ -1,3 +1,35 @@
+/**
+ * ============================================================================
+ * FILE: SpendingAlertManager.kt
+ * ============================================================================
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * Think of this file as your real-time spending watchdog. Right after a debit
+ * purchase is captured, it checks your current bank balance, subtracts upcoming
+ * bills and debt payments for this paycheck, and calculates how much "Safe-to-Spend"
+ * cushion you still have left until payday. Depending on your alert settings,
+ * it posts a helpful Android notification — either a normal purchase update, a
+ * low-cushion warning, or an urgent "STOP SPENDING" alert — complete with tap
+ * buttons to scan a receipt or jump to Cash Flow.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Called by `FinanceNotificationListenerService` whenever a new DEBIT
+ *   transaction is saved, and by Settings when you tap "Send Test Alert".
+ * - Reads your alert toggles from `SpendingAlertRepository`.
+ * - Reads bills, paycheck schedule, and live cash balance from `BillRepository`
+ *   and `BillDao`, debts from `DebtDao`, transactions from `TransactionDao`,
+ *   and wage/overtime info from `WageRepository`.
+ * - Delegates all paycheck math to `WageCalculator` and `PaycheckCalculator`
+ *   so the alert numbers match your Dashboard and Cash Flow tabs.
+ *
+ * WHAT IS SAFE FOR A BEGINNER TO EDIT VS. LEAVE ALONE:
+ * - SAFE TO EDIT: Notification titles, body wording, emojis, and action button
+ *   labels (`"📷 Add Receipt"`, `"📊 View Cash Flow"`), or the test sample
+ *   numbers in `sendTestAlert`.
+ * - LEAVE ALONE: The `@Singleton` / `@Inject` Hilt constructor, `PendingIntent`
+ *   request codes and flags, `NotificationChannel` setup, and the fixed-
+ *   obligation filtering logic in `computeCurrentSafeToSpendStatus`.
+ * ============================================================================
+ */
 package com.example.financehome.service
 
 import android.app.NotificationChannel
@@ -35,6 +67,14 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
 
+/**
+ * Singleton manager (meaning only one shared copy exists across the entire app)
+ * responsible for evaluating Safe-to-Spend status after expenses and posting
+ * rich Android alerts.
+ *
+ * `@Inject constructor` tells Hilt to automatically supply all the repositories
+ * and Room DAOs listed here whenever another class asks for `SpendingAlertManager`.
+ */
 @Singleton
 class SpendingAlertManager @Inject constructor(
     @param:ApplicationContext private val context: Context,
@@ -45,18 +85,27 @@ class SpendingAlertManager @Inject constructor(
     private val transactionDao: TransactionDao,
     private val wageRepo: WageRepository
 ) {
+    /**
+     * Constants for the Android notification channel and unique notification IDs.
+     */
     companion object {
         const val CHANNEL_ID = "spending_alerts"
         const val NOTIFICATION_ID_BASE = 4000
     }
 
+    // Grab Android's system NotificationManager service so we can post alerts
     private val notificationManager: NotificationManager? =
         context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
 
+    // `init` runs once as soon as this manager is created, registering our channel on Android 8+
     init {
         createNotificationChannel()
     }
 
+    /**
+     * Registers a high-importance Android NotificationChannel ("Safe-to-Spend & Threshold Alerts").
+     * Required on Android 8.0 (API O) and newer; without a channel, Android silently drops alerts.
+     */
     private fun createNotificationChannel() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(
@@ -74,13 +123,19 @@ class SpendingAlertManager @Inject constructor(
     /**
      * Checks user-defined spending thresholds after a new expense transaction is recorded,
      * and posts an actionable alert notification if conditions are met.
+     *
+     * Marked `suspend` because reading bills, debts, and transactions from Room runs
+     * asynchronously without blocking the main thread.
      */
     suspend fun checkAndPostAlert(transaction: Transaction) {
+        // Only alert on money going out (DEBIT), never on deposits or refunds
         if (transaction.type != TransactionType.DEBIT) return
 
+        // Read the user's alert preferences (master switch, deficit alert, per-purchase alert)
         val config = spendingAlertRepo.config.value
         if (!config.isAlertsEnabled) return
 
+        // Calculate live Safe-to-Spend status for the current pay cycle
         val status = computeCurrentSafeToSpendStatus()
 
         val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)
@@ -91,6 +146,7 @@ class SpendingAlertManager @Inject constructor(
         val title: String
         val body: String
 
+        // Pick the highest-priority alert message that matches the user's current cushion
         when {
             // Case 1: Deficit / Overspend
             status.isDeficit && config.alertOnDeficit -> {
@@ -112,6 +168,7 @@ class SpendingAlertManager @Inject constructor(
         }
 
         postSpendingNotification(
+            // Derive a stable per-transaction notification ID so different purchases don't overwrite each other
             notificationId = NOTIFICATION_ID_BASE + abs(transaction.id.hashCode() % 1000),
             title = title,
             body = body,
@@ -121,10 +178,20 @@ class SpendingAlertManager @Inject constructor(
 
     /**
      * Computes the real-time SafeToSpendStatus incorporating current pay cycle spending.
+     *
+     * Step-by-step math:
+     * 1. Fetch latest saved bills, debts, occurrences, paycheck/wage settings, and cash balance.
+     * 2. Estimate expected take-home pay using `WageCalculator` (if auto-sync is enabled).
+     * 3. Subtract your emergency `lowCushionThreshold` from `currentBalance` to get usable `bufferCushion`.
+     * 4. Run `PaycheckCalculator.calculateBreakdown(...)` to reserve money for upcoming bills/debts.
+     * 5. Filter all transactions down to the active pay cycle `[startMs, endMs)`, remove fixed
+     *    obligations (bills/debts/rent), and compute `spentThisCycle = max(0, debits - credits)`.
+     * 6. Feed `spentThisCycle` into `PaycheckCalculator.calculateSafeToSpendStatus(...)`.
      */
     suspend fun computeCurrentSafeToSpendStatus(currentDate: LocalDate = LocalDate.now()): SafeToSpendStatus {
         val paycheckConfig = billRepo.paycheckConfig.value
         val alertConfig = spendingAlertRepo.config.value
+        // `.first()` grabs the current snapshot from Room's live Flow without listening forever
         val bills = billDao.getAllBills().first()
         val debts = debtDao.getAllDebts().first()
         val occurrences = billRepo.allOccurrences.first()
@@ -145,6 +212,7 @@ class SpendingAlertManager @Inject constructor(
         }
 
         val currentBalance = billRepo.currentCashBalance.value
+        // Only money above the user's protected low-cushion threshold counts as spendable cash buffer
         val bufferCushion = (currentBalance - alertConfig.lowCushionThreshold).coerceAtLeast(0.0)
         val breakdown = PaycheckCalculator.calculateBreakdown(
             bills = bills,
@@ -167,6 +235,7 @@ class SpendingAlertManager @Inject constructor(
             currentDate = currentDate
         )
 
+        // Convert pay-cycle start/end dates into millisecond timestamps to filter transactions
         val startMs = activeCycle.startDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
         val endMs = activeCycle.endDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
 
@@ -206,6 +275,8 @@ class SpendingAlertManager @Inject constructor(
 
     /**
      * Posts a notification with deep links to Cash Flow and Receipt Capture.
+     * Uses `PendingIntent`s (delayed action tickets handed to Android) so tapping the
+     * notification body or its action buttons opens the exact right screen inside MainActivity.
      */
     private fun postSpendingNotification(
         notificationId: Int,
@@ -233,6 +304,7 @@ class SpendingAlertManager @Inject constructor(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        // BigTextStyle lets the alert expand cleanly so long dollar messages aren't cut off with "..."
         val builder = NotificationCompat.Builder(context, CHANNEL_ID)
             .setSmallIcon(R.mipmap.ic_launcher)
             .setContentTitle(title)
@@ -242,7 +314,7 @@ class SpendingAlertManager @Inject constructor(
             .setAutoCancel(true)
             .setContentIntent(mainPendingIntent)
 
-        // Action 1: Add Receipt (if transaction exists)
+        // Action 1: Add Receipt (if transaction exists) — uses unique requestCode `notificationId + 1`
         if (transactionId != null) {
             val receiptIntent = Intent(context, MainActivity::class.java).apply {
                 flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -262,7 +334,7 @@ class SpendingAlertManager @Inject constructor(
             )
         }
 
-        // Action 2: View Cash Flow
+        // Action 2: View Cash Flow — uses unique requestCode `notificationId + 2`
         val cashFlowIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(MainActivity.EXTRA_INITIAL_TAB, "CASH_FLOW")
@@ -283,7 +355,8 @@ class SpendingAlertManager @Inject constructor(
     }
 
     /**
-     * Sends a test alert for instant user verification in Settings.
+     * Sends a test alert for instant user verification in Settings so you can preview
+     * how Deficit, Low Warning, or Healthy alerts look without waiting for a card swipe.
      */
     fun sendTestAlert(level: SafeToSpendAlertLevel = SafeToSpendAlertLevel.LOW_WARNING) {
         val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)

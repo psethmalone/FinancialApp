@@ -1,3 +1,31 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the "Debt Payoff Optimizer" card shown on the Debts filter of the Bills & Debt screen.
+ * It lets the user pick an extra monthly payoff budget (like +$50, +$100, or a custom amount) and
+ * compare **Debt Avalanche** vs. **Debt Snowball** side-by-side to see which strategy gets them
+ * debt-free sooner or saves more interest.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Reads `MultiDebtComparison` (computed in `DebtsViewModel` via `DebtCalculator.compareMultiDebtPayoff`)
+ *   and the user's chosen `PayoffStrategy` and `extraMonthlyPayoffBudget` from `DebtsCashFlowUiState`.
+ * - Sends `onExtraChanged` and `onStrategySelected` callbacks back to `DebtsScreen`, which fires
+ *   `DebtsCashFlowUiEvent.SetExtraMonthlyPayoffBudget` and `SetPayoffStrategy` into `DebtsViewModel`
+ *   so the user's choice is saved in `BillRepository` and immediately re-tags the "#1 Focus" debt card.
+ *
+ * HOW SNOWBALL vs. AVALANCHE WORK:
+ * - Both strategies pay required minimums on every debt each month, then put your extra budget onto
+ *   one "#1 Target" debt. Whenever a debt hits $0, its old minimum payment rolls over into next month's
+ *   attack pool!
+ * - **Avalanche (Highest APR First)**: Attacks the highest interest-rate debt first—mathematically
+ *   saves the most interest dollars.
+ * - **Snowball (Lowest Balance First)**: Attacks the smallest balance first—gives faster psychological
+ *   "paid off!" wins.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: `presetExtraAmounts` chip values (`0.0, 50.0, 100.0, 250.0, 500.0`), button labels,
+ *   corner radii, and card spacing.
+ * - LEAVE ALONE: State flags (`showComparisonSheet`, `showCustomExtraDialog`) and callback wiring.
+ */
 package com.example.financehome.ui.debts
 
 import androidx.compose.foundation.BorderStroke
@@ -37,8 +65,17 @@ import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.abs
 
+// Quick-tap extra monthly dollar presets shown as horizontal chips on the optimizer card.
 private val presetExtraAmounts = listOf(0.0, 50.0, 100.0, 250.0, 500.0)
 
+/**
+ * Interactive card comparing Avalanche vs. Snowball payoff timelines for [comparison] using
+ * [currentExtra] extra dollars per month.
+ *
+ * - [priorityDebtStatus]: The #1 debt currently targeted by [selectedStrategy].
+ * - [availableFreeCashHint]: Optional free Safe-to-Spend cash suggested inside the Custom dialog.
+ * - [onExtraChanged] / [onStrategySelected]: Callbacks wired to `DebtsViewModel.onEvent(...)`.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DebtPayoffOptimizerCard(
@@ -52,14 +89,17 @@ fun DebtPayoffOptimizerCard(
     onStrategySelected: (PayoffStrategy) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // remember { mutableStateOf(...) } keeps popup open/closed state alive across screen redraws.
     var showComparisonSheet by remember { mutableStateOf(false) }
     var showCustomExtraDialog by remember { mutableStateOf(false) }
 
     val avalanche = comparison.avalancheResult
     val snowball = comparison.snowballResult
+    // Whichever strategy charges fewer total interest dollars gets the green "SAVES" badge.
     val avalancheSavesMore = avalanche.totalInterestPaid <= snowball.totalInterestPaid
     val activeResult = if (selectedStrategy == PayoffStrategy.AVALANCHE) avalanche else snowball
     val activeLabel = if (selectedStrategy == PayoffStrategy.AVALANCHE) "Avalanche (Highest APR)" else "Snowball (Lowest Bal)"
+    // Check if the user's current extra budget matches a preset chip or is a custom number.
     val isCustomAmount = presetExtraAmounts.none { abs(it - currentExtra) < 0.01 }
 
     Card(
@@ -67,6 +107,7 @@ fun DebtPayoffOptimizerCard(
         shape = RoundedCornerShape(18.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f))
     ) {
+        // Column stacks the header, budget chips, side-by-side strategy cards, #1 target, and compare button vertically.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -91,6 +132,7 @@ fun DebtPayoffOptimizerCard(
                 }
             }
 
+            // Extra monthly payment selector row
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -109,6 +151,7 @@ fun DebtPayoffOptimizerCard(
                     )
                 }
 
+                // LazyRow creates a horizontally scrollable row of extra-budget FilterChips.
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     items(presetExtraAmounts) { amount ->
                         val selected = abs(currentExtra - amount) < 0.01
@@ -147,7 +190,7 @@ fun DebtPayoffOptimizerCard(
                 }
             }
 
-            // Interactive strategy cards — tap to switch active strategy
+            // Interactive strategy cards — Row places Avalanche and Snowball side-by-side (`weight(1f)` splits width 50/50).
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 StrategyPreviewBox(
                     title = "Avalanche",
@@ -169,7 +212,7 @@ fun DebtPayoffOptimizerCard(
                 )
             }
 
-            // #1 Target Callout
+            // #1 Target Callout: finds the matching milestone in the active plan to show when the #1 debt clears.
             if (priorityDebtStatus != null) {
                 val targetMilestone = activeResult.milestones.firstOrNull { it.debtId == priorityDebtStatus.debt.id }
                 val targetDateStr = targetMilestone?.let { " • Target payoff ${formatPayoffDate(it.payoffDateMillis)}" }.orEmpty()
@@ -235,6 +278,10 @@ fun DebtPayoffOptimizerCard(
     }
 }
 
+/**
+ * Reusable popup dialog for typing any custom extra monthly debt payment amount.
+ * Shared by both `DebtPayoffOptimizerCard` (multi-debt plan) and `DebtDetailScreen` (single debt).
+ */
 @Composable
 fun CustomExtraPaymentDialog(
     title: String,
@@ -245,6 +292,7 @@ fun CustomExtraPaymentDialog(
     onApply: (Double) -> Unit,
     onDismiss: () -> Unit
 ) {
+    // Keeps the text the user is currently typing inside the input box.
     var text by remember { mutableStateOf(String.format(Locale.US, "%.2f", initialAmount)) }
     val parsed = text.toDoubleOrNull()
 
@@ -262,6 +310,7 @@ fun CustomExtraPaymentDialog(
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
+                // If the user has >= $10 of free Safe-to-Spend cash this cycle, offer a 1-tap fill button.
                 if (freeCashHint >= 10.0) {
                     OutlinedButton(
                         onClick = { text = String.format(Locale.US, "%.2f", freeCashHint) },
@@ -283,6 +332,10 @@ fun CustomExtraPaymentDialog(
     )
 }
 
+/**
+ * Compact clickable tile inside `DebtPayoffOptimizerCard` summarizing one strategy's debt-free
+ * date, total interest paid, and interest saved compared to paying minimums only.
+ */
 @Composable
 private fun StrategyPreviewBox(
     title: String,
@@ -344,6 +397,11 @@ private fun StrategyPreviewBox(
     }
 }
 
+/**
+ * Full-height modal bottom sheet showing a detailed Snowball vs. Avalanche breakdown:
+ * debt-free date, years/months total, total interest vs. minimums-only baseline, and the ordered
+ * payoff milestone sequence (`1`, `2`, `3`...) showing when each account gets wiped out.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun DebtStrategyComparisonSheet(
@@ -353,6 +411,7 @@ fun DebtStrategyComparisonSheet(
     onStrategySelected: (PayoffStrategy) -> Unit = {},
     onDismiss: () -> Unit
 ) {
+    // Remember which tab is currently open in the sheet; tapping a tab also updates the saved strategy.
     var selectedStrategy by remember(initialStrategy) { mutableStateOf(initialStrategy) }
     val activeResult = if (selectedStrategy == PayoffStrategy.AVALANCHE) comparison.avalancheResult else comparison.snowballResult
 
@@ -373,6 +432,7 @@ fun DebtStrategyComparisonSheet(
                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
             )
 
+            // Switcher tabs between Debt Avalanche and Debt Snowball
             PrimaryTabRow(
                 selectedTabIndex = selectedStrategy.ordinal,
                 containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -406,6 +466,7 @@ fun DebtStrategyComparisonSheet(
                 )
             }
 
+            // Summary card for the currently selected tab
             Surface(
                 shape = RoundedCornerShape(12.dp),
                 color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
@@ -422,6 +483,7 @@ fun DebtStrategyComparisonSheet(
                         }
                         Column(horizontalAlignment = Alignment.End) {
                             Text("TOTAL TIME", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = MaterialTheme.colorScheme.outline)
+                            // Convert total months into years + leftover months (e.g. 26 mo -> 2y 2m).
                             val yrs = activeResult.totalMonths / 12
                             val mos = activeResult.totalMonths % 12
                             Text(
@@ -449,6 +511,7 @@ fun DebtStrategyComparisonSheet(
                 }
             }
 
+            // Step-by-step payoff order list showing which debt finishes in which month
             if (activeResult.milestones.isNotEmpty()) {
                 Text("Payoff Sequence & Milestones", style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold))
                 activeResult.milestones.forEachIndexed { idx, milestone ->
@@ -478,6 +541,7 @@ fun DebtStrategyComparisonSheet(
                 }
             }
 
+            // Baseline footer comparing against paying only minimum payments with $0 extra
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Icon(Icons.Default.Info, contentDescription = null, tint = MaterialTheme.colorScheme.outline, modifier = Modifier.size(16.dp))
                 Text(

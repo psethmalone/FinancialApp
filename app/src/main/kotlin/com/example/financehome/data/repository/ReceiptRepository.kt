@@ -1,3 +1,24 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the "Receipt Photo & Line-Item Scanner Manager" (a Repository). It saves receipt
+ * photos safely inside the app's private `"receipts"` folder, runs Google ML Kit's on-device
+ * text scanner (OCR) to read words off the photo, and saves the individual purchased items
+ * (milk, bread, tax, etc.) into the Room database.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Camera and Photo Picker screens call `createReceiptCaptureFile` and
+ *   `savePickedImageToInternalStorage` so photos stay accessible forever even after Android
+ *   revokes temporary gallery permissions.
+ * - Uses Google ML Kit `TextRecognition` + `ReceiptParser` to turn a photo into structured
+ *   `ReceiptItem` rows stored via `ReceiptDao` and linked to a `Transaction` via `TransactionDao`.
+ * - Travel screens call `rekeyReceiptItems` when a travel expense is later linked to a real
+ *   bank transaction so itemized line items move cleanly to the permanent transaction ID.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: Nothing user-facing here.
+ * - LEAVE ALONE: `FileProvider` authority string (`"${context.packageName}.fileprovider"`),
+ *   `receipts` subfolder name (which `DataBackupManager` also backs up), and ML Kit coroutine wrapper.
+ */
 package com.example.financehome.data.repository
 
 import android.content.Context
@@ -26,6 +47,10 @@ import javax.inject.Singleton
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+/**
+ * Singleton Repository that manages receipt image files on disk, on-device OCR text scanning,
+ * and itemized `ReceiptItem` rows in Room.
+ */
 @Singleton
 class ReceiptRepository @Inject constructor(
     @ApplicationContext private val context: Context,
@@ -33,6 +58,7 @@ class ReceiptRepository @Inject constructor(
     private val transactionDao: TransactionDao
 ) {
 
+    // Helper that turns raw OCR text lines from a receipt photo into item names, prices, and categories.
     private val parser = ReceiptParser()
 
     /**
@@ -85,11 +111,14 @@ class ReceiptRepository @Inject constructor(
         imageUriString: String,
         transactionId: String
     ): ParsedReceipt = withContext(Dispatchers.IO) {
+        // Step 1: Load the saved photo and run Google ML Kit on-device text recognition.
         val imageUri = Uri.parse(imageUriString)
         val inputImage = InputImage.fromFilePath(context, imageUri)
         val recognizer = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS)
 
+        // `.awaitResult()` pauses this background coroutine until ML Kit finishes reading the photo.
         val visionText = recognizer.process(inputImage).awaitResult()
+        // Step 2: Parse the recognized text lines into structured receipt items + totals.
         val parsed = parser.parse(visionText.text)
 
         // Convert parsed items to database entities
@@ -125,14 +154,17 @@ class ReceiptRepository @Inject constructor(
         parsed
     }
 
+    /** Live stream of itemized receipt lines belonging to [transactionId]. */
     fun getReceiptItems(transactionId: String): Flow<List<ReceiptItem>> {
         return receiptDao.getReceiptItemsForTransaction(transactionId)
     }
 
+    /** One-shot (`suspend`) list of itemized receipt lines for [transactionId]. */
     suspend fun getReceiptItemsSync(transactionId: String): List<ReceiptItem> {
         return receiptDao.getReceiptItemsForTransactionSync(transactionId)
     }
 
+    /** Runs OCR + parsing on [imageUriString] WITHOUT saving anything to the database (used for quick previews). */
     suspend fun parseReceiptFromUri(imageUriString: String): ParsedReceipt = withContext(Dispatchers.IO) {
         val imageUri = Uri.parse(imageUriString)
         val inputImage = InputImage.fromFilePath(context, imageUri)
@@ -141,16 +173,19 @@ class ReceiptRepository @Inject constructor(
         parser.parse(visionText.text)
     }
 
+    /** Bulk-inserts a list of [ReceiptItem] rows into Room on an IO background thread. */
     suspend fun insertReceiptItems(items: List<ReceiptItem>) = withContext(Dispatchers.IO) {
         if (items.isNotEmpty()) {
             receiptDao.insertReceiptItems(items)
         }
     }
 
+    /** Live stream of total spending grouped by itemized receipt category (e.g. Produce, Dairy). */
     fun getAllCategorySpends(): Flow<List<CategorySpendTotal>> {
         return receiptDao.getAllCategorySpends()
     }
 
+    /** Adds a single manually entered [ReceiptItem] and flags its parent transaction as itemized. */
     suspend fun addReceiptItem(item: ReceiptItem) = withContext(Dispatchers.IO) {
         receiptDao.insertReceiptItem(item)
         val tx = transactionDao.getTransactionById(item.transactionId)
@@ -159,10 +194,12 @@ class ReceiptRepository @Inject constructor(
         }
     }
 
+    /** Saves edits to a single [ReceiptItem] (name, price, quantity, or category). */
     suspend fun updateReceiptItem(item: ReceiptItem) = withContext(Dispatchers.IO) {
         receiptDao.updateReceiptItem(item)
     }
 
+    /** Deletes [item] and clears `hasItemizedReceipt` on the transaction if no items remain. */
     suspend fun deleteReceiptItem(item: ReceiptItem) = withContext(Dispatchers.IO) {
         receiptDao.deleteReceiptItem(item)
         val remaining = receiptDao.getReceiptItemsForTransactionSync(item.transactionId)
@@ -174,6 +211,10 @@ class ReceiptRepository @Inject constructor(
         }
     }
 
+    /**
+     * Completely removes the receipt photo from disk, deletes all itemized lines for
+     * [transactionId], and clears receipt fields on the parent transaction.
+     */
     suspend fun removeReceipt(transactionId: String) = withContext(Dispatchers.IO) {
         val tx = transactionDao.getTransactionById(transactionId)
         tx?.receiptImageUri?.let { uriStr ->

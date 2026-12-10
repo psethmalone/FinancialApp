@@ -1,3 +1,46 @@
+/**
+ * ============================================================================
+ * CashFlowDialogs.kt — Popup Editors for Pay Schedule, Wages, Shifts & Past Periods
+ * ============================================================================
+ *
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * This file holds the five popup dialogs opened from the Cash Flow tab:
+ * 1. `CashFlowEditPaycheckDialog`: Configures how often you get paid (weekly,
+ *    biweekly, etc.), your baseline take-home pay, an anchor payday date, and
+ *    when your employer's workweek starts (e.g., Sun-Sat or Mon-Sun) if your
+ *    paycheck arrives a few days after the work period closes.
+ * 2. `CashFlowEditWageDialog`: Sets your hourly pay, overtime multiplier (like
+ *    1.5x), holiday pay rate/multiplier, tax/deduction %, baseline weekly hours,
+ *    and current-period hours.
+ * 3. `CashFlowEditShiftDialog`: Lets you log a new Time Clock shift or fix a
+ *    mistake on a recent shift (Clock In, Lunch Out, Lunch In, Clock Out,
+ *    Holiday Hrs, Sick Hrs, or Quick Total Hrs), or delete a shift.
+ * 4. `CashFlowVerifyPaydayDialog`: Confirms the exact dollar amount that landed
+ *    in your bank account on payday and locks it into the planner.
+ * 5. `CashFlowLogPastPeriodHoursDialog`: Lets you enter or update worked hours,
+ *    holiday hours/pay, and sick hours/pay for any older ended pay period
+ *    without disturbing your current active pay cycle.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Calls `PaycheckCalculator` to preview work-period date ranges and estimate
+ *   weekly gross pay for past periods.
+ * - Calls `WageCalculator.previousWorkPeriods(...)` to build the list of the
+ *   last 24 ended pay periods.
+ * - Calls `TravelCalculator.formatPeriodRangeLabel(...)` to format period date
+ *   ranges consistently with the Travel tab.
+ * - Sends `onSave` / `onConfirm` / `onDelete` results back to `CashFlowScreen`,
+ *   which sends the matching event to `DebtsViewModel` to save to phone storage.
+ *
+ * SAFE FOR BEGINNERS TO EDIT:
+ * - Dialog titles, helper explanations, field labels, placeholders (like
+ *   "1800.00", "25.00", "40.0"), and padding/spacing.
+ *
+ * LEAVE ALONE UNLESS YOU KNOW KOTLIN/COMPOSE:
+ * - Timestamp millisecond math (including overnight wrap-around `.plusDays(1)`),
+ *   validation checks (`isValid`, `canSave`, `allValid`), and `PaycheckCalculator`
+ *   / `WageCalculator` calls.
+ * ============================================================================
+ */
 package com.example.financehome.ui.cashflow
 
 import androidx.compose.foundation.clickable
@@ -42,12 +85,23 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 
+/**
+ * Popup dialog for configuring Pay Frequency, Baseline Take-Home Pay, Anchor Payday,
+ * and Work Pay Period start alignment (Matches Payday, Sun-Sat, Mon-Sun, or Custom).
+ *
+ * Why it calls [PaycheckCalculator]:
+ * - `suggestWorkPeriodStart(...)` finds the closest Saturday/Sunday-aligned work
+ *   period start date just before your anchor payday so you can tap a 1-tap preset chip.
+ * - `getActiveWorkPeriod(...)` builds a live preview ("Period: ... Week 1 ... Week 2 ...")
+ *   right inside the dialog before you tap Save.
+ */
 @Composable
 fun CashFlowEditPaycheckDialog(
     currentConfig: PaycheckConfig,
     onDismiss: () -> Unit,
     onSave: (PaycheckConfig) -> Unit
 ) {
+    // Temporary form state copied from `currentConfig` so Cancel discards unsaved edits.
     var selectedFrequency by remember { mutableStateOf(currentConfig.frequency) }
     var takeHomeText by remember { mutableStateOf(currentConfig.typicalTakeHomePay.toString()) }
     var anchorPayDate by remember { mutableStateOf(LocalDate.ofEpochDay(currentConfig.anchorPayDateEpochDay)) }
@@ -56,12 +110,14 @@ fun CashFlowEditPaycheckDialog(
     var showWorkPeriodPicker by remember { mutableStateOf(false) }
     val shortFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
 
+    // Ask `PaycheckCalculator` for Sun-Sat and Mon-Sun work period start presets near the anchor payday.
     val sunSatStart = remember(anchorPayDate, selectedFrequency) {
         PaycheckCalculator.suggestWorkPeriodStart(anchorPayDate, selectedFrequency, DayOfWeek.SATURDAY)
     }
     val monSunStart = remember(anchorPayDate, selectedFrequency) {
         PaycheckCalculator.suggestWorkPeriodStart(anchorPayDate, selectedFrequency, DayOfWeek.SUNDAY)
     }
+    // Build a temporary PaycheckConfig from the unsaved form fields to preview the active work period.
     val previewConfig = PaycheckConfig(
         frequency = selectedFrequency,
         typicalTakeHomePay = currentConfig.typicalTakeHomePay,
@@ -278,6 +334,11 @@ fun CashFlowEditPaycheckDialog(
     )
 }
 
+/**
+ * Popup dialog for configuring Hourly Wage, Overtime Multiplier, Holiday Pay
+ * Multiplier / Custom Rate, Estimated Tax & Deductions %, Standard Weekly Hours,
+ * current-period Week 1/Week 2 hours, and Paycheck Planner auto-sync.
+ */
 @Composable
 fun CashFlowEditWageDialog(
     currentConfig: WageConfig,
@@ -285,6 +346,7 @@ fun CashFlowEditWageDialog(
     onDismiss: () -> Unit,
     onSave: (WageConfig) -> Unit
 ) {
+    // Temporary text state for each numeric input field in the form.
     var hourlyWageText by remember { mutableStateOf(currentConfig.hourlyWage.toString()) }
     var otMultiplierText by remember { mutableStateOf(currentConfig.overtimeMultiplier.toString()) }
     var deductionsPercentText by remember {
@@ -301,9 +363,11 @@ fun CashFlowEditWageDialog(
     var w2HolidayBonusText by remember { mutableStateOf(currentConfig.week2HolidayBonusAmount.toString()) }
     var autoSync by remember { mutableStateOf(currentConfig.autoSyncPaycheckPlanner) }
 
+    // Custom holiday rate is optional (blank = "Auto", computed as hourlyWage * holidayMultiplier).
     val customHolidayRateParsed = customHolidayRateText.trim().takeIf { it.isNotEmpty() }?.toDoubleOrNull()
     val isCustomHolidayValid = customHolidayRateText.trim().isEmpty() || (customHolidayRateParsed != null && customHolidayRateParsed > 0.0)
 
+    // Save button stays disabled until all numbers are valid and non-negative (OT >= 1.0, deductions 0..100%).
     val isValid = (hourlyWageText.toDoubleOrNull() ?: -1.0) >= 0.0 &&
         (otMultiplierText.toDoubleOrNull() ?: -1.0) >= 1.0 &&
         (deductionsPercentText.toDoubleOrNull() ?: -1.0) in 0.0..100.0 &&
@@ -509,6 +573,16 @@ fun CashFlowEditWageDialog(
     )
 }
 
+/**
+ * Popup dialog to create a new manual Time Clock shift or edit/delete an existing
+ * [TimePunchEntity]. Supports Quick Total Hrs auto-fill, individual Clock In / Lunch /
+ * Clock Out timestamps (including overnight shifts), plus Holiday and Sick hours.
+ *
+ * Inputs:
+ * - [initialPunch]: Shift to pre-load for editing, or null to start a blank shift.
+ * - [recentPunches]: Up to 12 recent shifts shown as quick-pick chips at the top.
+ * - [onSave], [onDelete]: Forwarded to `DebtsViewModel` via `CashFlowScreen`.
+ */
 @Composable
 fun CashFlowEditShiftDialog(
     initialPunch: TimePunchEntity?,
@@ -541,6 +615,7 @@ fun CashFlowEditShiftDialog(
     var sickHoursText by remember { mutableStateOf(formatPositiveDecimal(initialPunch?.sickHours)) }
     var notesText by remember { mutableStateOf(initialPunch?.notes.orEmpty()) }
 
+    // Helper called when tapping "+ New Shift" or any recent shift chip to populate all fields.
     fun loadPunchIntoFields(punch: TimePunchEntity?) {
         selectedPunch = punch
         shiftDate = punch?.let { LocalDate.ofEpochDay(it.shiftDateEpochDay) } ?: LocalDate.now()
@@ -554,6 +629,8 @@ fun CashFlowEditShiftDialog(
         notesText = punch?.notes.orEmpty()
     }
 
+    // Convert each typed time string into epoch milliseconds; if a later punch is earlier
+    // on the clock than the previous punch (e.g., 10 PM -> 6 AM overnight shift), roll to next day.
     val clockInMillis = parseShiftTime(clockInText)?.let { shiftDate.atTime(it).atZone(zone).toInstant().toEpochMilli() }
     val lunchOutMillis = parseShiftTime(lunchOutText)?.let {
         var dt = shiftDate.atTime(it)
@@ -579,6 +656,7 @@ fun CashFlowEditShiftDialog(
         dt.atZone(zone).toInstant().toEpochMilli()
     }
 
+    // Calculate net worked milliseconds: (Clock Out - Clock In) minus unpaid (Lunch In - Lunch Out).
     val previewNetMillis = if (clockInMillis != null && clockOutMillis != null) {
         val gross = (clockOutMillis - clockInMillis).coerceAtLeast(0L)
         val lunch = if (lunchOutMillis != null && lunchInMillis != null) {
@@ -590,6 +668,7 @@ fun CashFlowEditShiftDialog(
     } else {
         0L
     }
+    // 3,600,000 milliseconds = 1 hour.
     val previewHours = previewNetMillis / 3_600_000.0
 
     val clockInValid = clockInText.isBlank() || parseShiftTime(clockInText) != null
@@ -830,6 +909,10 @@ fun CashFlowEditShiftDialog(
     )
 }
 
+/**
+ * Parses a typed time like "08:00", "8:00 AM", or "5:30PM" into a [LocalTime],
+ * or returns null if the text isn't a recognized time format.
+ */
 private fun parseShiftTime(raw: String): LocalTime? {
     val trimmed = raw.trim().uppercase(Locale.US)
     if (trimmed.isEmpty()) return null
@@ -843,6 +926,9 @@ private fun parseShiftTime(raw: String): LocalTime? {
     return null
 }
 
+/**
+ * Popup dialog to confirm and lock in the actual net paycheck deposited into your bank.
+ */
 @Composable
 fun CashFlowVerifyPaydayDialog(
     estimatedNet: Double,
@@ -888,9 +974,14 @@ fun CashFlowVerifyPaydayDialog(
     )
 }
 
+/** Formats a date as e.g. "Fri, May 15, 2026" for display in dialogs. */
 private fun anchorDateDisplay(date: LocalDate): String =
     date.format(DateTimeFormatter.ofPattern("EEE, MMM d, yyyy", Locale.US))
 
+/**
+ * Bundles all Week 1 & Week 2 worked, holiday, and sick hours/pay values submitted
+ * from [CashFlowLogPastPeriodHoursDialog] back to `CashFlowScreen` -> `DebtsViewModel`.
+ */
 data class PastPeriodHoursSubmission(
     val period: WorkPayPeriod,
     val week1Hours: Double,
@@ -906,12 +997,19 @@ data class PastPeriodHoursSubmission(
     val week2SickPayAmount: Double = 0.0
 )
 
+/** Returns a 2-decimal string if [value] is greater than 0, or "" so empty inputs stay clean. */
 private fun formatPositiveDecimal(value: Double?): String =
     if (value != null && value > 0.0) String.format(Locale.US, "%.2f", value) else ""
 
 /**
  * Dialog allowing users to backfill or update Week 1 / Week 2 worked hours, holiday hours/pay,
  * and sick hours/pay for any ended previous pay period without modifying the active cycle.
+ *
+ * Why it calls domain calculators:
+ * - [WageCalculator.previousWorkPeriods] generates the last 24 ended work periods to browse.
+ * - [PaycheckCalculator.calculateWeeklyGrossPay] computes a live gross pay preview (including
+ *   overtime, holiday, and sick pay) as you type.
+ * - [TravelCalculator.formatPeriodRangeLabel] formats the selected date range consistently.
  */
 @Composable
 fun CashFlowLogPastPeriodHoursDialog(
@@ -923,6 +1021,7 @@ fun CashFlowLogPastPeriodHoursDialog(
     onDismiss: () -> Unit,
     onSave: (PastPeriodHoursSubmission) -> Unit
 ) {
+    // Build the list of the 24 most recent ended periods (plus `initialPeriod` if older).
     val pastPeriods = remember(paycheckConfig, initialPeriod) {
         val base = WageCalculator.previousWorkPeriods(paycheckConfig, count = 24).toMutableList()
         if (initialPeriod != null && base.none { it.startDate == initialPeriod.startDate && it.endDate == initialPeriod.endDate }) {
@@ -938,6 +1037,7 @@ fun CashFlowLogPastPeriodHoursDialog(
         mutableStateOf(if (idx >= 0) idx else 0)
     }
     val selectedPeriod = pastPeriods.getOrNull(selectedIndex)
+    // Look up any previously saved hours/PTO for the selected period so the fields pre-fill.
     val historyMatch = remember(selectedPeriod, existingHistoryGroups) {
         selectedPeriod?.let { p ->
             existingHistoryGroups.firstOrNull { it.periodStartEpochDay == p.startDate.toEpochDay() }
@@ -1002,6 +1102,7 @@ fun CashFlowLogPastPeriodHoursDialog(
         w1Parsed != null && w1HolH != null && w1HolPay != null && w1SickH != null && w1SickPay != null &&
         w2Parsed != null && w2HolH != null && w2HolPay != null && w2SickH != null && w2SickPay != null
 
+    // Live gross-pay preview for Week 1 & Week 2 using `PaycheckCalculator` so you can verify totals before saving.
     val w1Breakdown = remember(w1Parsed, w1HolH, w1HolPay, w1SickH, w1SickPay, wageConfig) {
         PaycheckCalculator.calculateWeeklyGrossPay(
             workedHours = w1Parsed ?: 0.0,
@@ -1198,6 +1299,10 @@ fun CashFlowLogPastPeriodHoursDialog(
     )
 }
 
+/**
+ * Sub-panel inside [CashFlowLogPastPeriodHoursDialog] for entering one week's worked
+ * hours plus an expandable section for Holiday/Sick hours and flat dollar bonuses.
+ */
 @Composable
 private fun PastWeekPayInputs(
     weekTitle: String,

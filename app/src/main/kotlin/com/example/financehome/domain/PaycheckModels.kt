@@ -1,3 +1,25 @@
+/**
+ * PLAIN-ENGLISH OVERVIEW:
+ * This file defines every data model used by the app's Paycheck & Cash Runway system—such as
+ * your pay schedule (`WEEKLY`, `BI_WEEKLY`, `SEMI_MONTHLY`, `MONTHLY`), your work-period Week 1 /
+ * Week 2 calendar windows, upcoming multi-paycheck projections, 3-paycheck month countdowns,
+ * and monthly per-cycle income breakdowns (wages + travel per diem + bonuses + refunds).
+ *
+ * WHY IT LIVES SEPARATELY FROM UI SCREENS ("MATH ENGINE"):
+ * Keeping all paycheck data models in `domain` lets `PaycheckCalculator`, `WageCalculator`,
+ * `TravelCalculator`, `ObligationInsightsCalculator`, and the Dashboard/Paycheck screens speak
+ * the exact same language.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - [PaycheckConfig] is saved in `UserPreferencesRepository` and passed into `PaycheckCalculator`.
+ * - [PaycheckBreakdown], [MonthlyIncomeBreakdown], and [MultiMonthOutlookResult] are produced
+ *   by `PaycheckCalculator` and consumed by `DashboardViewModel`, `PaycheckViewModel`, and UI cards.
+ *
+ * SAFE VS. UNSAFE TO EDIT:
+ * - SAFE: Changing starter defaults in [PaycheckConfig] (e.g., `typicalTakeHomePay = 1800.0`) or
+ *   display labels in [PayFrequency] / [OutlookStatusLevel].
+ * - LEAVE ALONE: Enum names (`WEEKLY`, `BI_WEEKLY`, etc.), `paychecksPerYear` values, and property names.
+ */
 package com.example.financehome.domain
 
 import com.example.financehome.data.model.Bill
@@ -5,6 +27,10 @@ import com.example.financehome.data.model.Debt
 import java.time.LocalDate
 import java.time.YearMonth
 
+/**
+ * Countdown details telling the user when their next "extra paycheck month" (3 paychecks in a
+ * month for bi-weekly, or 5 for weekly) arrives.
+ */
 data class ThreePaycheckMonthCountdown(
     val targetYearMonth: YearMonth,
     val formattedMonth: String,
@@ -14,6 +40,9 @@ data class ThreePaycheckMonthCountdown(
     val payDates: List<Int>
 )
 
+/**
+ * Quick monthly snapshot of paydays count, estimated income, total bills/debts, and net surplus.
+ */
 data class MonthlyGlimpse(
     val year: Int,
     val month: Int,
@@ -28,6 +57,10 @@ data class MonthlyGlimpse(
     val unpaidObligations: Double = totalObligations
 )
 
+/**
+ * Supported payroll schedules, along with how many paychecks occur per year (used to equalize
+ * annual fixed bills across every paycheck) and approximate days per period.
+ */
 enum class PayFrequency(
     val paychecksPerYear: Double,
     val daysInPeriod: Int,
@@ -39,6 +72,15 @@ enum class PayFrequency(
     MONTHLY(12.0, 30, "Monthly (12x/yr)")
 }
 
+/**
+ * User's saved paycheck schedule configuration.
+ *
+ * @property frequency How often paychecks arrive ([PayFrequency]).
+ * @property typicalTakeHomePay Fallback/baseline net paycheck amount if Wage Sync is off.
+ * @property anchorPayDateEpochDay Any known real payday (epoch day) used to project all past/future paydays.
+ * @property anchorWorkPeriodStartEpochDay Optional start day of the employer's work week/period
+ *   (e.g., Sunday for Sun–Sat paid the following Friday), so Time Clock & Travel weeks align accurately.
+ */
 data class PaycheckConfig(
     val frequency: PayFrequency = PayFrequency.BI_WEEKLY,
     val typicalTakeHomePay: Double = 1800.0,
@@ -49,6 +91,11 @@ data class PaycheckConfig(
     val nextPayDateEpochDay: Long get() = anchorPayDateEpochDay
 }
 
+/**
+ * Represents a work pay period `[startDate, endDate)` split into Week 1 and (for non-weekly
+ * schedules) Week 2, used by `WageCalculator` and `TravelCalculator`.
+ * Note: `endDate` is exclusive, while `inclusiveEndDate` is the final calendar day worked.
+ */
 data class WorkPayPeriod(
     val startDate: LocalDate,
     val endDate: LocalDate,
@@ -61,21 +108,28 @@ data class WorkPayPeriod(
     val week1InclusiveEnd: LocalDate get() = week1End.minusDays(1)
     val week2InclusiveEnd: LocalDate? get() = week2End?.minusDays(1)
 
+    /** Returns `1` if [date] falls in Week 1, `2` if it falls in Week 2, or `null` if outside this period. */
     fun weekNumberFor(date: LocalDate): Int? {
         if (!date.isBefore(week1Start) && date.isBefore(week1End)) return 1
         if (week2Start != null && week2End != null && !date.isBefore(week2Start) && date.isBefore(week2End)) return 2
         return null
     }
 
+    /** Returns `true` if [date] is inside `[startDate, endDate)`. */
     fun containsDate(date: LocalDate): Boolean =
         !date.isBefore(startDate) && date.isBefore(endDate)
 
+    /** Returns the start date of whichever week (Week 1 or Week 2) contains [date]. */
     fun weekStartFor(date: LocalDate): LocalDate =
         if (weekNumberFor(date) == 2 && week2Start != null) week2Start else week1Start
 }
 
+/** Distinguishes recurring Bills from Debt minimum payments inside obligation lists. */
 enum class ObligationType { BILL, DEBT }
 
+/**
+ * One scheduled bill or debt minimum payment due inside a paycheck or cash-flow window.
+ */
 data class UpcomingObligationItem(
     val id: String,
     val name: String,
@@ -89,17 +143,25 @@ data class UpcomingObligationItem(
     val originalDebt: Debt? = null
 )
 
+/** Legacy wrapper for a scheduled bill due on [dueDate]. */
 data class UpcomingBillScheduleItem(
     val bill: Bill,
     val dueDate: LocalDate,
     val isPaid: Boolean = false
 )
 
+/**
+ * Half-open `[startDate, endDate)` pay cycle window returned by `PaycheckCalculator.getActivePayCycle`.
+ */
 data class PayCycleWindow(
     val startDate: LocalDate,
     val endDate: LocalDate
 )
 
+/**
+ * Projection for one upcoming paycheck in the 3-check forward planner, including any funds
+ * reserved for future heavy-bill checks (`reserveHeldForFutureChecks`) or covered by earlier checks.
+ */
 data class PayPeriodSchedule(
     val periodIndex: Int,
     val payDate: LocalDate,
@@ -123,6 +185,11 @@ data class PayPeriodSchedule(
     val totalBills: Double get() = totalObligations
 }
 
+/**
+ * Complete output of `PaycheckCalculator.calculateBreakdown`, holding equalized reserves,
+ * Safe-to-Spend cushion, window obligations, 3-period forward schedule, 3-paycheck months,
+ * and wage + travel compensation totals.
+ */
 data class PaycheckBreakdown(
     val totalMonthlyBills: Double,
     val totalMonthlyDebtMinimums: Double,
@@ -172,6 +239,9 @@ data class PaycheckBreakdown(
     val upcomingBillsInPeriod: List<Bill> get() = billsDueInPeriod.map { it.bill }
 }
 
+/**
+ * One chronological timeline row (paycheck, refund, bill, or debt payment) inside a month outlook.
+ */
 data class MonthlyEventItem(
     val id: String,
     val title: String,
@@ -184,12 +254,19 @@ data class MonthlyEventItem(
     val originalDebt: Debt? = null
 )
 
+/**
+ * Health rating for a month's projected ending buffer (`ON_TRACK`, `TIGHT`, or `SHORTFALL`).
+ */
 enum class OutlookStatusLevel(val label: String) {
     ON_TRACK("On Track"),
     TIGHT("Tight"),
     SHORTFALL("Shortfall")
 }
 
+/**
+ * Income breakdown for ONE individual paycheck landing in a month—combining its wage take-home
+ * with any travel per diem and weekly travel bonuses tied to its [workPeriod].
+ */
 data class MonthlyPayCycleBreakdown(
     val payDate: LocalDate,
     val nominalPayDate: LocalDate,
@@ -209,6 +286,10 @@ data class MonthlyPayCycleBreakdown(
     val remainingPaycheckAmount: Double get() = if (isRemaining) wageTakeHome + remainingTravelExtra else 0.0
 }
 
+/**
+ * Full-month income summary across all [payCycles] landing in [yearMonth], plus settled and
+ * pending work reimbursements (`settledRefunds` and `pendingRefunds`).
+ */
 data class MonthlyIncomeBreakdown(
     val yearMonth: YearMonth,
     val payCycles: List<MonthlyPayCycleBreakdown> = emptyList(),
@@ -224,6 +305,11 @@ data class MonthlyIncomeBreakdown(
     val settledPaychecksIncome: Double get() = payCycles.filter { !it.isRemaining }.sumOf { it.totalPaycheckAmount }
 }
 
+/**
+ * Result of `PaycheckCalculator.calculateMultiMonthOutlook` for a single target month (current
+ * month `offset = 0`, next month `offset = 1`, etc.), including projected ending cash buffer
+ * and chronological timeline events.
+ */
 data class MultiMonthOutlookResult(
     val targetYearMonth: YearMonth,
     val monthOffset: Int,

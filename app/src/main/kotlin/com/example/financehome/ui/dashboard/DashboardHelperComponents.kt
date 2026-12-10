@@ -1,3 +1,25 @@
+/**
+ * WHAT THIS FILE IS:
+ * A collection of reusable helper UI components for the Home Dashboard:
+ *   - `DashboardCompactAlertStrip` & `DashboardStatusBanners` (app update, notification access,
+ *     uncategorized transaction count, and missing-receipt alerts).
+ *   - `ActionAlertsModuleCard`, `QuickStatsSpendDebtModule`, `TopCategoriesModule`, and
+ *     `RecentActivityModuleCard` (standalone alert, category filter, and activity cards).
+ *   - `CategoryChip`, `TransactionItemRow`, and `formatTimestamp` (shared row & chip building blocks).
+ *   - `ReconcileCashBalanceDialog` (the popup where you enter your real checking balance).
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - `DashboardScreen.kt` displays `DashboardCompactAlertStrip` at the top of Home, opens
+ *   `ReconcileCashBalanceDialog` when you tap your checking balance, and renders
+ *   `ActionAlertsModuleCard` / `TopCategoriesModule` via `DashboardModuleCardContent`.
+ * - `BentoDashboardTiles.kt` reuses `TransactionItemRow` inside `RecentActivityBentoSection`.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to edit: Alert text, dialog instructions, `"h:mm a"` / `"MMM d"` date formats, and
+ *   corner radii (`12.dp`, `16.dp`).
+ * - Leave alone: Android `Intent(Settings.ACTION_...)` system-settings jumps and number parsing
+ *   (`balanceText.toDoubleOrNull()`) in `ReconcileCashBalanceDialog`.
+ */
 package com.example.financehome.ui.dashboard
 
 import android.content.Context
@@ -40,7 +62,10 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 /**
- * Single-row horizontal strip of dismissible status chips replacing stacked full-height alert banners.
+ * Single-row horizontal strip (`LazyRow`) of compact, dismissible status chips shown at the very
+ * top of Home whenever something needs attention: an app update, missing notification/bank-sync
+ * permission, uncategorized transactions, or purchases missing receipts. If nothing needs
+ * attention, returns immediately and takes up zero space.
  */
 @Composable
 fun DashboardCompactAlertStrip(
@@ -198,6 +223,10 @@ fun DashboardCompactAlertStrip(
     }
 }
 
+/**
+ * Full-width status banners for available app updates and disabled Android notification access.
+ * (Kept as a full-banner alternative to `DashboardCompactAlertStrip`.)
+ */
 @Composable
 fun DashboardStatusBanners(
     availableUpdate: AppUpdateInfo?,
@@ -337,6 +366,11 @@ fun DashboardStatusBanners(
     }
 }
 
+/**
+ * Full-width Action Alerts module card showing two call-to-action cards when applicable:
+ * 1. Uncategorized purchases waiting to be swiped into Needs vs. Wants.
+ * 2. A horizontal `LazyRow` of recent purchases missing receipts with Scan / No Receipt buttons.
+ */
 @Composable
 fun ActionAlertsModuleCard(
     uncategorizedCount: Int,
@@ -529,6 +563,10 @@ fun ActionAlertsModuleCard(
     }
 }
 
+/**
+ * Side-by-side 2-card module showing This Month's spending (taps open Charts) and Total Debt
+ * (taps open Debts).
+ */
 @Composable
 fun QuickStatsSpendDebtModule(
     monthlySpend: Double,
@@ -623,6 +661,10 @@ fun QuickStatsSpendDebtModule(
     }
 }
 
+/**
+ * Horizontally scrolling `LazyRow` of your top 5 spending categories this month. Tapping a
+ * category chip filters `RecentActivityBentoSection` by that category; tapping again clears it.
+ */
 @Composable
 fun TopCategoriesModule(
     categoryTotals: List<CategoryTotal>,
@@ -661,6 +703,10 @@ fun TopCategoriesModule(
     }
 }
 
+/**
+ * Card-wrapped Recent Activity list showing up to 3 transactions, an optional active category
+ * filter chip, and a "View All in Cash Flow" button.
+ */
 @Composable
 fun RecentActivityModuleCard(
     recentTransactions: List<Transaction>,
@@ -733,6 +779,7 @@ fun RecentActivityModuleCard(
     }
 }
 
+/** Rounded pill showing a category name and dollar total; highlights when `isSelected` is true. */
 @Composable
 fun CategoryChip(
     categoryTotal: CategoryTotal,
@@ -763,6 +810,11 @@ fun CategoryChip(
     }
 }
 
+/**
+ * Single transaction row card used in `RecentActivityBentoSection` and `RecentActivityModuleCard`.
+ * Shows a red down-arrow (money spent) or green up-arrow (money received), merchant name,
+ * category, receipt status tag, formatted amount (`-$12.34` / `+$50.00`), and time/date.
+ */
 @Composable
 fun TransactionItemRow(
     transaction: Transaction,
@@ -877,6 +929,10 @@ fun TransactionItemRow(
     }
 }
 
+/**
+ * Converts a millisecond timestamp into a friendly label: time of day (e.g. "2:15 PM") if the
+ * transaction happened today, or short date (e.g. "Dec 8") if it happened on an earlier day.
+ */
 fun formatTimestamp(millis: Long): String {
     val instant = Instant.ofEpochMilli(millis)
     val dateTime = instant.atZone(ZoneId.systemDefault()).toLocalDateTime()
@@ -889,6 +945,11 @@ fun formatTimestamp(millis: Long): String {
     }
 }
 
+/**
+ * Popup `AlertDialog` where the user enters their real checking account balance to set a fresh
+ * anchor for the Live Cash Buffer. Shows the last reconciled amount and post-anchor income/spending
+ * so you can verify why the live buffer differs before saving.
+ */
 @Composable
 fun ReconcileCashBalanceDialog(
     currentBalance: Double,
@@ -896,6 +957,7 @@ fun ReconcileCashBalanceDialog(
     onDismiss: () -> Unit,
     onSave: (Double) -> Unit
 ) {
+    // Keeps whatever digits the user types in the text field while the dialog is open.
     var balanceText by remember { mutableStateOf(if (currentBalance == 0.0) "" else "%.2f".format(Locale.US, currentBalance)) }
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
 

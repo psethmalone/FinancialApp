@@ -1,3 +1,26 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the app's "Bills, Paycheck & Cash Cushion Manager" (a Repository). It sits between
+ * phone storage (Room database + `SharedPreferences`) and the Home, Bills, Cash Flow, and
+ * Debt screens. It manages recurring bills, individual due-date occurrences, merchant auto-match
+ * rules, your paycheck schedule, debt payoff strategy preferences, and your live cash balance.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Talks to `BillDao`, `BillOccurrenceDao`, `MerchantBillRuleDao`, and `TransactionDao` in Room.
+ * - Combines your saved anchor cash balance with all bank `transactions` using
+ *   `CashBufferCalculator.calculateLiveBuffer` to broadcast a live `cashBufferState` `StateFlow`.
+ * - Calls `WidgetUpdateHelper.refreshAllWidgets(context)` whenever bills are marked paid,
+ *   paycheck settings change, or your live cash balance updates (debounced by 400 ms so fast
+ *   edits don't spam the home-screen widget).
+ * - Called by `ObligationTransactionSyncHelper` when a bank transaction is linked or unlinked
+ *   from a bill, keeping `BillOccurrenceEntity` and `Bill` summary dates cleanly in sync.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: Default preference fallbacks in `loadPaycheckConfig()` (e.g. `1800f` typical take-home
+ *   pay), `loadExtraPayoffBudget()` (`100f` / `$100`), and `loadEmergencyFundGoal()` (`5000f`).
+ * - LEAVE ALONE: `syncBillSummaryAfterOccurrenceChange`, `unmarkOccurrencesForTransaction`, and
+ *   `SharedPreferences` key names (`KEY_*`).
+ */
 package com.example.financehome.data.repository
 
 import android.content.Context
@@ -46,6 +69,10 @@ import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.abs
 
+/**
+ * Singleton Repository managing recurring bills, per-due-date bill occurrences, merchant-to-bill
+ * rules, paycheck schedule settings, debt payoff preferences, and the live cash buffer balance.
+ */
 @Singleton
 class BillRepository @Inject constructor(
     private val billDao: BillDao,
@@ -54,9 +81,11 @@ class BillRepository @Inject constructor(
     private val transactionDao: TransactionDao,
     @ApplicationContext private val context: Context
 ) {
+    // Phone key-value notepad storing paycheck config, cash buffer anchor, payoff goal, and emergency fund goal.
     private val prefs: SharedPreferences =
         context.getSharedPreferences("finance_paycheck_prefs", Context.MODE_PRIVATE)
 
+    // Background coroutine scope for keeping live StateFlows and widget refreshes running safely.
     private val repoExceptionHandler = CoroutineExceptionHandler { _, _ -> }
     private val repoScope = CoroutineScope(SupervisorJob() + Dispatchers.Default + repoExceptionHandler)
 
@@ -72,6 +101,7 @@ class BillRepository @Inject constructor(
         private const val KEY_EMERGENCY_FUND_GOAL = "emergency_fund_goal"
     }
 
+    // Live StateFlows initialized from SharedPreferences so screens see saved settings immediately.
     private val _paycheckConfig = MutableStateFlow(loadPaycheckConfig())
     val paycheckConfig = _paycheckConfig.asStateFlow()
 
@@ -86,6 +116,11 @@ class BillRepository @Inject constructor(
 
     private val _cashBufferSnapshot = MutableStateFlow(loadCashBufferSnapshot())
 
+    /**
+     * Live stream of your current cash balance (`LiveCashBufferState`): automatically combines
+     * the last reconciled bank balance (`_cashBufferSnapshot`) with any newer transactions from
+     * `transactionDao` using `CashBufferCalculator.calculateLiveBuffer`.
+     */
     val cashBufferState: StateFlow<LiveCashBufferState> =
         combine(_cashBufferSnapshot, transactionDao.getAllTransactions()) { snapshot, txs ->
             CashBufferCalculator.calculateLiveBuffer(snapshot, txs)
@@ -103,6 +138,8 @@ class BillRepository @Inject constructor(
         )
 
     init {
+        // Watch cashBufferState in the background and refresh Android home-screen widgets
+        // whenever the live balance changes (waiting 400ms after rapid changes settle).
         @OptIn(FlowPreview::class)
         repoScope.launch {
             cashBufferState
@@ -115,6 +152,7 @@ class BillRepository @Inject constructor(
         }
     }
 
+    /** Convenience StateFlow emitting just the live dollar balance (`Double`). */
     val currentCashBalance: StateFlow<Double> =
         cashBufferState
             .map { it.liveBalance }
@@ -124,19 +162,24 @@ class BillRepository @Inject constructor(
                 initialValue = _cashBufferSnapshot.value.anchorBalance
             )
 
+    /** One-shot (`suspend`) calculation of the current cash buffer for widgets or background workers. */
     suspend fun getLiveCashBufferStateSync(): LiveCashBufferState {
         val snapshot = loadCashBufferSnapshot()
         val txs = transactionDao.getAllTransactions().first()
         return CashBufferCalculator.calculateLiveBuffer(snapshot, txs)
     }
 
+    /** Live stream of all recurring bills from Room. */
     fun getAllBills(): Flow<List<Bill>> = billDao.getAllBills()
 
+    /** Live stream of every per-due-date bill occurrence row (paid/unpaid history). */
     val allOccurrences: Flow<List<BillOccurrenceEntity>> = billOccurrenceDao.getAllOccurrences()
 
+    /** Live stream of due-date occurrences for one specific [billId]. */
     suspend fun getOccurrencesForBill(billId: String): Flow<List<BillOccurrenceEntity>> =
         billOccurrenceDao.getOccurrencesForBill(billId)
 
+    /** Creates a new recurring [Bill] and inserts it into Room via `billDao.insertBill`. */
     suspend fun addBill(
         name: String,
         amount: Double,
@@ -168,10 +211,13 @@ class BillRepository @Inject constructor(
         billDao.insertBill(bill)
     }
 
+    /** Saves edits to an existing [bill] row. */
     suspend fun updateBill(bill: Bill) = billDao.updateBill(bill)
 
+    /** Permanently deletes [bill] from Room. */
     suspend fun deleteBill(bill: Bill) = billDao.deleteBill(bill)
 
+    /** One-shot (`suspend`) list of all bills (used by `ObligationTransactionSyncHelper`). */
     suspend fun getAllBillsSync(): List<Bill> = billDao.getAllBills().first()
 
     /**
@@ -259,6 +305,10 @@ class BillRepository @Inject constructor(
         WidgetUpdateHelper.refreshAllWidgets(context)
     }
 
+    /**
+     * Recomputes the parent [Bill]'s summary fields (`nextDueDateEpochDay`, `lastSettledDateEpochDay`,
+     * `isPaidThisMonth`) after any single occurrence changes, so Home/Bills cards stay accurate.
+     */
     private suspend fun syncBillSummaryAfterOccurrenceChange(
         bill: Bill,
         targetDate: LocalDate,
@@ -313,11 +363,13 @@ class BillRepository @Inject constructor(
         }
     }
 
+    /** Convenience toggle for the bill's next due date (or [targetDate] if supplied). */
     suspend fun toggleBillPaid(bill: Bill, targetDate: LocalDate? = null, currentDate: LocalDate = LocalDate.now()) {
         val dueToToggle = targetDate ?: bill.getEffectiveNextDueDate(currentDate)
         toggleOccurrencePaid(bill, dueToToggle, currentDate = currentDate)
     }
 
+    /** Saves a rule remembering that [normalizedMerchant] pays [billId] (or a debt if [isDebt] is true). */
     suspend fun saveMerchantRule(normalizedMerchant: String, billId: String, isDebt: Boolean = false) {
         merchantBillRuleDao.upsertRule(
             MerchantBillRuleEntity(
@@ -328,8 +380,10 @@ class BillRepository @Inject constructor(
         )
     }
 
+    /** Live stream of all saved merchant-to-bill/debt auto-match rules. */
     fun getAllMerchantRules(): Flow<List<MerchantBillRuleEntity>> = merchantBillRuleDao.getAllRules()
 
+    /** Normalizes [merchant] via `MerchantNormalizer` and looks for an exact or substring rule match. */
     suspend fun findMatchingRule(merchant: String): MerchantBillRuleEntity? {
         val normalized = MerchantNormalizer.normalize(merchant)
         if (normalized.isEmpty()) return null
@@ -430,6 +484,11 @@ class BillRepository @Inject constructor(
         }
     }
 
+    /**
+     * Saves a new paycheck schedule ([PaycheckConfig]) to `SharedPreferences`, pushes it to
+     * `paycheckConfig`, and calls `WidgetUpdateHelper.refreshAllWidgets` so home-screen widgets
+     * update their payday countdown right away.
+     */
     fun updatePaycheckConfig(config: PaycheckConfig) {
         prefs.edit()
             .putString(KEY_FREQUENCY, config.frequency.name)
@@ -441,23 +500,27 @@ class BillRepository @Inject constructor(
         WidgetUpdateHelper.refreshAllWidgets(context)
     }
 
+    /** Saves the user's preferred debt payoff strategy (`AVALANCHE` or `SNOWBALL`). */
     fun updatePayoffStrategy(strategy: PayoffStrategy) {
         prefs.edit().putString(KEY_PAYOFF_STRATEGY, strategy.name).apply()
         _preferredPayoffStrategy.value = strategy
     }
 
+    /** Saves how much extra monthly money (`>= 0.0`) the user plans to put toward debt payoff. */
     fun updateExtraPayoffBudget(amount: Double) {
         val safe = maxOf(0.0, amount)
         prefs.edit().putFloat(KEY_EXTRA_PAYOFF_BUDGET, safe.toFloat()).apply()
         _extraPayoffBudget.value = safe
     }
 
+    /** Saves the emergency fund savings target (`>= 0.0`). */
     fun updateEmergencyFundGoal(goal: Double) {
         val safe = maxOf(0.0, goal)
         prefs.edit().putFloat(KEY_EMERGENCY_FUND_GOAL, safe.toFloat()).apply()
         _emergencyFundGoal.value = safe
     }
 
+    /** Resets debt payoff strategy back to `AVALANCHE` and extra payoff budget back to `$100.0`. */
     fun resetPayoffPrefsToDefaults() {
         prefs.edit()
             .remove(KEY_PAYOFF_STRATEGY)
@@ -467,6 +530,10 @@ class BillRepository @Inject constructor(
         _extraPayoffBudget.value = 100.0
     }
 
+    /**
+     * Records a reconciled bank cash balance ([balance]) as of [anchorTimestampMillis].
+     * Future debits/credits after this timestamp automatically adjust `cashBufferState`.
+     */
     fun updateCurrentCashBalance(balance: Double, anchorTimestampMillis: Long = System.currentTimeMillis()) {
         prefs.edit()
             .putFloat(KEY_CURRENT_CASH_BALANCE, balance.toFloat())
@@ -478,6 +545,7 @@ class BillRepository @Inject constructor(
         )
     }
 
+    /** Loads the saved cash balance anchor and timestamp from `SharedPreferences` (default `$0`). */
     private fun loadCashBufferSnapshot(): CashBufferSnapshot {
         val anchorBalance = prefs.getFloat(KEY_CURRENT_CASH_BALANCE, 0f).toDouble()
         val anchorTimestamp = if (prefs.contains(KEY_CASH_BALANCE_ANCHOR_TIMESTAMP)) {
@@ -494,6 +562,10 @@ class BillRepository @Inject constructor(
         return CashBufferSnapshot(anchorBalance = anchorBalance, anchorTimestampMillis = anchorTimestamp)
     }
 
+    /**
+     * Loads saved paycheck defaults from `SharedPreferences`: defaults to `BI_WEEKLY`,
+     * `$1800` take-home pay, and today's date if nothing has been saved yet.
+     */
     private fun loadPaycheckConfig(): PaycheckConfig {
         val freqStr = prefs.getString(KEY_FREQUENCY, PayFrequency.BI_WEEKLY.name)
         val freq = try {
@@ -514,6 +586,7 @@ class BillRepository @Inject constructor(
         )
     }
 
+    /** Loads the saved debt payoff strategy, defaulting to `AVALANCHE` (highest APR first). */
     private fun loadPayoffStrategy(): PayoffStrategy {
         val raw = prefs.getString(KEY_PAYOFF_STRATEGY, PayoffStrategy.AVALANCHE.name)
         return try {
@@ -523,10 +596,12 @@ class BillRepository @Inject constructor(
         }
     }
 
+    /** Loads the saved extra monthly debt payment budget, defaulting to `$100`. */
     private fun loadExtraPayoffBudget(): Double {
         return prefs.getFloat(KEY_EXTRA_PAYOFF_BUDGET, 100f).toDouble().coerceAtLeast(0.0)
     }
 
+    /** Loads the saved emergency fund goal, defaulting to `$5000`. */
     private fun loadEmergencyFundGoal(): Double {
         return prefs.getFloat(KEY_EMERGENCY_FUND_GOAL, 5000f).toDouble().coerceAtLeast(0.0)
     }

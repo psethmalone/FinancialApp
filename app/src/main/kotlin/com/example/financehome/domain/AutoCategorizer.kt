@@ -1,8 +1,37 @@
+/**
+ * PLAIN-ENGLISH OVERVIEW:
+ * This file automatically guesses the category of a new purchase (like "Groceries", "Food & Dining",
+ * or "Gas & Fuel") and whether it is a "Want" (`isDiscretionary = true`) or a "Need" (`false`)
+ * just by reading the store/merchant name.
+ *
+ * WHY IT LIVES SEPARATELY FROM UI SCREENS ("MATH ENGINE"):
+ * Keeping the keyword dictionary and matching priority here means notification listeners, CSV/bank
+ * imports, and manual transaction entry screens all categorize merchants identically.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Called when new transactions arrive (e.g., from bank notifications or Quick-Add) and passed
+ *   the user's saved `CategoryRule` list from Room database so personal rules beat built-in defaults.
+ *
+ * SAFE VS. UNSAFE TO EDIT:
+ * - SAFE: Adding lowercase store keywords to any `DEFAULT_*_KEYWORDS` list (e.g. adding your favorite
+ *   local grocery store to `DEFAULT_GROCERY_KEYWORDS`).
+ * - LEAVE ALONE: `CategorizationResult` field names, `disallowedKeywords` safety check, and the
+ *   priority order if you want "Rent/Mortgage" to keep beating generic keywords.
+ */
 package com.example.financehome.domain
 
 import com.example.financehome.data.model.CategoryRule
 import java.util.Locale
 
+/**
+ * The output returned by [AutoCategorizer.categorize].
+ *
+ * @property category Human-readable category label (e.g., "Groceries", "Uncategorized").
+ * @property isDiscretionary `true` if this is a "Want" (dining, shopping, entertainment);
+ *   `false` if this is an essential "Need" (rent, groceries, gas, utilities, healthcare).
+ * @property isRecurringRent `true` when matched as housing/rent/mortgage so paycheck planners know it's recurring.
+ * @property matchedKeyword The exact rule or dictionary word that triggered this match (helpful for debugging).
+ */
 data class CategorizationResult(
     val category: String,
     val isDiscretionary: Boolean,
@@ -10,9 +39,12 @@ data class CategorizationResult(
     val matchedKeyword: String? = null
 )
 
+/**
+ * Pure rule-matching engine that turns a merchant string into a [CategorizationResult].
+ */
 object AutoCategorizer {
 
-    // Default category definitions: keyword to (category, isDiscretionary, isRecurringRent)
+    // Default category keyword lists (all lowercase so we can compare against a lowercased merchant name).
     private val DEFAULT_GROCERY_KEYWORDS = listOf(
         "walmart", "kroger", "aldi", "trader joe", "safeway", "h-e-b", "heb",
         "publix", "whole foods", "costco", "sam's club", "sams club", "wegmans",
@@ -69,8 +101,12 @@ object AutoCategorizer {
     )
 
     /**
-     * Categorizes a transaction based on user-defined rules first,
-     * then falls back to built-in dictionary rules.
+     * Categorizes a transaction for [merchant] based on [userRules] (custom rules taught by the user)
+     * first, then falls back to built-in dictionary rules in priority order.
+     *
+     * WHY USER RULES GO FIRST:
+     * If a user says "Amazon is always Groceries for me", their personal rule should always override
+     * the built-in "Shopping" guess.
      */
     fun categorize(
         merchant: String,
@@ -85,7 +121,7 @@ object AutoCategorizer {
             )
         }
 
-        // 1. Check user custom rules first (filter out malformed/generic TLD rules like "com")
+        // 1. Check user custom rules first (filter out malformed/generic TLD rules like "com" so every ".com" store isn't mislabeled)
         val disallowedKeywords = setOf("com", "net", "org", "android", "app", "mobile", "alert")
         for (rule in userRules) {
             val key = rule.keyword.lowercase(Locale.US).trim()
@@ -195,7 +231,7 @@ object AutoCategorizer {
             }
         }
 
-        // Fallback: Uncategorized
+        // Fallback: Uncategorized (shown in Pending Actions so the user can swipe/assign a category)
         return CategorizationResult(
             category = "Uncategorized",
             isDiscretionary = true,

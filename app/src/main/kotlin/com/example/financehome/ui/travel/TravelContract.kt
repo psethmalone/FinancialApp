@@ -1,3 +1,24 @@
+/**
+ * What this file is:
+ * This is the "menu and order slip" (UI Contract) for the Work Travel Hub (`TravelScreen`).
+ * It defines:
+ * 1. `TravelUiState` — all the data the Travel Hub displays across its 3 tabs (`Per Diem & Bonus`,
+ *    `Refundable`, and `Travel Vault`).
+ * 2. `TravelUiEvent` — every user action (changing days out, toggling Business vs CAT support,
+ *    logging/editing refundable expenses, scanning receipts, linking bank transactions, or saving
+ *    booking records in the Travel Vault).
+ *
+ * How it connects to the rest of the app:
+ * - `TravelViewModel` builds `TravelUiState` from `TravelRepository`, `ReceiptRepository`, and
+ *   `BillRepository` (for pay-period dates) and reacts to every `TravelUiEvent`.
+ * - `TravelScreen` and `TravelVaultRecordSheet` read `TravelUiState` and fire `TravelUiEvent`s.
+ *
+ * Safe for beginners to edit vs leave alone:
+ * - Safe to tweak: default fallback strings like `"Work Trip"` or default `catSupportWeeklyBonus = 250.0`
+ *   if you want a different default value.
+ * - Leave alone: property names, types, and `sealed interface` definitions, since the ViewModel and UI
+ *   depend on these exact names.
+ */
 package com.example.financehome.ui.travel
 
 import androidx.compose.runtime.Immutable
@@ -16,6 +37,25 @@ import com.example.financehome.domain.TravelWeekBreakdown
 import com.example.financehome.service.ParsedReceipt
 import java.time.LocalDate
 
+/**
+ * A single, immutable snapshot of everything shown in the Work Travel Hub.
+ * (`@Immutable` tells Compose this object won't change behind its back, keeping scrolling smooth.)
+ *
+ * - `travelPayConfig` / `paycheckConfig`: Your default per diem & bonus rates and biweekly pay-period schedule.
+ * - `summary`: Totals for the top summary strip (active extra pay, active days out, pending/reimbursed refunds).
+ * - `weekBreakdowns` / `schedulePartition`: All logged travel weeks split into the active pay period
+ *   vs archived Pay Period History.
+ * - `refundableExpenses`: Saved reimbursable work expenses (Gas, Airfare, Laundry, Hotel, etc.).
+ * - `reimbursableTransactions` / `unlinkedReimbursableTransactions`: Bank transactions flagged as work-reimbursable
+ *   that haven't been put into a trip expense container yet.
+ * - `candidateTransactionsForLinking` / `linkedTransactionsByExpenseId`: Existing bank debits you can attach
+ *   to an expense, and a lookup map of expense ID -> its linked bank transaction.
+ * - `vaultExpensesByRecordId`: For each Travel Vault card, the qualifying receipted expenses matching its
+ *   Deployment/Trip Name or Yard #.
+ * - `isScanningReceipt`: True while OCR is reading a receipt photo.
+ * - `infoSearchQuery` / `selectedInfoType` / `filteredInfoRecords`: Search bar, category chip, and filtered
+ *   booking cards in the Travel Vault tab.
+ */
 @Immutable
 data class TravelUiState(
     val travelPayConfig: TravelPayConfig = TravelPayConfig(),
@@ -35,9 +75,15 @@ data class TravelUiState(
     val filteredInfoRecords: List<TravelInfoRecordEntity> = emptyList()
 )
 
+/**
+ * Every button tap, toggle, edit, and form save that `TravelScreen` can send to `TravelViewModel`.
+ */
 sealed interface TravelUiEvent {
+    // --- Travel Vault tab search & filter ---
     data class UpdateInfoSearchQuery(val query: String) : TravelUiEvent
     data class SelectInfoType(val type: TravelInfoType?) : TravelUiEvent
+
+    // --- Top-right Travel Rates Editor (updates default rates for future weeks) ---
     data class UpdateDefaultConfig(
         val dailyPerDiemRate: Double,
         val weeklyBonusRate: Double,
@@ -46,6 +92,8 @@ sealed interface TravelUiEvent {
         val includeActiveInPaycheck: Boolean,
         val catSupportWeeklyBonus: Double = 250.0
     ) : TravelUiEvent
+
+    // --- Per Diem & Bonus tab: create/edit a travel week, +/- days out, auto-increment, toggle Business vs CAT, paid out, or delete ---
     data class SaveTravelWeek(
         val id: String? = null,
         val weekStartDate: LocalDate,
@@ -58,13 +106,18 @@ sealed interface TravelUiEvent {
         val isIncludedInPaycheck: Boolean = true,
         val isPaidOut: Boolean = false,
         val notes: String? = null,
-        val isCatSupport: Boolean = false
+        val isCatSupport: Boolean = false,
+        val autoIncrementDays: Boolean = false,
+        val tripStartDate: LocalDate? = null
     ) : TravelUiEvent
     data class AdjustWeekDaysOut(val week: TravelWeekEntity, val delta: Int) : TravelUiEvent
+    data class ToggleWeekAutoIncrement(val week: TravelWeekEntity) : TravelUiEvent
     data class ToggleWeekCatSupport(val week: TravelWeekEntity) : TravelUiEvent
     data class ToggleWeekPaidOut(val week: TravelWeekEntity) : TravelUiEvent
     data class ToggleWeekIncludedInPaycheck(val week: TravelWeekEntity) : TravelUiEvent
     data class DeleteTravelWeek(val week: TravelWeekEntity) : TravelUiEvent
+
+    // --- Refundable tab: create/edit refundable expenses, update status, link/create bank transactions, manage receipts ---
     data class AddRefundableExpense(
         val merchant: String,
         val amount: Double,
@@ -77,6 +130,7 @@ sealed interface TravelUiEvent {
         val confirmationCode: String? = null,
         val ticketNumber: String? = null
     ) : TravelUiEvent
+    // Bidirectional edit: updates the expense container AND syncs merchant/amount/category/date/yard # to any linked bank transaction.
     data class UpdateRefundableExpenseDetails(
         val expense: RefundableExpenseEntity,
         val tripName: String,
@@ -117,6 +171,8 @@ sealed interface TravelUiEvent {
     data class UpdateExpenseReceiptItem(val item: ReceiptItem) : TravelUiEvent
     data class DeleteExpenseReceiptItem(val item: ReceiptItem) : TravelUiEvent
     data class DeleteRefundableExpense(val expense: RefundableExpenseEntity) : TravelUiEvent
+
+    // --- Travel Vault tab: save/edit, pin to Home, or delete booking/ID cards ---
     data class SaveTravelInfoRecord(
         val id: String? = null,
         val recordType: TravelInfoType,
@@ -133,6 +189,8 @@ sealed interface TravelUiEvent {
     ) : TravelUiEvent
     data class ToggleTravelInfoPinned(val record: TravelInfoRecordEntity) : TravelUiEvent
     data class DeleteTravelInfo(val record: TravelInfoRecordEntity) : TravelUiEvent
+
+    // --- Quick Batch Reconcile: mark all pending/open items in a trip as Submitted or Reimbursed ---
     data class BatchUpdateTripStatus(
         val tripName: String?,
         val newStatus: String,

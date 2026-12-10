@@ -1,3 +1,23 @@
+/**
+ * WHAT THIS FILE IS:
+ * The "brain" (ViewModel) behind the Transactions tab, Add Transaction screen, and Transaction Detail sheet.
+ * It keeps the screen up-to-date whenever saved transactions, bills, debts, receipts, or travel expenses change.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Reads live data from `TransactionRepository`, `BillRepository`, `DebtRepository`, `ReceiptRepository`,
+ *   and `TravelRepository`.
+ * - Coordinates `ObligationTransactionSyncHelper` so that linking, unlinking, or deleting a transaction
+ *   automatically marks the matching Bill occurrence paid (or rolls it back) and updates the Debt balance
+ *   and `BillOccurrenceDao` / `DebtRepository` in sync.
+ * - Coordinates `TravelRepository` (`updateTransactionWithTravelSync`, `syncTransactionReimbursableFlag`,
+ *   `setTransactionReimbursementStatus`, `updateExpenseReceiptUri`) so edits to a work-travel transaction or
+ *   its receipt photo stay mirrored in the Travel Reimbursements tab.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: default fallback strings like `"Uncategorized"` or `"Work Trip"`.
+ * - Leave alone: the `combine(...)` pipeline, `ObligationTransactionSyncHelper` calls, and `travelRepo`
+ *   sync calls—changing those can make Bills, Debts, Receipts, and Travel fall out of sync.
+ */
 package com.example.financehome.ui.transactions
 
 import android.net.Uri
@@ -8,11 +28,14 @@ import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.data.repository.BillRepository
+import com.example.financehome.data.repository.CustomCategoryRepository
 import com.example.financehome.data.repository.DebtRepository
 import com.example.financehome.data.repository.ObligationTransactionSyncHelper
 import com.example.financehome.data.repository.ReceiptRepository
 import com.example.financehome.data.repository.TransactionRepository
 import com.example.financehome.data.repository.TravelRepository
+import com.example.financehome.domain.CategoryCatalog
+import com.example.financehome.domain.CustomCategory
 import com.example.financehome.domain.DateRangeHelper
 import com.example.financehome.domain.MerchantNormalizer
 import com.example.financehome.domain.PaycheckConfig
@@ -37,21 +60,28 @@ import java.time.ZoneId
 import java.util.UUID
 import javax.inject.Inject
 
+/**
+ * Hilt-managed ViewModel for all transaction list, detail, receipt, and bill/debt/travel sync actions.
+ */
 @HiltViewModel
 class TransactionsViewModel @Inject constructor(
     private val transactionRepo: TransactionRepository,
     private val receiptRepo: ReceiptRepository,
     private val billRepo: BillRepository,
     private val debtRepo: DebtRepository,
-    private val travelRepo: TravelRepository
+    private val travelRepo: TravelRepository,
+    private val customCategoryRepo: CustomCategoryRepository
 ) : ViewModel() {
 
+    // Temporary in-memory UI states (live filters + receipt OCR progress flag).
     private val isScanningReceipt = MutableStateFlow(false)
     private val searchQuery = MutableStateFlow("")
     private val selectedCategory = MutableStateFlow<String?>(null)
     private val selectedDateFilter = MutableStateFlow(TransactionDateFilter.ALL)
     private val selectedTypeFilter = MutableStateFlow(TransactionTypeFilter.ALL)
 
+    // Combines all saved transactions with the current search text, category, date window, type filter,
+    // and paycheck settings so the list re-filters automatically whenever any of them changes.
     private val filteredFlow = combine<Any?, TransactionFilterSnapshot>(
         transactionRepo.getAllTransactions(),
         searchQuery,
@@ -68,6 +98,7 @@ class TransactionsViewModel @Inject constructor(
         val typeFilter = args[4] as TransactionTypeFilter
         val paycheckConfig = args[5] as PaycheckConfig
 
+        // Convert the current pay cycle and calendar month into millisecond boundaries for fast timestamp checks.
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
         val anchorPay = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
@@ -105,6 +136,7 @@ class TransactionsViewModel @Inject constructor(
                 true
             }
         }
+        // Sum only genuine spending (excluding internal transfers, refunds, and work-reimbursable items).
         val qualifiedTotal = try {
             filtered.filter { it.isQualifiedSpending() }.sumOf { it.amount }
         } catch (_: Throwable) {
@@ -121,13 +153,24 @@ class TransactionsViewModel @Inject constructor(
         )
     }
 
+    /**
+     * Public `StateFlow` watched by the UI screens.
+     * Merges the filtered transactions with live Bills, Debts, and receipt-scanning state.
+     * `flowOn(Dispatchers.Default)` runs filtering off the main UI thread so scrolling stays smooth.
+     */
     val uiState: StateFlow<TransactionsUiState> =
         combine(
             filteredFlow,
             billRepo.getAllBills(),
             debtRepo.getAllDebts(),
+            customCategoryRepo.customCategories,
             isScanningReceipt
-        ) { filterSnap, bills, debts, scanning ->
+        ) { filterSnap, bills, debts, customCats, scanning ->
+            val mergedCategories = CategoryCatalog.mergeCategoryNames(
+                predefined = PREDEFINED_CATEGORIES,
+                customCategories = customCats,
+                extraNames = filterSnap.transactions.map { it.category }
+            )
             TransactionsUiState(
                 transactions = filterSnap.transactions,
                 filteredTransactions = filterSnap.filteredTransactions,
@@ -138,6 +181,8 @@ class TransactionsViewModel @Inject constructor(
                 selectedDateFilter = filterSnap.selectedDateFilter,
                 selectedTypeFilter = filterSnap.selectedTypeFilter,
                 qualifiedSpendingTotal = filterSnap.qualifiedSpendingTotal,
+                customCategories = customCats,
+                availableCategories = mergedCategories,
                 isScanningReceipt = scanning
             )
         }
@@ -148,6 +193,10 @@ class TransactionsViewModel @Inject constructor(
                 initialValue = TransactionsUiState()
             )
 
+    /**
+     * Central event router called by the UI whenever the user searches, filters, edits,
+     * attaches a receipt, or links/unlinks a Bill, Debt, or Travel expense.
+     */
     fun onEvent(event: TransactionsUiEvent) {
         when (event) {
             is TransactionsUiEvent.UpdateSearchQuery -> searchQuery.value = event.query
@@ -158,21 +207,27 @@ class TransactionsViewModel @Inject constructor(
             is TransactionsUiEvent.SelectTypeFilter -> selectedTypeFilter.value = event.filter
             is TransactionsUiEvent.UpdateTransactionCategory -> viewModelScope.launch {
                 val updated = event.transaction.copy(category = event.newCategory)
+                // Updates both the Transaction row and any linked TravelExpense row.
                 travelRepo.updateTransactionWithTravelSync(updated)
             }
             is TransactionsUiEvent.UpdateTransactionDetails -> viewModelScope.launch {
+                // Keeps merchant, amount, date, category, yard, and notes synced with Travel if linked.
                 travelRepo.updateTransactionWithTravelSync(event.transaction)
             }
             is TransactionsUiEvent.ToggleDiscretionary -> viewModelScope.launch {
                 transactionRepo.updateTransaction(event.transaction.copy(isDiscretionary = event.isDiscretionary))
             }
             is TransactionsUiEvent.ToggleReimbursable -> viewModelScope.launch {
+                // Creates or removes a linked TravelExpense entry when the user flips "Refundable Work Expense".
                 travelRepo.syncTransactionReimbursableFlag(event.transaction, event.isReimbursable)
             }
             is TransactionsUiEvent.SetReimbursementStatus -> viewModelScope.launch {
+                // Updates PENDING / SUBMITTED / REIMBURSED on both the transaction and its linked TravelExpense.
                 travelRepo.setTransactionReimbursementStatus(event.transaction, event.newStatus)
             }
             is TransactionsUiEvent.DeleteTransaction -> viewModelScope.launch {
+                // Uses ObligationTransactionSyncHelper so deleting a transaction also rolls back any linked
+                // bill payment occurrence or restores the linked debt balance before removing the row.
                 ObligationTransactionSyncHelper.deleteTransactionAndRollback(
                     transaction = event.transaction,
                     transactionRepo = transactionRepo,
@@ -203,7 +258,9 @@ class TransactionsViewModel @Inject constructor(
             is TransactionsUiEvent.AttachReceipt -> viewModelScope.launch {
                 isScanningReceipt.value = true
                 try {
+                    // Runs ML Kit OCR on the receipt photo and saves extracted line items to Room.
                     val parsed = receiptRepo.processAndAttachReceipt(event.imageUriString, event.transactionId)
+                    // If this transaction is linked to a work travel expense, mirror the receipt photo there too.
                     val linkedExpenseId = transactionRepo.getTransactionById(event.transactionId)?.linkedTravelExpenseId
                     if (linkedExpenseId != null) {
                         travelRepo.updateExpenseReceiptUri(
@@ -231,11 +288,13 @@ class TransactionsViewModel @Inject constructor(
             is TransactionsUiEvent.RemoveReceipt -> viewModelScope.launch {
                 val linkedExpenseId = transactionRepo.getTransactionById(event.transactionId)?.linkedTravelExpenseId
                 receiptRepo.removeReceipt(event.transactionId)
+                // Also clear the receipt URI on the linked TravelExpense if one exists.
                 if (linkedExpenseId != null) {
                     travelRepo.updateExpenseReceiptUri(linkedExpenseId, null, hasItemizedReceipt = false)
                 }
             }
             is TransactionsUiEvent.LinkTransactionToBill -> viewModelScope.launch {
+                // Tags the transaction to the Bill, learns a merchant rule, and marks the nearest bill due occurrence paid.
                 ObligationTransactionSyncHelper.linkTransactionToBill(
                     transactionId = event.transactionId,
                     billId = event.billId,
@@ -244,6 +303,7 @@ class TransactionsViewModel @Inject constructor(
                 )
             }
             is TransactionsUiEvent.LinkTransactionToDebt -> viewModelScope.launch {
+                // Tags the transaction to the Debt, learns a merchant rule, and subtracts the payment from the debt balance.
                 ObligationTransactionSyncHelper.linkTransactionToDebt(
                     transactionId = event.transactionId,
                     debtId = event.debtId,
@@ -254,6 +314,7 @@ class TransactionsViewModel @Inject constructor(
                 )
             }
             is TransactionsUiEvent.UnlinkTransactionObligation -> viewModelScope.launch {
+                // Unlinks the Bill or Debt and reverses the paid status / debt balance change.
                 ObligationTransactionSyncHelper.unlinkTransactionObligation(
                     transactionId = event.transactionId,
                     transactionRepo = transactionRepo,
@@ -261,24 +322,49 @@ class TransactionsViewModel @Inject constructor(
                     debtRepo = debtRepo
                 )
             }
+            is TransactionsUiEvent.AddCustomCategory -> {
+                customCategoryRepo.addCategory(
+                    name = event.name,
+                    icon = event.icon,
+                    defaultIsDiscretionary = event.defaultIsDiscretionary
+                )
+            }
+            is TransactionsUiEvent.DeleteCustomCategory -> {
+                customCategoryRepo.deleteCategory(event.name)
+                if (selectedCategory.value.equals(event.name, ignoreCase = true)) {
+                    selectedCategory.value = null
+                }
+            }
         }
     }
 
+    /** Returns a live stream (`Flow`) of itemized receipt lines belonging to a specific transaction. */
     fun getReceiptItems(transactionId: String): Flow<List<ReceiptItem>> =
         receiptRepo.getReceiptItems(transactionId)
 
+    /** Asks `ReceiptRepository` to create a temporary image file + `content:` URI for the Android camera. */
     fun createReceiptCaptureFile(): Pair<File, Uri> =
         receiptRepo.createReceiptCaptureFile()
 
+    /** Copies a gallery-picked image into the app's private storage so it won't disappear if deleted from Photos. */
     suspend fun savePickedImageToInternalStorage(uri: Uri): String =
         receiptRepo.savePickedImageToInternalStorage(uri)
 
+    /** Runs ML Kit receipt text extraction on an image without yet saving it to a transaction (used on Add Transaction). */
     suspend fun scanReceiptOnly(imageUriString: String): ParsedReceipt =
         receiptRepo.parseReceiptFromUri(imageUriString)
 
+    /**
+     * Inserts a brand-new transaction from `AddTransactionScreen` and keeps three other areas in sync:
+     * 1. If marked as a refundable work expense, creates a matching `TravelExpense` via `travelRepo`.
+     * 2. If receipt items were scanned, saves them linked to this new transaction's `id`.
+     * 3. If tagged to a Bill or Debt, saves a merchant matching rule and marks that Bill occurrence paid
+     *    or subtracts the payment from the Debt balance.
+     */
     private fun addTransactionWithReceiptInternal(event: TransactionsUiEvent.AddTransactionWithReceipt) {
         viewModelScope.launch {
             val transactionId = UUID.randomUUID().toString()
+            // Only outgoing expenses (DEBIT) can be work-reimbursable.
             val effectiveReimbursable = event.isReimbursable && event.type == TransactionType.DEBIT
             val cleanYard = event.yardNumber?.trim()?.ifEmpty { null }?.takeIf { effectiveReimbursable }
             val transaction = Transaction(
@@ -324,6 +410,7 @@ class TransactionsViewModel @Inject constructor(
 
             val txDate = LocalDate.now()
             if (event.linkedBillId != null) {
+                // Teach the app that future transactions from this normalized merchant belong to this bill.
                 val normalized = MerchantNormalizer.normalize(event.merchant)
                 if (normalized.isNotEmpty()) {
                     billRepo.saveMerchantRule(normalized, event.linkedBillId, isDebt = false)
@@ -344,6 +431,7 @@ class TransactionsViewModel @Inject constructor(
                     billRepo.markBillPaid(event.linkedBillId, true)
                 }
             } else if (event.linkedDebtId != null) {
+                // Teach the app that future transactions from this normalized merchant pay down this debt.
                 val normalized = MerchantNormalizer.normalize(event.merchant)
                 if (normalized.isNotEmpty()) {
                     billRepo.saveMerchantRule(normalized, event.linkedDebtId, isDebt = true)
@@ -359,6 +447,7 @@ class TransactionsViewModel @Inject constructor(
         }
     }
 
+    /** Internal bundle holding the latest filtered transactions and filter values before Bills/Debts are combined in. */
     private data class TransactionFilterSnapshot(
         val transactions: List<Transaction>,
         val filteredTransactions: List<Transaction>,

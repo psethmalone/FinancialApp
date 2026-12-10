@@ -1,3 +1,21 @@
+/**
+ * WHAT THIS FILE IS:
+ * A custom-built 6-Month Cash Flow Trajectory bar chart (`MonthlyTrendChart`) that draws
+ * side-by-side Income (green) and Outflow (red) vertical bars for each recent month.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Called by `AnalyticsScreen.kt` with `report.monthlyTrends` (a list of `MonthlyTrendData`
+ *   computed by `AnalyticsEngine`).
+ * - Rather than using a heavy third-party charting library, it scales each bar's height directly
+ *   in Compose (`(value / ceiling) * 120.dp`) and lets you tap any month column to inspect its exact
+ *   Income, Outflow, and Net Saved banner at the top.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: bar width (`10.dp`), chart max bar height (`120`), title text, and colors
+ *   (`ColorIncome`, `ColorExpense`).
+ * - Leave alone: the `ceiling` scaling math (`maxOf(maxVal, 100.0)`) and `.coerceIn(0.01f, 1f)`,
+ *   which prevent divide-by-zero crashes when a month has $0 activity.
+ */
 package com.example.financehome.ui.analytics.components
 
 import androidx.compose.foundation.background
@@ -25,6 +43,10 @@ import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import java.text.NumberFormat
 
+/**
+ * Draws a grouped vertical bar chart comparing monthly Income vs. Outflow.
+ * Tapping a month highlights it and reveals a summary strip with exact dollar totals.
+ */
 @Composable
 fun MonthlyTrendChart(
     monthlyTrends: List<MonthlyTrendData>,
@@ -33,8 +55,10 @@ fun MonthlyTrendChart(
 ) {
     if (monthlyTrends.isEmpty()) return
 
+    // Tracks which month column the user tapped (null = none selected).
     var selectedTrendIndex by remember(monthlyTrends) { mutableStateOf<Int?>(null) }
     val selectedTrend = selectedTrendIndex?.let { monthlyTrends.getOrNull(it) }
+    // Find the tallest bar across all months so every other bar scales proportionally beneath it.
     val maxVal = monthlyTrends.maxOfOrNull { maxOf(it.income, it.expense) } ?: 1.0
     val ceiling = maxOf(maxVal, 100.0)
 
@@ -42,7 +66,7 @@ fun MonthlyTrendChart(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        // Legend
+        // Legend: title on the left, green Income / red Outflow dots on the right
         Row(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
@@ -82,6 +106,7 @@ fun MonthlyTrendChart(
             }
         }
 
+        // Detail strip shown when a month is tapped: shows In, Out, and Net (+ or -).
         if (selectedTrend != null) {
             val net = selectedTrend.income - selectedTrend.expense
             Surface(
@@ -110,7 +135,7 @@ fun MonthlyTrendChart(
             }
         }
 
-        // Grouped Bar Chart
+        // Grouped Bar Chart: each month is a bottom-aligned Column containing two side-by-side Box bars
         Box(
             modifier = Modifier
                 .fillMaxWidth()
@@ -125,6 +150,7 @@ fun MonthlyTrendChart(
                 verticalAlignment = Alignment.Bottom
             ) {
                 monthlyTrends.forEachIndexed { idx, trend ->
+                    // Scale dollar values into a 0.01..1.0 fraction of the 120.dp maximum bar height.
                     val incomeFraction = (trend.income / ceiling).toFloat().coerceIn(0.01f, 1f)
                     val expenseFraction = (trend.expense / ceiling).toFloat().coerceIn(0.01f, 1f)
 

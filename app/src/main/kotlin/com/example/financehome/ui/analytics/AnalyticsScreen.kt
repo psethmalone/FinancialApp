@@ -1,3 +1,22 @@
+/**
+ * WHAT THIS FILE IS:
+ * The Analytics tab UI—a scrollable financial report showing your Cash Flow summary (Inflow,
+ * Outflow, Net Saved, and Savings Rate), a Needs vs. Wants split bar, a Category Donut Chart,
+ * a Week-by-Week Spending Bar Chart, a 6-Month Cash Flow Trajectory Chart, and your Top Merchants.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Receives a computed `AnalyticsReport` (built by `AnalyticsEngine` / `DashboardViewModel`)
+ *   and displays it in a vertically scrolling `LazyColumn`.
+ * - Calls `onSelectPeriod(...)` when you tap a period chip (e.g. This Cycle, This Month, 3 Months),
+ *   which tells the ViewModel to recalculate the `AnalyticsReport` for that time window.
+ * - Delegates chart drawing to `DonutPieChart`, `WeeklyBarChart`, and `MonthlyTrendChart`.
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to tweak: card titles, colors (`0xFF3F51B5` for Needs, `0xFFFF9800` for Wants), rounded
+ *   corner radii (`18.dp`, `16.dp`), and spacing.
+ * - Leave alone: percentage math (`needsFraction`, `wantsFraction`, `avgTicket`, `sharePct`) and
+ *   the `onSelectPeriod` callback.
+ */
 package com.example.financehome.ui.analytics
 
 import androidx.compose.foundation.background
@@ -36,6 +55,13 @@ import java.text.NumberFormat
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/**
+ * Main scrollable Analytics dashboard screen.
+ *
+ * @param report Pre-calculated financial numbers, category slices, weekly bars, and monthly trends.
+ * @param onSelectPeriod Triggered when the user taps a different time period chip at the top.
+ * @param currencyFormat US dollar formatter shared across all cards and charts.
+ */
 @Composable
 fun AnalyticsScreen(
     report: AnalyticsReport,
@@ -43,18 +69,20 @@ fun AnalyticsScreen(
     currencyFormat: NumberFormat,
     modifier: Modifier = Modifier
 ) {
+    // Format start and end dates once per report change (e.g. "Nov 1 – Nov 30").
     val dtf = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
     val dateRangeSubtitle = remember(report.startDate, report.endDate, dtf) {
         "${report.startDate.format(dtf)} – ${report.endDate.format(dtf)}"
     }
 
+    // `LazyColumn` renders each analytics card vertically as you scroll down.
     LazyColumn(
         modifier = modifier
             .fillMaxSize()
             .padding(horizontal = 16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Period Filter Chips
+        // Period Filter Chips (horizontally scrollable row at the very top)
         item {
             Spacer(modifier = Modifier.height(4.dp))
             Row(
@@ -82,7 +110,7 @@ fun AnalyticsScreen(
             }
         }
 
-        // Cash Flow KPI Card
+        // Cash Flow KPI Card: Inflow vs Outflow vs Net Saved + Savings Rate badge
         item {
             Card(
                 modifier = Modifier.fillMaxWidth(),

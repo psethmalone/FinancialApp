@@ -1,3 +1,16 @@
+/**
+ * What this file does:
+ *   Draws the 7-step setup wizard shown the first time you open FinanceHome—or anytime you tap
+ *   "Review Setup Questionnaire" in Settings.
+ *
+ * How it connects to the rest of the app:
+ *   - Reads `uiState` from `OnboardingViewModel` (`collectAsState()` redraws whenever you type or tap).
+ *   - Calls `viewModel.nextStep()`, `prevStep()`, field updaters, and `finishOnboarding(onFinished)`.
+ *   - When `onFinished()` runs, `Navigation.kt` switches to the main Home screen.
+ *
+ * Safe to edit:
+ *   Screen titles, step descriptions, starter ticker symbols (`commonTickers`), and button text.
+ */
 package com.example.financehome.ui.onboarding
 
 import androidx.compose.animation.AnimatedVisibility
@@ -32,6 +45,10 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/**
+ * Main container composable for the 7-step onboarding flow (`Scaffold` provides top bar,
+ * bottom Back/Next bar with progress indicator, and scrollable step content in the middle).
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun OnboardingScreen(
@@ -151,6 +168,7 @@ fun OnboardingScreen(
             contentPadding = PaddingValues(top = 16.dp, bottom = 40.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
+            // Decide which of the 7 wizard steps (`0..6`) to display right now.
             when (state.currentStep) {
                 0 -> item { WelcomeStep(mode = state.mode) }
                 1 -> item { PaycheckStep(state = state, viewModel = viewModel) }
@@ -164,6 +182,7 @@ fun OnboardingScreen(
     }
 }
 
+/** Step 0: Friendly welcome overview introducing app features and privacy. */
 @Composable
 private fun WelcomeStep(mode: OnboardingMode) {
     Column(
@@ -230,6 +249,7 @@ private fun WelcomeStep(mode: OnboardingMode) {
     }
 }
 
+/** Reusable card row highlighting one FinanceHome capability with an icon, title, and caption. */
 @Composable
 private fun FeatureHighlight(icon: ImageVector, title: String, description: String) {
     Row(
@@ -249,6 +269,7 @@ private fun FeatureHighlight(icon: ImageVector, title: String, description: Stri
     }
 }
 
+/** Step 1: Collects take-home paycheck amount, pay frequency, anchor payday, and checking balance. */
 @Composable
 private fun PaycheckStep(state: OnboardingState, viewModel: OnboardingViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -380,6 +401,7 @@ private fun PaycheckStep(state: OnboardingState, viewModel: OnboardingViewModel)
     }
 }
 
+/** Step 2: Optional hourly wage, overtime multiplier, and tax deduction percentage fields. */
 @Composable
 private fun WageStep(state: OnboardingState, viewModel: OnboardingViewModel) {
     Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -448,6 +470,7 @@ private fun WageStep(state: OnboardingState, viewModel: OnboardingViewModel) {
     }
 }
 
+/** Step 3: Lets you pick common recurring bills or add custom monthly bills with due days. */
 @Composable
 private fun BillsStep(
     state: OnboardingState,
@@ -586,6 +609,7 @@ private fun BillsStep(
     }
 }
 
+/** Step 4: Lets you add credit cards, auto loans, or student loans for Snowball/Avalanche payoff tracking. */
 @Composable
 private fun DebtsStep(
     state: OnboardingState,
@@ -739,6 +763,7 @@ private fun DebtsStep(
     }
 }
 
+/** Step 5: Selects stock/ETF benchmarks (SPY, VOO, QQQ, etc.) and sets the Emergency Savings goal. */
 @Composable
 private fun StocksStep(state: OnboardingState, viewModel: OnboardingViewModel) {
     val commonTickers = listOf("SPY", "VOO", "QQQ", "AAPL", "MSFT", "NVDA", "TSLA", "AMZN")
@@ -805,6 +830,7 @@ private fun StocksStep(state: OnboardingState, viewModel: OnboardingViewModel) {
     }
 }
 
+/** Step 6: Final review card calculating projected monthly income, obligations, and daily surplus before saving. */
 @Composable
 private fun SummaryStep(state: OnboardingState, currencyFormat: NumberFormat) {
     val takeHome = state.takeHomePay.toDoubleOrNull() ?: 1800.0
@@ -890,6 +916,7 @@ private fun SummaryStep(state: OnboardingState, currencyFormat: NumberFormat) {
     }
 }
 
+/** Single label-and-amount row inside `SummaryStep`. */
 @Composable
 private fun SummaryRow(label: String, value: String, valueColor: Color, isBold: Boolean = false) {
     Row(
@@ -912,6 +939,10 @@ private fun SummaryRow(label: String, value: String, valueColor: Color, isBold: 
 
 private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
+/**
+ * Reusable calendar popup allowing the user to pick their next or most recent payday.
+ * Converts the selected date via UTC midnight (`DateTimeUtils`) so timezone offsets never shift the day.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun PaydayDatePickerDialog(
@@ -948,6 +979,7 @@ fun PaydayDatePickerDialog(
     }
 }
 
+/** Formats a calendar day number with its English suffix (e.g., `1 -> "1st"`, `15 -> "15th"`, `22 -> "22nd"`). */
 private fun ordinalDay(day: Int): String {
     val safeDay = day.coerceIn(1, 31)
     if (safeDay in 11..13) return "${safeDay}th"

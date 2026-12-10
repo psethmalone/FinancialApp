@@ -1,3 +1,31 @@
+/**
+ * ============================================================================
+ * CashFlowSummaryCard.kt — Compact Paycheck & Safe-to-Spend Summary Card
+ * ============================================================================
+ *
+ * WHAT THIS FILE IS IN EVERYDAY TERMS:
+ * A streamlined summary card that puts your next payday countdown, expected
+ * paycheck deposit (including overtime or travel pay), Fixed Reserve for bills,
+ * Initial Cushion, and live Safe-to-Spend progress gauge in one place. Tapping
+ * the Safe-to-Spend section opens the step-by-step formula breakdown sheet.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Receives pre-computed data objects (`PaycheckBreakdown`, `WageEstimate`,
+ *   `SafeToSpendStatus`) from `DebtsViewModel` via a parent screen.
+ * - Forwards user taps (`onEditPaycheck`, `onConfigureThreshold`,
+ *   `onSafeToSpendClick`) back to the parent screen so it can open dialogs or
+ *   `SafeToSpendBreakdownSheet`.
+ *
+ * SAFE FOR BEGINNERS TO EDIT:
+ * - Text labels ("Next Payday:", "Expected Deposit", "Fixed Reserve",
+ *   "Initial Cushion", "Full Formula Breakdown ›"), badge labels ("HEALTHY",
+ *   "LOW CUSHION", "DEFICIT STOP"), padding, and rounded corner sizes.
+ *
+ * LEAVE ALONE UNLESS YOU KNOW KOTLIN/COMPOSE:
+ * - The `cushionRemainingFraction` progress-bar division and `coerceIn(0f, 1f)`
+ *   clamping (prevents invalid progress bar values).
+ * ============================================================================
+ */
 package com.example.financehome.ui.cashflow
 
 import androidx.compose.foundation.clickable
@@ -35,6 +63,15 @@ import java.util.Locale
  * Consolidated Cash Flow Summary Card combining Payday Countdown, Expected Deposit,
  * Fixed Reserve, Initial Cushion, and Safe-to-Spend Gauge with Progressive Disclosure
  * into the full formula breakdown modal bottom sheet.
+ *
+ * Inputs:
+ * - [breakdown]: Current pay cycle totals (pay date, days left, per-paycheck reserve).
+ * - [config]: Pay frequency and schedule configuration.
+ * - [wageEstimate]: Current period's estimated pay (with overtime/holiday hours).
+ * - [baselineEstimate]: Standard-hours pay estimate used as a "Base:" comparison.
+ * - [safeToSpendStatus]: Remaining Safe-to-Spend, daily pace, and alert level.
+ * - [travelExtraIncluded]: Extra travel/per-diem pay folded into this paycheck.
+ * - [onEditPaycheck], [onConfigureThreshold], [onSafeToSpendClick]: Parent callbacks.
  */
 @Composable
 fun CashFlowSummaryCard(
@@ -50,8 +87,10 @@ fun CashFlowSummaryCard(
     onSafeToSpendClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Format the next payday date once and reuse it unless `currentPayDate` changes.
     val dtf = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
     val nextPayDateStr = remember(breakdown.currentPayDate, dtf) { breakdown.currentPayDate.format(dtf) }
+    // Color-code the Safe-to-Spend number and progress bar by alert level.
     val safeColor = when (safeToSpendStatus.alertLevel) {
         SafeToSpendAlertLevel.DEFICIT_STOP -> MaterialTheme.colorScheme.error
         SafeToSpendAlertLevel.LOW_WARNING -> ColorWarning
@@ -62,6 +101,8 @@ fun CashFlowSummaryCard(
         SafeToSpendAlertLevel.LOW_WARNING -> "LOW CUSHION"
         SafeToSpendAlertLevel.HEALTHY -> "HEALTHY"
     }
+    // Calculate how much of the starting cushion is still unspent (from 0.0 to 1.0)
+    // for the LinearProgressIndicator gauge below.
     val cushionRemainingFraction = if (safeToSpendStatus.initialSafeToSpend > 0.0) {
         (safeToSpendStatus.remainingSafeToSpend / safeToSpendStatus.initialSafeToSpend)
             .toFloat()

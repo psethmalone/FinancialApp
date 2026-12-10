@@ -1,3 +1,24 @@
+/**
+ * WHAT THIS FILE IS:
+ * This file is the "Menu & Order Slip" shared by the Cash Flow screen, the Bills & Debt screen,
+ * and `DebtsViewModel`. It defines two things:
+ * 1. `DebtsCashFlowUiState`: one big snapshot of every number, bill, debt, paycheck estimate,
+ *    and "What-If" projection currently shown on screen.
+ * 2. `DebtsCashFlowUiEvent`: the list of every button tap or action the user can send to the
+ *    ViewModel (like paying a bill, changing hours worked, or switching debt payoff strategies).
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - `DebtsViewModel` builds and emits `DebtsCashFlowUiState` via a live `StateFlow`, and handles
+ *   every `DebtsCashFlowUiEvent` inside `onEvent(...)`.
+ * - Both `CashFlowScreen` and `DebtsScreen` (plus `DebtDetailScreen`) read from this single
+ *   contract so both tabs always agree on balances, due dates, and Safe-to-Spend numbers.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: Default starting numbers inside `DebtsCashFlowUiState` (such as `extraMonthlyPayoffBudget = 100.0`)
+ *   or default `dueDayOfMonth = 15` if you want different initial defaults.
+ * - LEAVE ALONE: Field names, class names, and `@Immutable` annotations—screens and the ViewModel
+ *   depend on these exact names to compile and update efficiently.
+ */
 package com.example.financehome.ui.debts
 
 import androidx.compose.runtime.Immutable
@@ -35,13 +56,22 @@ import com.example.financehome.domain.WorkPayPeriod
 import com.example.financehome.domain.WorkPeriodShiftHistoryGroup
 import java.time.LocalDate
 
+/**
+ * A single read-only ("immutable") snapshot holding everything the Cash Flow and Bills & Debt
+ * screens need to draw at any moment.
+ *
+ * `@Immutable` tells Jetpack Compose that the values inside will never change behind its back,
+ * which helps Android skip unnecessary screen redraws and keep scrolling smooth.
+ */
 @Immutable
 data class DebtsCashFlowUiState(
+    // Debt accounts, totals, and Snowball vs. Avalanche payoff optimizer comparison
     val debts: List<Debt> = emptyList(),
     val totalDebt: Double = 0.0,
     val extraMonthlyPayoffBudget: Double = 100.0,
     val selectedPayoffStrategy: PayoffStrategy = PayoffStrategy.AVALANCHE,
     val multiDebtComparison: MultiDebtComparison = DebtCalculator.compareMultiDebtPayoff(emptyList(), 100.0),
+    // Recurring bills, per-due-date occurrence rows, computed status badges, and payment histories
     val bills: List<Bill> = emptyList(),
     val occurrences: List<BillOccurrenceEntity> = emptyList(),
     val billStatuses: List<BillCycleStatus> = emptyList(),
@@ -52,6 +82,7 @@ data class DebtsCashFlowUiState(
     val totalMonthlyBills: Double = 0.0,
     val totalMonthlyDebtMinimums: Double = 0.0,
     val totalMonthlyFixedNut: Double = 0.0,
+    // Paycheck schedule, hourly wage/time-clock estimates, and Safe-to-Spend math
     val paycheckConfig: PaycheckConfig = PaycheckConfig(),
     val wageConfig: WageConfig = WageConfig(),
     val wageEstimate: WageEstimate = WageCalculator.calculateEstimate(WageConfig()),
@@ -61,6 +92,7 @@ data class DebtsCashFlowUiState(
     val safeToSpendStatus: SafeToSpendStatus = SafeToSpendStatus.empty(),
     val cycleFilterState: CycleFilterState = CycleFilterState(),
     val cycleFinancialSummary: CycleFinancialSummary = CycleFinancialSummary.empty(),
+    // Travel work compensation and time-punch shift history for Cash Flow
     val travelSummary: TravelDashboardSummary = TravelDashboardSummary(),
     val travelCompensation: PayPeriodTravelCompensation = PayPeriodTravelCompensation(),
     val travelExtraIncomeIncluded: Double = 0.0,
@@ -69,8 +101,10 @@ data class DebtsCashFlowUiState(
     val activeShift: TimePunchEntity? = null,
     val todayWorkedHours: Double = 0.0,
     val cycleWorkedHours: Double = 0.0,
+    // Unrecognized bank notifications waiting for review on Cash Flow
     val unrecognizedNotifications: List<UnrecognizedNotification> = emptyList(),
     val unresolvedNotificationCount: Int = 0,
+    // "What-If Projections" sandbox items and summary totals
     val projectedScenarioItems: List<ProjectedScenarioItem> = emptyList(),
     val projectedSummary: ProjectedSummary = ProjectedSummary(
         totalProjectedMonthlyNeed = 0.0,
@@ -91,9 +125,18 @@ data class DebtsCashFlowUiState(
     )
 )
 
+/**
+ * Every user action ("event") that the Cash Flow or Bills & Debt screens can send to
+ * `DebtsViewModel.onEvent(...)`.
+ *
+ * A `sealed interface` acts like a closed checklist: Kotlin knows all possible event types at
+ * compile time so `when (event)` in `DebtsViewModel` can never accidentally forget one.
+ */
 sealed interface DebtsCashFlowUiEvent {
+    // Debt payoff optimizer controls
     data class SetExtraMonthlyPayoffBudget(val amount: Double) : DebtsCashFlowUiEvent
     data class SetPayoffStrategy(val strategy: PayoffStrategy) : DebtsCashFlowUiEvent
+    // Debt CRUD (Add, Update, Delete, Edit) and payment / paid-toggle actions
     data class AddDebt(
         val name: String,
         val balance: Double,
@@ -116,6 +159,7 @@ sealed interface DebtsCashFlowUiEvent {
         val type: DebtType
     ) : DebtsCashFlowUiEvent
     data class PayDebt(val debt: Debt, val paymentAmount: Double, val targetDate: LocalDate? = null) : DebtsCashFlowUiEvent
+    // Recurring bill CRUD and payment / paid-toggle actions
     data class AddBill(
         val name: String,
         val amount: Double,
@@ -146,6 +190,7 @@ sealed interface DebtsCashFlowUiEvent {
         val paymentAmount: Double? = null,
         val updateRecurringAmount: Boolean = false
     ) : DebtsCashFlowUiEvent
+    // Paycheck schedule, hourly wage, holiday pay, and shift time-clock events (Cash Flow screen)
     data class UpdatePaycheckConfig(val config: PaycheckConfig) : DebtsCashFlowUiEvent
     data class UpdateWageConfig(val config: WageConfig) : DebtsCashFlowUiEvent
     data class SetHours(val week1: Double, val week2: Double) : DebtsCashFlowUiEvent
@@ -177,6 +222,7 @@ sealed interface DebtsCashFlowUiEvent {
     data object ResetActiveShift : DebtsCashFlowUiEvent
     data class VerifyPaycheck(val actualAmount: Double) : DebtsCashFlowUiEvent
     data object ResetPayPeriodHours : DebtsCashFlowUiEvent
+    // Cycle date filter, unrecognized notifications, and low-cushion alert settings
     data class SetCycleFilterMode(val mode: CycleFilterMode) : DebtsCashFlowUiEvent
     data class SetCustomCycleRange(val start: LocalDate, val end: LocalDate) : DebtsCashFlowUiEvent
     data class ResolveUnrecognizedNotification(val id: String) : DebtsCashFlowUiEvent
@@ -197,6 +243,7 @@ sealed interface DebtsCashFlowUiEvent {
     ) : DebtsCashFlowUiEvent
     data class UpdateSpendingAlertConfig(val config: SpendingAlertConfig) : DebtsCashFlowUiEvent
     data object SendTestSpendingAlert : DebtsCashFlowUiEvent
+    // "What-If" projections sandbox events (changes stay temporary in memory, never overwrite saved bills)
     data class UpdateProjectedIncome(val newIncome: Double) : DebtsCashFlowUiEvent
     data class UpdateProjectedFrequency(val frequency: PayFrequency) : DebtsCashFlowUiEvent
     data class UpdateScenarioItemAmount(val id: String, val newAmount: Double) : DebtsCashFlowUiEvent

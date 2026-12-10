@@ -1,3 +1,22 @@
+/**
+ * What this file is:
+ * This file draws the pop-up bottom sheet (`TravelVaultRecordDetailSheet`) that opens when you tap
+ * any booking/ID card in the `Travel Vault` tab (Flight, Hotel, Car Rental, Loyalty ID, or Other).
+ * It shows copyable Yard #, Confirmation/PNR, and Ticket/KTN codes, plus the matching receipt-backed
+ * expenses tied to that deployment.
+ *
+ * How it connects to the rest of the app:
+ * - Called directly from `TravelScreen.kt` when `inspectingVaultRecord` is selected.
+ * - Receives `receiptedDeploymentExpenses`, which `TravelViewModel` pre-filtered using
+ *   `TravelCalculator.filterReceiptedVaultExpenses(...)` (matching Deployment/Trip Name or Yard #,
+ *   with an attached receipt photo, in qualifying categories like Gas, Airfare, Laundry, plus Hotel
+ *   on hotel cards or Rental Car on car-rental cards).
+ * - Tapping an expense card calls `onInspectExpense`, opening `TravelExpenseDetailSheet` in `TravelScreen.kt`.
+ *
+ * Safe for beginners to edit vs leave alone:
+ * - Safe to edit: helper tip text, badge colors, date format (`"MMM d, yyyy"`), and padding (`dp`).
+ * - Leave alone: callback parameters (`onCopy`, `onEditRecord`, `onInspectExpense`) and `rememberModalBottomSheetState`.
+ */
 package com.example.financehome.ui.travel
 
 import androidx.compose.foundation.BorderStroke
@@ -42,7 +61,9 @@ fun TravelVaultRecordDetailSheet(
     onEditRecord: () -> Unit,
     onInspectExpense: (RefundableExpenseEntity) -> Unit
 ) {
+    // Sheet controller (`skipPartiallyExpanded = true` opens the bottom sheet all the way up immediately).
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+    // `remember` caches the date formatter and total so they aren't rebuilt on every frame.
     val dateFormat = remember { SimpleDateFormat("MMM d, yyyy", Locale.US) }
     val type = remember(record.recordType) { TravelInfoType.fromString(record.recordType) }
     val totalQualifying = remember(receiptedDeploymentExpenses) {
@@ -53,6 +74,7 @@ fun TravelVaultRecordDetailSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState
     ) {
+        // `Column` stacks the header, deployment chips, copyable codes, and linked receipts vertically.
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -92,6 +114,7 @@ fun TravelVaultRecordDetailSheet(
                 }
             }
 
+            // `FlowRow` places the Deployment and Yard # pills side-by-side and wraps neatly if narrow.
             if (!record.tripName.isNullOrBlank() || !record.yardNumber.isNullOrBlank()) {
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -126,6 +149,7 @@ fun TravelVaultRecordDetailSheet(
                 }
             }
 
+            // One-tap copyable fields using the shared `CopyableFieldRow` helper from TravelScreen.kt.
             if (record.yardNumber?.isNotBlank() == true) {
                 CopyableFieldRow(
                     label = "Yard Number",
@@ -193,6 +217,7 @@ fun TravelVaultRecordDetailSheet(
                 }
             }
 
+            // If neither Deployment Name nor Yard # is set, show a helpful tip explaining how auto-linking works.
             if (record.tripName.isNullOrBlank() && record.yardNumber.isNullOrBlank()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),
@@ -208,6 +233,7 @@ fun TravelVaultRecordDetailSheet(
                 }
             }
 
+            // List each qualifying receipt-backed expense; tapping opens full receipt/edit view (`TravelExpenseDetailSheet`).
             if (receiptedDeploymentExpenses.isEmpty()) {
                 Surface(
                     shape = RoundedCornerShape(12.dp),

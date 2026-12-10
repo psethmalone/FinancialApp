@@ -1,3 +1,27 @@
+/**
+ * WHAT THIS FILE IS:
+ * This is the "Work Travel, Per Diem & Reimbursements Manager" (a Repository). It tracks days
+ * traveled on work trips, calculates per diem and weekly travel bonuses, tracks reimbursable
+ * work expenses (hotels, flights, meals) linked to bank transactions, and stores travel-info
+ * cards (confirmation codes, ticket numbers, yard numbers).
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Reads and writes `TravelWeekEntity`, `RefundableExpenseEntity`, and `TravelInfoRecordEntity`
+ *   in Room via `TravelDao`, and keeps reimbursable bank charges synced via `TransactionDao`.
+ * - Calls `TravelCalculator` (`summarize`, `calculatePayPeriodCompensation`) and
+ *   `PaycheckCalculator` (`defaultTravelWeekStart`, `getActiveWorkPeriod`) to compute extra
+ *   travel income for the current pay period.
+ * - Loads and saves default travel pay settings in `SharedPreferences` (`"finance_travel_prefs"`):
+ *   daily per diem (`45f` = $45/day), weekly travel bonus (`100f` = $100), CAT support weekly
+ *   bonus (`250f` = $250), and target days for full bonus (`7`).
+ * - `DataBackupManager` exports and restores these travel tables and preferences.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: Default travel rates in `loadPayConfig()` (`45f`, `100f`, `250f`, `7`) and default
+ *   labels like `"Work Trip"` / `"Work Travel"`.
+ * - LEAVE ALONE: `syncTransactionReimbursableFlag` and `updateRefundableStatus` linking logic
+ *   between `Transaction` and `RefundableExpenseEntity`, and `KEY_*` preference keys.
+ */
 package com.example.financehome.data.repository
 
 import android.content.Context
@@ -36,12 +60,17 @@ import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
 
+/**
+ * Singleton Repository coordinating travel weeks, per diem/bonus configuration, reimbursable
+ * expenses synced with bank transactions, and travel confirmation records.
+ */
 @Singleton
 class TravelRepository @Inject constructor(
     private val travelDao: TravelDao,
     private val transactionDao: TransactionDao,
     @param:ApplicationContext private val context: Context
 ) {
+    // Key-value storage file on the phone for per diem and travel bonus rates.
     private val prefs: SharedPreferences =
         context.getSharedPreferences("finance_travel_prefs", Context.MODE_PRIVATE)
 
@@ -54,9 +83,11 @@ class TravelRepository @Inject constructor(
         private const val KEY_INCLUDE_IN_PAYCHECK = "include_active_travel_in_paycheck"
     }
 
+    // Live StateFlow of travel pay settings, initialized immediately from SharedPreferences.
     private val _travelPayConfig = MutableStateFlow(loadPayConfig())
     val travelPayConfig: StateFlow<TravelPayConfig> = _travelPayConfig.asStateFlow()
 
+    // Live Room database streams for travel weeks, reimbursable expenses, confirmation records, and bank transactions.
     val travelWeeks: Flow<List<TravelWeekEntity>> = travelDao.getAllTravelWeeks()
     val refundableExpenses: Flow<List<RefundableExpenseEntity>> = travelDao.getAllRefundableExpenses()
     val travelInfoRecords: Flow<List<TravelInfoRecordEntity>> = travelDao.getAllTravelInfoRecords()
@@ -64,21 +95,25 @@ class TravelRepository @Inject constructor(
     val unlinkedReimbursableTransactions: Flow<List<Transaction>> = transactionDao.getUnlinkedReimbursableTransactions()
     val allTransactions: Flow<List<Transaction>> = transactionDao.getAllTransactions()
 
+    /** Live dashboard summary combining travel weeks and pending/submitted reimbursements via `TravelCalculator`. */
     val summary: Flow<TravelDashboardSummary> =
         combine(travelWeeks, refundableExpenses) { weeks, expenses ->
             TravelCalculator.summarize(weeks, expenses)
         }
 
+    /** Same live summary as [summary], also factoring in [paycheckConfigFlow] pay-period dates. */
     fun observeSummary(paycheckConfigFlow: Flow<PaycheckConfig>): Flow<TravelDashboardSummary> =
         combine(travelWeeks, refundableExpenses, paycheckConfigFlow) { weeks, expenses, payConfig ->
             TravelCalculator.summarize(weeks, expenses, payConfig)
         }
 
+    /** Live calculation of extra pay-period income from active travel weeks via `TravelCalculator`. */
     val activeIncludedTravelCompensation: Flow<PayPeriodTravelCompensation> =
         combine(travelWeeks, travelPayConfig) { weeks, cfg ->
             TravelCalculator.calculatePayPeriodCompensation(weeks, cfg)
         }
 
+    /** Live travel compensation filtered to a specific pay cycle ([cycleStartDate]..[cycleEndDate]). */
     fun observePayPeriodCompensation(
         cycleStartDate: LocalDate?,
         cycleEndDate: LocalDate?
@@ -92,6 +127,7 @@ class TravelRepository @Inject constructor(
             )
         }
 
+    /** One-shot (`suspend`) travel compensation calculation used when building paycheck projections. */
     suspend fun getActivePayPeriodCompensationSync(
         cycleStartDate: LocalDate? = null,
         cycleEndDate: LocalDate? = null
@@ -106,9 +142,15 @@ class TravelRepository @Inject constructor(
         )
     }
 
+    /** Live stream of just the extra dollar income (`totalExtraIncome`) from included travel weeks. */
     val activeIncludedTravelExtraIncome: Flow<Double> =
         activeIncludedTravelCompensation.map { it.totalExtraIncome }
 
+    /**
+     * Loads travel pay defaults from `SharedPreferences`: `$45/day` per diem, `$100` weekly bonus,
+     * `$250` CAT support weekly bonus, `WEEKLY_PRORATED` bonus mode, `7` target days, and
+     * `true` for including travel income in the paycheck planner.
+     */
     private fun loadPayConfig(): TravelPayConfig {
         val perDiem = prefs.getFloat(KEY_PER_DIEM_RATE, 45f).toDouble()
         val businessBonus = prefs.getFloat(KEY_WEEKLY_BONUS_RATE, 100f).toDouble()
@@ -126,6 +168,7 @@ class TravelRepository @Inject constructor(
         )
     }
 
+    /** Saves updated per diem and bonus rules to `SharedPreferences` and updates `travelPayConfig`. */
     fun updateTravelPayConfig(config: TravelPayConfig) {
         prefs.edit()
             .putFloat(KEY_PER_DIEM_RATE, maxOf(0.0, config.dailyPerDiemRate).toFloat())
@@ -138,11 +181,16 @@ class TravelRepository @Inject constructor(
         _travelPayConfig.value = config
     }
 
+    /** Clears saved travel rate preferences and resets `travelPayConfig` back to defaults. */
     fun resetPrefsToDefaults() {
         prefs.edit().clear().apply()
         _travelPayConfig.value = TravelPayConfig()
     }
 
+    /**
+     * Creates or updates a [TravelWeekEntity] row in Room. Uses `PaycheckCalculator` to align
+     * the week start date and parent pay period when [paycheckConfig] is provided.
+     */
     suspend fun saveTravelWeek(
         id: String? = null,
         weekStartDate: LocalDate? = null,
@@ -156,19 +204,31 @@ class TravelRepository @Inject constructor(
         isPaidOut: Boolean = false,
         notes: String? = null,
         paycheckConfig: PaycheckConfig? = null,
-        isCatSupport: Boolean = false
+        isCatSupport: Boolean = false,
+        autoIncrementDays: Boolean = false,
+        tripStartDate: LocalDate? = null
     ) {
+        val today = LocalDate.now()
         val resolvedStartDate = weekStartDate ?: paycheckConfig?.let {
-            PaycheckCalculator.defaultTravelWeekStart(it)
-        } ?: LocalDate.now().with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
+            PaycheckCalculator.defaultTravelWeekStart(it, today)
+        } ?: today.with(TemporalAdjusters.previousOrSame(DayOfWeek.SUNDAY))
         val resolvedPeriodStartEpoch = paycheckConfig?.let {
             PaycheckCalculator.getActiveWorkPeriod(it, resolvedStartDate).startDate.toEpochDay()
+        }
+        val effectiveTripStart = if (autoIncrementDays) {
+            tripStartDate ?: if (!today.isBefore(resolvedStartDate) && !today.isAfter(resolvedStartDate.plusDays(6))) {
+                today
+            } else {
+                resolvedStartDate
+            }
+        } else {
+            tripStartDate
         }
         val dtf = DateTimeFormatter.ofPattern("MMM d", Locale.US)
         val endOfWeek = resolvedStartDate.plusDays(6)
         val label = "${resolvedStartDate.format(dtf)} – ${endOfWeek.format(dtf)}"
 
-        val entity = TravelWeekEntity(
+        val draftEntity = TravelWeekEntity(
             id = id ?: UUID.randomUUID().toString(),
             weekStartEpochDay = resolvedStartDate.toEpochDay(),
             weekLabel = label,
@@ -182,15 +242,57 @@ class TravelRepository @Inject constructor(
             isPaidOut = isPaidOut,
             notes = notes?.takeIf { it.isNotBlank() },
             payPeriodStartEpochDay = resolvedPeriodStartEpoch,
-            isCatSupport = isCatSupport
+            isCatSupport = isCatSupport,
+            autoIncrementDays = autoIncrementDays && !isPaidOut,
+            tripStartEpochDay = effectiveTripStart?.toEpochDay()
         )
-        travelDao.upsertTravelWeek(entity)
+        val initialDays = if (draftEntity.autoIncrementDays) {
+            TravelCalculator.resolveEffectiveDaysOut(draftEntity, today)
+        } else {
+            draftEntity.daysOut
+        }
+        travelDao.upsertTravelWeek(draftEntity.copy(daysOut = initialDays))
     }
 
+    /** Manually sets `daysOut` (clamped `0..7`) and pauses auto-increment so manual counts stick. */
     suspend fun updateWeekDaysOut(week: TravelWeekEntity, newDaysOut: Int) {
-        travelDao.upsertTravelWeek(week.copy(daysOut = newDaysOut.coerceIn(0, 7)))
+        travelDao.upsertTravelWeek(
+            week.copy(
+                daysOut = newDaysOut.coerceIn(0, 7),
+                autoIncrementDays = false
+            )
+        )
     }
 
+    /** Enables or pauses daily `+1` auto-incrementing on [week], preserving today's day count smoothly. */
+    suspend fun toggleWeekAutoIncrement(
+        week: TravelWeekEntity,
+        currentDate: LocalDate = LocalDate.now()
+    ) {
+        if (week.isPaidOut) return
+        val currentEffective = TravelCalculator.resolveEffectiveDaysOut(week, currentDate)
+        if (week.autoIncrementDays) {
+            travelDao.upsertTravelWeek(
+                week.copy(
+                    daysOut = currentEffective,
+                    autoIncrementDays = false
+                )
+            )
+        } else {
+            // Back-calculate Day 1 so enabling auto keeps today's count (minimum 1) and adds +1 tomorrow.
+            val dayCount = maxOf(1, currentEffective)
+            val newTripStart = currentDate.minusDays((dayCount - 1).toLong())
+            travelDao.upsertTravelWeek(
+                week.copy(
+                    daysOut = dayCount.coerceIn(1, 7),
+                    autoIncrementDays = true,
+                    tripStartEpochDay = newTripStart.toEpochDay()
+                )
+            )
+        }
+    }
+
+    /** Switches a week between standard travel bonus and CAT-support bonus rate. */
     suspend fun toggleWeekCatSupport(week: TravelWeekEntity) {
         val nextCat = !week.isCatSupport
         val cfg = _travelPayConfig.value
@@ -203,18 +305,33 @@ class TravelRepository @Inject constructor(
         )
     }
 
+    /** Marks a travel week paid out (freezing its auto-incremented days out) or reopens it. */
     suspend fun toggleWeekPaidOut(week: TravelWeekEntity) {
-        travelDao.upsertTravelWeek(week.copy(isPaidOut = !week.isPaidOut))
+        val nextPaid = !week.isPaidOut
+        val frozenDays = if (nextPaid) TravelCalculator.resolveEffectiveDaysOut(week) else week.daysOut
+        travelDao.upsertTravelWeek(
+            week.copy(
+                isPaidOut = nextPaid,
+                daysOut = frozenDays,
+                autoIncrementDays = if (nextPaid) false else week.autoIncrementDays
+            )
+        )
     }
 
+    /** Toggles whether [week] counts toward the active paycheck planner's projected income. */
     suspend fun toggleWeekIncludedInPaycheck(week: TravelWeekEntity) {
         travelDao.upsertTravelWeek(week.copy(isIncludedInPaycheck = !week.isIncludedInPaycheck))
     }
 
+    /** Permanently deletes a [TravelWeekEntity] row from Room. */
     suspend fun deleteTravelWeek(week: TravelWeekEntity) {
         travelDao.deleteTravelWeek(week)
     }
 
+    /**
+     * Records a new reimbursable work expense (hotel, flight, meal) and optionally creates a
+     * matching non-discretionary `Transaction` in `transactionDao` linked to it.
+     */
     suspend fun addRefundableExpense(
         merchant: String,
         amount: Double,
@@ -281,8 +398,13 @@ class TravelRepository @Inject constructor(
         return entity
     }
 
+    /** Looks up one reimbursable expense by its [id]. */
     suspend fun getRefundableById(id: String): RefundableExpenseEntity? = travelDao.getRefundableById(id)
 
+    /**
+     * Keeps a bank [transaction] and its paired `RefundableExpenseEntity` in sync when the user
+     * toggles "Reimbursable" ON or OFF (creates/updates the expense when ON, deletes it when OFF).
+     */
     suspend fun syncTransactionReimbursableFlag(
         transaction: Transaction,
         isReimbursable: Boolean,
@@ -348,6 +470,11 @@ class TravelRepository @Inject constructor(
         }
     }
 
+    /**
+     * Updates a transaction's reimbursement status (`NONE`, `PENDING`, `SUBMITTED`, or
+     * `REIMBURSED`), creating a `RefundableExpenseEntity` if needed and optionally logging a
+     * reimbursement `CREDIT` transaction when paid back.
+     */
     suspend fun setTransactionReimbursementStatus(
         transaction: Transaction,
         newStatus: String,
@@ -404,6 +531,7 @@ class TravelRepository @Inject constructor(
         }
     }
 
+    /** Links an existing bank [transaction] to an already-entered [expenseId], merging receipt/yard metadata. */
     suspend fun linkTransactionToExpense(expenseId: String, transaction: Transaction) {
         val expense = travelDao.getRefundableById(expenseId) ?: return
         val mergedReceipt = transaction.receiptImageUri ?: expense.receiptImageUri
@@ -428,6 +556,7 @@ class TravelRepository @Inject constructor(
         )
     }
 
+    /** Creates a new bank `DEBIT` transaction in `transactionDao` backed by an existing [expense]. */
     suspend fun createLinkedBankTransactionForExpense(expense: RefundableExpenseEntity): Transaction {
         val txId = UUID.randomUUID().toString()
         val tx = Transaction(
@@ -458,6 +587,7 @@ class TravelRepository @Inject constructor(
         return tx
     }
 
+    /** Saves edits to a [RefundableExpenseEntity] and mirrors merchant/amount/date changes to its linked bank transaction. */
     suspend fun updateRefundableExpenseDetails(
         expense: RefundableExpenseEntity,
         tripName: String,
@@ -508,6 +638,7 @@ class TravelRepository @Inject constructor(
         }
     }
 
+    /** Saves edits to a bank transaction and mirrors those edits onto any linked travel expense. */
     suspend fun updateTransactionWithTravelSync(updatedTransaction: Transaction) {
         transactionDao.updateTransaction(updatedTransaction)
         val existingExpense = updatedTransaction.linkedTravelExpenseId?.let { travelDao.getRefundableById(it) }
@@ -531,6 +662,7 @@ class TravelRepository @Inject constructor(
         }
     }
 
+    /** Attaches or clears a receipt photo URI on an expense and its linked bank transaction. */
     suspend fun updateExpenseReceiptUri(
         expenseId: String,
         uriString: String?,
@@ -548,6 +680,7 @@ class TravelRepository @Inject constructor(
         )
     }
 
+    /** Moves [expense] to [newStatus] (`PENDING`/`SUBMITTED`/`REIMBURSED`), updates its linked transaction, and optionally inserts a `CREDIT`. */
     suspend fun updateRefundableStatus(
         expense: RefundableExpenseEntity,
         newStatus: String,
@@ -579,6 +712,7 @@ class TravelRepository @Inject constructor(
         }
     }
 
+    /** Bulk-advances all matching expenses on [tripName] (or all trips if `null`) to [newStatus]. */
     suspend fun batchUpdateTripReimbursementStatus(
         tripName: String?,
         newStatus: String,
@@ -607,6 +741,7 @@ class TravelRepository @Inject constructor(
         return targets.size
     }
 
+    /** Inserts a positive `CREDIT` transaction representing an employer reimbursement payout. */
     private suspend fun insertReimbursementCredit(
         expense: RefundableExpenseEntity,
         reimbursedAmount: Double,
@@ -634,6 +769,7 @@ class TravelRepository @Inject constructor(
         )
     }
 
+    /** Deletes [expense] from Room and clears any reimbursement link pointing to it on its bank transaction. */
     suspend fun deleteRefundableExpense(expense: RefundableExpenseEntity) {
         expense.linkedTransactionId?.let { txId ->
             val tx = transactionDao.getTransactionById(txId)
@@ -650,6 +786,7 @@ class TravelRepository @Inject constructor(
         travelDao.deleteRefundableExpense(expense)
     }
 
+    /** Saves or updates a travel info card (flight confirmation, hotel booking, yard number, etc.). */
     suspend fun saveTravelInfoRecord(
         id: String? = null,
         recordType: TravelInfoType,
@@ -682,10 +819,12 @@ class TravelRepository @Inject constructor(
         )
     }
 
+    /** Pins or unpins a travel info card at the top of the Travel Info list. */
     suspend fun toggleTravelInfoPinned(record: TravelInfoRecordEntity) {
         travelDao.upsertTravelInfo(record.copy(isPinned = !record.isPinned))
     }
 
+    /** Permanently deletes a travel info card [record]. */
     suspend fun deleteTravelInfo(record: TravelInfoRecordEntity) {
         travelDao.deleteTravelInfo(record)
     }

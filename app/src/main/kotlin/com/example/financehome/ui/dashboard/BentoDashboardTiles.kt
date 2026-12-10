@@ -1,3 +1,23 @@
+/**
+ * WHAT THIS FILE IS:
+ * This file draws all of the compact, high-density "Bento" KPI tiles on the Home screen—the
+ * square/rectangular cards that sit cleanly side-by-side in 2-column rows—plus the flat
+ * `RecentActivityBentoSection` feed and the `PaycheckObligationsSheet` bill-checklist popup.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - `DashboardScreen.kt` picks which tiles to show based on `uiState.homeModules` and
+ *   `HomeModuleType.partitionForBentoGrid(...)`.
+ * - Each tile receives ready-to-draw state from `DashboardViewModel` (`SafeToSpendStatus`,
+ *   `BillsThisCheckState`, `TravelDashboardSummary`, `HomeTimeClockState`, `StockWatchlistState`,
+ *   `ProjectedValuesState`, etc.) and sends taps back via callbacks (`onClick`, `onPunchShift`,
+ *   `onToggleBillPaid`, `onSelectTransaction`, etc.).
+ *
+ * SAFE TO EDIT VS. LEAVE ALONE:
+ * - Safe to edit: Tile titles, corner radius (`18.dp`), minimum height (`122.dp`), `take(4)` max
+ *   recent rows, and colors (`ColorIncome`, `ColorWarning`, `ColorExpense`).
+ * - Leave alone: `isWide` parameter checks (which adapt a tile when it sits alone across a full
+ *   row vs. half-width in a 2-column pair) and callback parameter names/types.
+ */
 package com.example.financehome.ui.dashboard
 
 import androidx.compose.foundation.BorderStroke
@@ -43,13 +63,15 @@ import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
+/** Whole-dollar formatter (no `.00` cents) so compact KPI tiles stay crisp and readable. */
 @Composable
 private fun rememberCompactCurrencyFormat(): NumberFormat = remember {
     NumberFormat.getCurrencyInstance(Locale.US).apply { maximumFractionDigits = 0 }
 }
 
 /**
- * Shared Bento surface container providing uniform radius, hairline border, and balanced padding.
+ * Shared Bento `Surface` container providing uniform rounded corners (`18.dp`), a subtle hairline
+ * border, and a `Column` with `Arrangement.SpaceBetween` so paired tiles look balanced side-by-side.
  */
 @Composable
 fun BentoTileSurface(
@@ -75,6 +97,10 @@ fun BentoTileSurface(
     }
 }
 
+/**
+ * Shared top header row used inside every Bento tile: small icon + bold title on the left,
+ * and an optional badge, count, or refresh button (`trailing`) on the right.
+ */
 @Composable
 private fun BentoTileHeader(
     title: String,
@@ -112,6 +138,11 @@ private fun BentoTileHeader(
     }
 }
 
+/**
+ * Compact Bento KPI tile showing how much discretionary spending room (`remainingSafeToSpend`)
+ * is left until payday, your daily pace (`$/day`), a spent-percentage progress bar, and—when
+ * spanning full width (`isWide`)—your live checking balance on the right.
+ */
 @Composable
 fun SafeToSpendBentoTile(
     status: SafeToSpendStatus,
@@ -123,6 +154,7 @@ fun SafeToSpendBentoTile(
     onReconcileCashBalance: (() -> Unit)? = null
 ) {
     val compactFormat = rememberCompactCurrencyFormat()
+    // Color-code the tile green/amber/red based on PaycheckCalculator's alert level.
     val statusColor = when (status.alertLevel) {
         SafeToSpendAlertLevel.HEALTHY -> ColorIncome
         SafeToSpendAlertLevel.LOW_WARNING -> ColorWarning
@@ -210,6 +242,7 @@ fun SafeToSpendBentoTile(
 
         Spacer(modifier = Modifier.height(8.dp))
 
+        // `coerceIn(0f, 1f)` ensures the progress bar stays safely between 0% and 100%.
         LinearProgressIndicator(
             progress = { status.spentPercentage.coerceIn(0f, 1f) },
             modifier = Modifier
@@ -222,6 +255,11 @@ fun SafeToSpendBentoTile(
     }
 }
 
+/**
+ * Compact Bento KPI tile showing unpaid bills & debt minimums due in the current paycheck
+ * window (`unpaidTotal`), paid count (`paidCount/totalCount`), and the next unpaid item.
+ * Tapping opens `PaycheckObligationsSheet`. When wide, includes a quick "Mark Paid"/"Pay" button.
+ */
 @Composable
 fun BillsThisCheckBentoTile(
     state: BillsThisCheckState,
@@ -325,6 +363,11 @@ fun BillsThisCheckBentoTile(
     }
 }
 
+/**
+ * Compact or full-width Work Travel Bento tile showing active travel days out, extra per-diem
+ * & bonus income, pending work refunds, a quick-copy chip for pinned confirmation codes, and a
+ * camera shortcut (`onSnapReceipt`) to log a travel receipt fast.
+ */
 @Composable
 fun WorkTravelBentoTile(
     summary: TravelDashboardSummary,
@@ -344,6 +387,7 @@ fun WorkTravelBentoTile(
         modifier = modifier.heightIn(min = if (isWide) 88.dp else 122.dp)
     ) {
         if (isWide) {
+            // Wide horizontal layout: icon + summary on left, copyable travel code + camera on right.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
@@ -427,6 +471,7 @@ fun WorkTravelBentoTile(
                 }
             }
         } else {
+            // Half-width vertical tile layout when paired next to another Bento tile.
             BentoTileHeader(
                 title = "Work Travel",
                 icon = Icons.Default.FlightTakeoff,
@@ -487,6 +532,11 @@ fun WorkTravelBentoTile(
     }
 }
 
+/**
+ * Compact Bento KPI tile for the 4-step Work Time Clock (`Punch In` -> `Lunch` -> `Return` ->
+ * `Clock Out`). Displays hours worked in the current pay cycle + today, and advances the shift
+ * state immediately via `onPunchShift`.
+ */
 @Composable
 fun WorkTimeClockBentoTile(
     state: HomeTimeClockState,
@@ -495,6 +545,7 @@ fun WorkTimeClockBentoTile(
     onOpenCashFlow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    // Map the current shift status to the next action button text & color.
     val status = ShiftStatus.fromString(state.activeShift?.status)
     val (buttonLabel, statusColor) = when (status) {
         ShiftStatus.CLOCKED_OUT -> "Punch In" to MaterialTheme.colorScheme.primary
@@ -574,6 +625,11 @@ fun WorkTimeClockBentoTile(
     }
 }
 
+/**
+ * Compact Bento KPI tile showing your live checking cash buffer (`liveBalance`), net change
+ * since your last reconciliation (`netDeltaSinceAnchor`), and a quick '+' button to log a
+ * transaction. Tapping the tile opens the Reconcile Cash Balance dialog.
+ */
 @Composable
 fun CashBufferBentoTile(
     bufferState: LiveCashBufferState,
@@ -618,6 +674,10 @@ fun CashBufferBentoTile(
     }
 }
 
+/**
+ * Compact Bento KPI tile summarizing total remaining debt (`totalDebt`), active debt count,
+ * and the highest-APR debt to prioritize first. Tapping jumps to the Debts screen.
+ */
 @Composable
 fun DebtFocusBentoTile(
     debts: List<Debt>,
@@ -665,6 +725,10 @@ fun DebtFocusBentoTile(
     }
 }
 
+/**
+ * Compact Bento KPI tile showing total spending for the current calendar month (`monthlySpend`)
+ * alongside total debt. Tapping opens the Charts & Trends Analytics view.
+ */
 @Composable
 fun QuickStatsBentoTile(
     monthlySpend: Double,
@@ -701,6 +765,11 @@ fun QuickStatsBentoTile(
     }
 }
 
+/**
+ * Compact Bento KPI tile showing your total stock portfolio value (or the top watchlist ticker
+ * if you own 0 shares yet), a mini ticker price strip (up to 4 when wide, 2 when half-width),
+ * and a manual refresh button. Tapping opens the Invest tab.
+ */
 @Composable
 fun StockWatchlistBentoTile(
     state: StockWatchlistState,
@@ -760,6 +829,10 @@ fun StockWatchlistBentoTile(
     }
 }
 
+/**
+ * Compact Bento KPI tile showing your projected 10-year compound wealth (`projected10YearWealth`)
+ * and monthly investable surplus (`projectedMonthlySurplus`). Tapping opens the Invest tab.
+ */
 @Composable
 fun ProjectedValuesBentoTile(
     state: ProjectedValuesState,
@@ -798,7 +871,8 @@ fun ProjectedValuesBentoTile(
 
 /**
  * Flat divider-separated recent activity feed placed cleanly below the Bento tile grid
- * without adding another heavy outer Card container.
+ * without adding another heavy outer Card container. Shows up to 4 transactions (filtered if
+ * `selectedCategory` is active), each clickable to open `TransactionDetailSheet`.
  */
 @Composable
 fun RecentActivityBentoSection(
@@ -875,8 +949,9 @@ fun RecentActivityBentoSection(
 }
 
 /**
- * Drill-down modal bottom sheet opened when tapping the "Due This Check" Bento tile,
- * showing every scheduled bill and debt payment for the current paycheck window.
+ * Drill-down `ModalBottomSheet` opened when tapping the "Due This Check" Bento tile,
+ * showing every scheduled bill and debt payment for the current paycheck window (sorted with
+ * unpaid items first, then by due date) so you can mark items paid or open Cash Flow.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -892,6 +967,7 @@ fun PaycheckObligationsSheet(
     val dateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
     val shortFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
 
+    // `ModalBottomSheet` slides up from the bottom of the screen over a dimmed backdrop.
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState

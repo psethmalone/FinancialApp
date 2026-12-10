@@ -1,3 +1,20 @@
+/**
+ * What this file does:
+ *   This is the "brain" (`ViewModel`) behind the 7-step setup wizard (`OnboardingScreen`).
+ *   It holds everything you type during setup—paycheck schedule, hourly wage, recurring bills,
+ *   debts, stock tickers, and emergency savings target—and saves it cleanly into the phone database.
+ *
+ * How it connects to the rest of the app:
+ *   - Reads existing data from `BillRepository`, `WageRepository`, `DebtRepository`,
+ *     `PortfolioDao`, and `DataBackupManager` when opened from Settings ("Review Setup").
+ *   - Uses Hilt (`@HiltViewModel`) so Android automatically hands it those repositories.
+ *   - Calls `backupManager.setOnboardingCompleted(true)` when finished so the app launches straight
+ *     to Home next time.
+ *
+ * Safe to edit:
+ *   Default placeholder amounts in `OnboardingState` (like `"1800.00"` or `"5000.00"` or the
+ *   starter `OnboardingBillItem` list) can be adjusted without touching saving logic.
+ */
 package com.example.financehome.ui.onboarding
 
 import androidx.lifecycle.ViewModel
@@ -25,11 +42,13 @@ import java.util.Locale
 import java.util.UUID
 import javax.inject.Inject
 
+/** Distinguishes brand-new setup from re-opening the questionnaire via Settings to edit saved data. */
 enum class OnboardingMode {
     FIRST_RUN,
     PREVIEW_AND_EDIT
 }
 
+/** Temporary bill entry edited inside the wizard before it gets saved as a real `Bill` row. */
 data class OnboardingBillItem(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -38,6 +57,7 @@ data class OnboardingBillItem(
     val category: String = "Utilities"
 )
 
+/** Temporary debt entry edited inside the wizard before it gets saved as a real `Debt` row. */
 data class OnboardingDebtItem(
     val id: String = UUID.randomUUID().toString(),
     val name: String,
@@ -47,6 +67,10 @@ data class OnboardingDebtItem(
     val type: DebtType = DebtType.CREDIT_CARD
 )
 
+/**
+ * Snapshot of every screen field in the 7-step wizard (`currentStep` 0..6).
+ * Text inputs stay as `String`s while you type so decimals and backspaces feel natural.
+ */
 data class OnboardingState(
     val currentStep: Int = 0,
     val mode: OnboardingMode = OnboardingMode.FIRST_RUN,
@@ -103,8 +127,13 @@ class OnboardingViewModel @Inject constructor(
 
     fun hasCompletedOnboarding(): Boolean = backupManager.hasCompletedOnboarding()
 
+/**
+     * Loads any previously saved paycheck, wage, bill, debt, and watchlist settings into the wizard
+     * so editing setup in Settings starts pre-filled with your live numbers instead of blank fields.
+     */
     private fun loadExistingData() {
         viewModelScope.launch {
+            // Pull live values from each repository and wait once (`.first()`) for Room tables.
             val paycheck = billRepo.paycheckConfig.value
             val cash = billRepo.currentCashBalance.value
             val emergencyGoal = billRepo.emergencyFundGoal.value
@@ -166,14 +195,17 @@ class OnboardingViewModel @Inject constructor(
         }
     }
 
+    /** Moves cleanly between wizard pages 0 through 6 (`coerceIn` stops it going past the ends). */
     fun setStep(step: Int) {
         _uiState.value = _uiState.value.copy(currentStep = step.coerceIn(0, 6))
     }
 
+    /** Advances to the next wizard page. */
     fun nextStep() {
         setStep(_uiState.value.currentStep + 1)
     }
 
+    /** Goes back one wizard page. */
     fun prevStep() {
         setStep(_uiState.value.currentStep - 1)
     }
@@ -237,6 +269,15 @@ class OnboardingViewModel @Inject constructor(
         _uiState.value = _uiState.value.copy(emergencyFundGoal = text)
     }
 
+    /**
+     * Saves every wizard step into permanent phone storage without losing history when editing.
+     *
+     * Why it preserves existing entries:
+     * - Paycheck & Wage copy existing anchor dates/verified state rather than resetting schedules.
+     * - Bills & Debts match by ID (`updateBill`/`updateDebt`) so paid status & balances stay intact,
+     *   and only delete items removed in `PREVIEW_AND_EDIT` mode.
+     * - Calls `onSuccess()` only after everything finishes saving on `viewModelScope`.
+     */
     fun finishOnboarding(onSuccess: () -> Unit) {
         viewModelScope.launch {
             _uiState.value = _uiState.value.copy(isSaving = true)

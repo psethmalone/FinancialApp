@@ -1,3 +1,22 @@
+/**
+ * WHAT THIS FILE IS:
+ * This file draws all the cards and popup dialogs for **"What-If Projections"** mode inside the
+ * Bills & Debt screen (`DebtsScreen`). It is a safe "what-if" sandbox where you can test raising
+ * or lowering bills, changing your paycheck amount or pay frequency, or adding hypothetical new
+ * expenses without changing any real saved database data.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Reads `ProjectedSummary` and `ProjectedScenarioItem` computed in `DebtsViewModel` from its
+ *   in-memory `customScenarioItems`, `customProjectedIncome`, and `customProjectedFrequency` flows.
+ * - Sends every tweak (`UpdateProjectedIncome`, `UpdateProjectedFrequency`, `ToggleScenarioItemEnabled`,
+ *   `UpdateScenarioItemAmount`, `AddHypotheticalItem`, `RemoveHypotheticalItem`, `ResetScenarioToActuals`)
+ *   through `DebtsScreen` to `DebtsViewModel.onEvent(...)`.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: Quick adjustment buttons (`-50.0, -20.0, 20.0, 50.0`), short frequency labels
+ *   (`"Wkly"`, `"Bi-Wk"`), card colors/padding, and helper text.
+ * - LEAVE ALONE: Callback parameters and `isSurplus` / `delta` display logic.
+ */
 package com.example.financehome.ui.debts
 
 import androidx.compose.foundation.clickable
@@ -27,12 +46,17 @@ import com.example.financehome.ui.theme.ColorIncome
 import java.text.NumberFormat
 import java.util.Locale
 
+/**
+ * Top summary banner in What-If mode showing total simulated monthly need, difference vs. real
+ * actuals, per-check need, savings/deficit per check, annual savings, and a "Reset to Actuals" pill.
+ */
 @Composable
 fun ProjectedHeroCard(
     summary: ProjectedSummary,
     currencyFormat: NumberFormat,
     onResetToActuals: () -> Unit
 ) {
+    // Switch the card background between calm primary (surplus) and red error tint (monthly deficit).
     val isSurplus = summary.isSurplus
     val cardBg = if (isSurplus) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.errorContainer
     val contentColor = if (isSurplus) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onErrorContainer
@@ -82,6 +106,7 @@ fun ProjectedHeroCard(
 
             Spacer(modifier = Modifier.height(16.dp))
 
+            // Three side-by-side KPI boxes: Needed/Check, Savings/Check, Monthly Saved
             Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Surface(shape = RoundedCornerShape(12.dp), color = contentColor.copy(alpha = 0.08f), modifier = Modifier.weight(1f)) {
                     Column(modifier = Modifier.padding(10.dp)) {
@@ -129,6 +154,10 @@ fun ProjectedHeroCard(
     }
 }
 
+/**
+ * Interactive card letting the user temporarily test a different paycheck take-home amount or
+ * pay schedule (Weekly, Bi-Weekly, Semi-Monthly, Monthly) inside What-If mode.
+ */
 @Composable
 fun ProjectedIncomeFrequencyCard(
     summary: ProjectedSummary,
@@ -184,6 +213,12 @@ fun ProjectedIncomeFrequencyCard(
     }
 }
 
+/**
+ * One toggleable row in the What-If scenario list (`ProjectedScenarioItem`).
+ *
+ * Unchecking the box excludes the expense from the simulated total (crossing it out visually);
+ * tapping the dollar pill opens `EditScenarioAmountDialog`; hypothetical items also show a trash icon.
+ */
 @Composable
 fun ProjectedScenarioItemCard(
     item: ProjectedScenarioItem,
@@ -232,6 +267,7 @@ fun ProjectedScenarioItemCard(
                         else -> "Debt Min • Day ${item.dueDayOfMonth}"
                     }
                     Text(badgeText, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    // Show a +$ / -$ badge whenever the user has tweaked this item away from its real amount.
                     if (!item.isHypothetical && item.delta != 0.0) {
                         val isIncrease = item.delta > 0
                         Surface(shape = RoundedCornerShape(4.dp), color = if (isIncrease) ColorExpense.copy(alpha = 0.15f) else ColorIncome.copy(alpha = 0.15f)) {
@@ -271,6 +307,7 @@ fun ProjectedScenarioItemCard(
     }
 }
 
+/** Popup dialog for temporarily changing the simulated paycheck take-home amount. */
 @Composable
 fun EditProjectedIncomeDialog(
     currentIncome: Double,
@@ -302,6 +339,10 @@ fun EditProjectedIncomeDialog(
     )
 }
 
+/**
+ * Popup dialog for temporarily changing the monthly cost of one [item] in the What-If sandbox,
+ * complete with +/-$20 and +/-$50 quick-nudge buttons and a "Reset to Original" link.
+ */
 @Composable
 fun EditScenarioAmountDialog(
     item: ProjectedScenarioItem,
@@ -332,6 +373,7 @@ fun EditScenarioAmountDialog(
                         OutlinedButton(
                             onClick = {
                                 val cur = amountText.toDoubleOrNull() ?: item.simulatedAmount
+                                // Prevent simulated costs from going below $0.
                                 amountText = String.format(Locale.US, "%.2f", maxOf(0.0, cur + delta))
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
@@ -354,6 +396,7 @@ fun EditScenarioAmountDialog(
     )
 }
 
+/** Popup dialog for adding a temporary hypothetical bill or debt to the What-If scenario. */
 @Composable
 fun AddHypotheticalExpenseDialog(
     onDismiss: () -> Unit,

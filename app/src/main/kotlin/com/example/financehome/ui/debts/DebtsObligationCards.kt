@@ -1,3 +1,22 @@
+/**
+ * WHAT THIS FILE IS:
+ * This file contains the visual "cards" and status chips drawn inside the Bills & Debt screen
+ * (`DebtsScreen`)—one card template (`ObligationCardShell`) shared by both recurring bills
+ * (`BillCardItem`) and debts (`DebtCardItem`), plus empty-state placeholder cards.
+ *
+ * HOW IT CONNECTS TO THE REST OF THE APP:
+ * - Reads computed status objects (`BillCycleStatus` and `DebtCycleStatus`) produced by
+ *   `ObligationInsightsCalculator` inside `DebtsViewModel`.
+ * - Sends user taps (checking the paid circle, opening the 3-dot overflow menu, tapping to view
+ *   details/history, editing, paying, or deleting) back to `DebtsScreen`, which triggers the
+ *   matching `DebtsCashFlowUiEvent` on `DebtsViewModel`.
+ *
+ * SAFE TO EDIT vs. LEAVE ALONE:
+ * - SAFE: Category/debt icons, badge colors, text labels (`"Before Payday"`, `"Auto"`, `"Paid Off"`),
+ *   APR color cutoffs (`20.0`, `10.0`), and card corner radii/padding.
+ * - LEAVE ALONE: Callback parameters (`onTogglePaid`, `onPayBill`, `onPay`, etc.) and
+ *   `isSettledInFull` / `isPaidThisCycle` guard checks so paid-off debts cannot be accidentally paid twice.
+ */
 package com.example.financehome.ui.debts
 
 import androidx.compose.foundation.BorderStroke
@@ -36,6 +55,7 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
+/** Picks a Material icon matching a bill's [category] (e.g., Home for Housing, Bolt for Utilities). */
 fun categoryIconForBill(category: String): ImageVector {
     return when (category.lowercase(Locale.US)) {
         "housing" -> Icons.Default.Home
@@ -47,6 +67,7 @@ fun categoryIconForBill(category: String): ImageVector {
     }
 }
 
+/** Picks a Material icon matching a debt's [type] (Credit Card, Mortgage, Loan, or Other). */
 fun iconForDebtType(type: DebtType): ImageVector {
     return when (type) {
         DebtType.CREDIT_CARD -> Icons.Default.CreditCard
@@ -56,6 +77,10 @@ fun iconForDebtType(type: DebtType): ImageVector {
     }
 }
 
+/**
+ * Small color-coded pill showing how urgent a bill or debt minimum is (`Overdue`, `Due Today`,
+ * `In Xd`, `Due Date`, or green `Paid`), shared by cards, `BillDetailBottomSheet`, and `DebtDetailScreen`.
+ */
 @Composable
 fun UrgencyStatusChip(
     urgency: DueUrgency,
@@ -66,6 +91,7 @@ fun UrgencyStatusChip(
     val shortFormatter = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
     val dateLabel = remember(displayDueDate) { displayDueDate.format(shortFormatter) }
 
+    // Map DueUrgency enum to a triple of (display text, background tint, text color).
     val (text, bgColor, textColor) = when (urgency) {
         DueUrgency.OVERDUE -> Triple(
             "Overdue ${-daysUntilDue}d • $dateLabel",
@@ -110,6 +136,11 @@ fun UrgencyStatusChip(
     }
 }
 
+/**
+ * Shared visual skeleton used by both `BillCardItem` and `DebtCardItem` so bills and debts share
+ * one clean layout: left paid-toggle circle, middle title + wrapping chips + optional body info,
+ * right amount + cadence/minimum, and a 3-dot `DropdownMenu`.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ObligationCardShell(
@@ -132,8 +163,10 @@ private fun ObligationCardShell(
     bodyExtraContent: @Composable ColumnScope.() -> Unit = {},
     menuItemsContent: @Composable ColumnScope.(closeMenu: () -> Unit) -> Unit
 ) {
+    // Remembers whether this card's 3-dot overflow menu is currently open.
     var showMenu by remember { mutableStateOf(false) }
 
+    // Highlight #1 payoff targets in primary color, or overdue/due-today items in red.
     val border = when {
         isPriorityHighlight -> BorderStroke(1.2.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f))
         isUrgent -> BorderStroke(1.dp, ColorExpense.copy(alpha = 0.45f))
@@ -151,6 +184,7 @@ private fun ObligationCardShell(
         ),
         elevation = CardDefaults.cardElevation(defaultElevation = if (isCompletedVisual) 0.dp else 1.5.dp)
     ) {
+        // Row lays out: [Check Circle] | [Title + Chips + Extra Body] | [Dollar Amount + 3-Dot Menu]
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -193,6 +227,7 @@ private fun ObligationCardShell(
                     titleBadges()
                 }
 
+                // FlowRow automatically wraps badges onto a second line on narrow phones so text never clips.
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp),
@@ -262,6 +297,13 @@ private fun ObligationCardShell(
     }
 }
 
+/**
+ * Renders one recurring bill row inside `DebtsScreen` using [ObligationCardShell].
+ *
+ * - Tapping the card opens `BillDetailBottomSheet` (`onClick`).
+ * - Tapping the check circle opens `ConfirmPayBillDialog` (`onPayBill`) when unpaid, or marks
+ *   the cycle unpaid (`onTogglePaid`) when already paid.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BillCardItem(
@@ -277,6 +319,7 @@ fun BillCardItem(
     val bill = status.bill
     val isPaid = status.isPaidThisCycle
     val isUrgent = !isPaid && (status.urgency == DueUrgency.OVERDUE || status.urgency == DueUrgency.DUE_TODAY)
+    // Append cadence suffix for non-monthly bills (e.g. "$45.00/2wk").
     val cadenceShort = when (bill.recurrence) {
         BillRecurrence.MONTHLY -> null
         BillRecurrence.BI_WEEKLY -> "/2wk"
@@ -285,6 +328,7 @@ fun BillCardItem(
     }
     val shortFormatter = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
 
+    // Build an optional single-line subtitle showing last paid date (for weekly/bi-weekly) and notes.
     val subline = buildString {
         if ((bill.recurrence == BillRecurrence.WEEKLY || bill.recurrence == BillRecurrence.BI_WEEKLY) && status.lastSettledDate != null) {
             append("Last paid ")
@@ -423,6 +467,13 @@ fun BillCardItem(
     )
 }
 
+/**
+ * Renders one debt account row inside `DebtsScreen` using [ObligationCardShell].
+ *
+ * Shows current balance, minimum monthly payment, APR %, estimated monthly interest burn, a
+ * paydown progress bar, and a `#1 Avalanche` / `#1 Snowball` badge if this account is the active
+ * priority payoff target.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DebtCardItem(
@@ -445,6 +496,7 @@ fun DebtCardItem(
     val isPaid = status.isPaidThisCycle
     val isUrgent = !isPaid && !status.isSettledInFull &&
         (status.urgency == DueUrgency.OVERDUE || status.urgency == DueUrgency.DUE_TODAY)
+    // Turn enum names like CREDIT_CARD into readable "Credit card".
     val debtTypeLabel = remember(debt.type) {
         debt.type.name.replace("_", " ").lowercase().replaceFirstChar { it.uppercase() }
     }
@@ -539,7 +591,7 @@ fun DebtCardItem(
                 }
             }
 
-            // Sleek paydown bar once principal reduction starts
+            // Sleek paydown bar once principal reduction starts (> 0.5% paid off)
             if (debt.originalBalance > 0.01 && status.payoffProgressFraction > 0.005f) {
                 val paidPercent = (status.payoffProgressFraction * 100f).roundToInt()
                 Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -627,6 +679,7 @@ fun DebtCardItem(
     )
 }
 
+/** Tiny rounded badge chip for tags like `"Auto"`, `"#1 Avalanche"`, and `"Before Payday"`. */
 @Composable
 private fun BadgePill(
     text: String,
@@ -649,6 +702,7 @@ private fun BadgePill(
     }
 }
 
+/** Empty-state card shown when the user selects the Bills filter and has no bills yet. */
 @Composable
 fun EmptyBillsCard(onAddBill: () -> Unit) {
     EmptyObligationPlaceholder(
@@ -660,6 +714,7 @@ fun EmptyBillsCard(onAddBill: () -> Unit) {
     )
 }
 
+/** Empty-state card shown when the user selects the Debts filter and has no debts yet. */
 @Composable
 fun EmptyDebtsCard(onAddDebt: () -> Unit) {
     EmptyObligationPlaceholder(
@@ -671,6 +726,7 @@ fun EmptyDebtsCard(onAddDebt: () -> Unit) {
     )
 }
 
+/** Empty-state card shown on the All filter when neither bills nor debts exist yet. */
 @Composable
 fun EmptyAllObligationsCard(onAddObligation: () -> Unit) {
     EmptyObligationPlaceholder(
@@ -682,6 +738,7 @@ fun EmptyAllObligationsCard(onAddObligation: () -> Unit) {
     )
 }
 
+/** Reusable centered empty-state card with an [icon], [title], [body] hint, and optional [ctaLabel] button. */
 @Composable
 fun EmptyObligationPlaceholder(
     icon: ImageVector,

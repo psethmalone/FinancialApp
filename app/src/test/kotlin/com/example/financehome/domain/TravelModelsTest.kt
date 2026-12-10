@@ -469,4 +469,55 @@ class TravelModelsTest {
         val matched = TravelCalculator.filterReceiptedVaultExpenses(hotelRecord, listOf(receiptedHotel))
         assertEquals(listOf("e-hotel"), matched.map { it.id })
     }
+
+    @Test
+    fun autoIncrementDays_startsAtOneAndGrowsDailyForBothPerDiemAndBonus() {
+        val startDate = LocalDate.of(2026, 6, 1)
+        val week = TravelWeekEntity(
+            id = "w-auto",
+            weekStartEpochDay = startDate.toEpochDay(),
+            weekLabel = "Jun 1 – Jun 7",
+            daysOut = 1,
+            perDiemDailyRate = 45.0,
+            weeklyBonusRate = 100.0,
+            bonusMode = TravelBonusMode.WEEKLY_PRORATED.name,
+            targetDaysForFullBonus = 7,
+            autoIncrementDays = true,
+            tripStartEpochDay = startDate.toEpochDay()
+        )
+
+        // Day before trip starts -> 0 days out.
+        val beforeStart = TravelCalculator.calculateWeekBreakdown(week, currentDate = startDate.minusDays(1))
+        assertEquals(0, beforeStart.clampedDaysOut)
+        assertEquals(0.0, beforeStart.perDiemTotal, 0.001)
+        assertEquals(0.0, beforeStart.weeklyBonusTotal, 0.001)
+
+        // Day 1 -> starts at 1 day out for both per diem ($45) and bonus ($100/7).
+        val day1 = TravelCalculator.calculateWeekBreakdown(week, currentDate = startDate)
+        assertEquals(1, day1.clampedDaysOut)
+        assertEquals(45.0, day1.perDiemTotal, 0.001)
+        assertEquals(100.0 / 7.0, day1.weeklyBonusTotal, 0.01)
+
+        // Day 2 -> increases to 2 days out ($90 per diem, 2/7 weekly bonus).
+        val day2 = TravelCalculator.calculateWeekBreakdown(week, currentDate = startDate.plusDays(1))
+        assertEquals(2, day2.clampedDaysOut)
+        assertEquals(90.0, day2.perDiemTotal, 0.001)
+        assertEquals(200.0 / 7.0, day2.weeklyBonusTotal, 0.01)
+
+        // Day 7 and beyond -> caps cleanly at 7 days out ($315 per diem, full $100 bonus).
+        val day7 = TravelCalculator.calculateWeekBreakdown(week, currentDate = startDate.plusDays(6))
+        assertEquals(7, day7.clampedDaysOut)
+        assertEquals(315.0, day7.perDiemTotal, 0.001)
+        assertEquals(100.0, day7.weeklyBonusTotal, 0.001)
+
+        val day10 = TravelCalculator.calculateWeekBreakdown(week, currentDate = startDate.plusDays(9))
+        assertEquals(7, day10.clampedDaysOut)
+
+        // Marking Paid Out freezes daysOut at the saved snapshot instead of growing further.
+        val paidOutWeek = week.copy(daysOut = 4, isPaidOut = true)
+        val paidOutBreakdown = TravelCalculator.calculateWeekBreakdown(paidOutWeek, currentDate = startDate.plusDays(6))
+        assertEquals(4, paidOutBreakdown.clampedDaysOut)
+        assertEquals(180.0, paidOutBreakdown.perDiemTotal, 0.001)
+        assertEquals(400.0 / 7.0, paidOutBreakdown.weeklyBonusTotal, 0.01)
+    }
 }

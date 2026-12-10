@@ -181,6 +181,13 @@ class DataBackupDataTest {
             extraPayoffBudget = 250.0,
             emergencyFundGoal = 7500.0,
             requireDollarSignForSms = false,
+            customCategories = listOf(
+                com.example.financehome.domain.CustomCategory(
+                    name = "Pets",
+                    icon = "🐾",
+                    defaultIsDiscretionary = false
+                )
+            ),
             receiptFilesBase64 = mapOf("receipt_1.jpg" to "AQIDBA=="),
             receiptItems = listOf(
                 com.example.financehome.data.model.ReceiptItem(
@@ -207,6 +214,9 @@ class DataBackupDataTest {
         assertEquals(250.0, restored.extraPayoffBudget ?: 0.0, 0.01)
         assertEquals(7500.0, restored.emergencyFundGoal ?: 0.0, 0.01)
         assertEquals(false, restored.requireDollarSignForSms)
+        assertEquals(1, restored.customCategories.size)
+        assertEquals("Pets", restored.customCategories.first().name)
+        assertEquals("🐾", restored.customCategories.first().icon)
         assertEquals("AQIDBA==", restored.receiptFilesBase64["receipt_1.jpg"])
         assertEquals(1, restored.receiptItems.size)
         assertEquals(1, restored.billOccurrences.size)

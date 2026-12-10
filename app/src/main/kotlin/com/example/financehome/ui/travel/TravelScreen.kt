@@ -1,3 +1,26 @@
+/**
+ * What this file is:
+ * This is the Jetpack Compose UI for the Work Travel Hub (`TravelScreen`). It has 3 tabs:
+ * 1. `Per Diem & Bonus` — tracks weekly days out (0–7), daily per diem, Business vs CAT weekly
+ *    bonuses, active work pay period totals, and archived Pay Period History.
+ * 2. `Refundable` — tracks work-reimbursable expenses (Gas, Airfare, Laundry, Hotel, etc.), OCR
+ *    receipt photos, bidirectional editing synced with bank transactions, batch trip reconciliation,
+ *    and CSV expense report sharing.
+ * 3. `Travel Vault` — searchable cards for Flight/Hotel/Rental/KTN/Loyalty info linked by Deployment
+ *    Name and Yard # to qualifying receipt-backed expenses.
+ *
+ * How it connects to the rest of the app:
+ * - Reads `TravelUiState` from `TravelViewModel` and sends `TravelUiEvent` actions on every user tap.
+ * - Opens `TravelVaultRecordDetailSheet` (from `TravelVaultRecordSheet.kt`) when tapping a Vault card.
+ * - Reuses `AddReceiptItemDialog`, `EditReceiptItemDialog`, and `ReceiptDatePickerRow` from
+ *   `ui/transactions/` for editing itemized receipt line items and dates.
+ *
+ * Safe for beginners to edit vs leave alone:
+ * - Safe to edit: tab names, button text, `TRAVEL_RECEIPT_CATEGORIES`, card colors/corner shapes,
+ *   and CSV column headers in `onExportTripSummary`.
+ * - Leave alone: `viewModel.onEvent(...)` wiring, `remember(...)` keys, `LazyColumn` `key = ...` values,
+ *   and camera/gallery launcher contracts (`ActivityResultContracts`).
+ */
 package com.example.financehome.ui.travel
 
 import android.content.ClipData
@@ -50,6 +73,7 @@ import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.RefundableStatus
 import com.example.financehome.domain.TravelBonusMode
+import com.example.financehome.domain.TravelCalculator
 import com.example.financehome.domain.TravelInfoType
 import com.example.financehome.domain.TravelPayConfig
 import com.example.financehome.domain.TravelSchedulePartition
@@ -58,6 +82,7 @@ import com.example.financehome.service.ParsedReceipt
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
+import com.example.financehome.ui.transactions.AddCustomCategoryDialog
 import com.example.financehome.ui.transactions.AddReceiptItemDialog
 import com.example.financehome.ui.transactions.EditReceiptItemDialog
 import com.example.financehome.ui.transactions.ReceiptDatePickerRow
@@ -71,12 +96,18 @@ import java.util.Date
 import java.util.Locale
 import java.util.UUID
 
+/** Defines the 3 main tabs shown at the top of the Work Travel Hub. */
 private enum class TravelTab(val label: String, val icon: ImageVector) {
     PER_DIEM_BONUS("Per Diem & Bonus", Icons.Default.AttachMoney),
     REFUNDABLE("Refundable", Icons.Default.ReceiptLong),
     VAULT("Travel Vault", Icons.Default.FlightTakeoff)
 }
 
+/**
+ * Main Work Travel Hub screen.
+ * Coordinates the top summary strip, 3-tab switcher, top-right Rates Editor button (`Tune` icon),
+ * tab-specific "+" floating action button, and all modal sheets/dialogs.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun TravelScreen(
@@ -85,6 +116,7 @@ fun TravelScreen(
     onSnapTravelReceipt: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
+    // Subscribe to live state from `TravelViewModel`; Compose redraws automatically when saved data changes.
     val uiState by viewModel.uiState.collectAsState()
     val config = uiState.travelPayConfig
     val summary = uiState.summary
@@ -94,6 +126,7 @@ fun TravelScreen(
     val selectedInfoType = uiState.selectedInfoType
     val filteredInfoRecords = uiState.filteredInfoRecords
 
+    // Build suggestion chip lists for Trip/Deployment Names and Yard #s across existing expenses & vault cards.
     val availableTripNames = remember(refundableExpenses, filteredInfoRecords) {
         (refundableExpenses.map { it.tripName.trim() } +
             filteredInfoRecords.mapNotNull { it.tripName?.trim() })
@@ -107,6 +140,7 @@ fun TravelScreen(
             .distinct()
     }
 
+    // Temporary on-screen UI state (active tab, open dialogs, active detail sheet IDs, status filter).
     var activeTab by remember { mutableStateOf(TravelTab.PER_DIEM_BONUS) }
     var showEditRatesDialog by remember { mutableStateOf(false) }
     var editingWeek by remember { mutableStateOf<TravelWeekEntity?>(null) }
@@ -142,6 +176,7 @@ fun TravelScreen(
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
+                // Top-right slider/tune button opens the default Travel Rates Editor dialog.
                 actions = {
                     IconButton(onClick = { showEditRatesDialog = true }) {
                         Icon(Icons.Default.Tune, contentDescription = "Edit Default Travel Rates")
@@ -183,7 +218,7 @@ fun TravelScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Top Travel Summary Strip
+            // Top Travel Summary Strip: side-by-side (`Row`) totals for Active Extra Pay vs Pending Refunds.
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -269,6 +304,9 @@ fun TravelScreen(
                         onAdjustDays = { week, delta ->
                             viewModel.onEvent(TravelUiEvent.AdjustWeekDaysOut(week, delta))
                         },
+                        onToggleAutoIncrement = { week ->
+                            viewModel.onEvent(TravelUiEvent.ToggleWeekAutoIncrement(week))
+                        },
                         onToggleCatSupport = { week ->
                             viewModel.onEvent(TravelUiEvent.ToggleWeekCatSupport(week))
                         },
@@ -322,6 +360,8 @@ fun TravelScreen(
                         onBatchMarkReimbursedClick = { tripName, count, totalAmount ->
                             batchReimbursingTarget = Triple(tripName, count, totalAmount)
                         },
+                        // Builds a comma-separated (CSV) expense report for the chosen trip (or all trips)
+                        // and opens Android's native Share sheet so you can email, text, or save it.
                         onExportTripSummary = { selectedTrip ->
                             val exportList = refundableExpenses.filter { exp ->
                                 selectedTrip == null || exp.tripName.trim().ifBlank { "Work Trip" }.equals(selectedTrip, ignoreCase = true)
@@ -401,6 +441,7 @@ fun TravelScreen(
         }
     }
 
+    // --- Modal dialogs and bottom sheets triggered by buttons/cards above ---
     if (showEditRatesDialog) {
         TravelRatesConfigDialog(
             initial = config,
@@ -427,7 +468,7 @@ fun TravelScreen(
             defaultConfig = config,
             paycheckConfig = uiState.paycheckConfig,
             onDismiss = { showNewWeekDialog = false },
-            onSave = { startDate, daysOut, perDiemRate, bonusRate, bonusMode, targetDays, bonusOverride, includeInCheck, isPaidOut, notes, isCatSupport ->
+            onSave = { startDate, daysOut, perDiemRate, bonusRate, bonusMode, targetDays, bonusOverride, includeInCheck, isPaidOut, notes, isCatSupport, autoIncrementDays, tripStartDate ->
                 viewModel.onEvent(
                     TravelUiEvent.SaveTravelWeek(
                         id = editingWeek?.id,
@@ -441,7 +482,9 @@ fun TravelScreen(
                         isIncludedInPaycheck = includeInCheck,
                         isPaidOut = isPaidOut,
                         notes = notes,
-                        isCatSupport = isCatSupport
+                        isCatSupport = isCatSupport,
+                        autoIncrementDays = autoIncrementDays,
+                        tripStartDate = tripStartDate
                     )
                 )
                 showNewWeekDialog = false
@@ -477,6 +520,7 @@ fun TravelScreen(
         )
     }
 
+    // Look up the live expense by ID so edits inside the bottom sheet update the sheet immediately.
     val inspectingExpense = remember(inspectingExpenseId, refundableExpenses) {
         inspectingExpenseId?.let { id -> refundableExpenses.firstOrNull { it.id == id } }
     }
@@ -570,6 +614,7 @@ fun TravelScreen(
         )
     }
 
+    // Confirmation popup when marking a single expense Reimbursed: lets you credit your Cash Buffer or just update status.
     reimbursingExpense?.let { expense ->
         AlertDialog(
             onDismissRequest = { reimbursingExpense = null },
@@ -616,6 +661,7 @@ fun TravelScreen(
         )
     }
 
+    // Confirmation popup for Batch Reimburse: settles all open expenses in the chosen trip at once.
     batchReimbursingTarget?.let { (tripName, count, totalAmount) ->
         val scopeLabel = tripName ?: "all open work trips"
         AlertDialog(
@@ -663,6 +709,7 @@ fun TravelScreen(
         )
     }
 
+    // Look up the selected Travel Vault card by ID and open `TravelVaultRecordDetailSheet` with its matching receipts.
     val inspectingVaultRecord = remember(inspectingVaultRecordId, filteredInfoRecords) {
         inspectingVaultRecordId?.let { id -> filteredInfoRecords.firstOrNull { it.id == id } }
     }
@@ -713,18 +760,25 @@ fun TravelScreen(
     }
 }
 
+/**
+ * Tab 1 ("Per Diem & Bonus"):
+ * Displays the current Active Work Pay Period banner, active `TravelWeekCard` items, and
+ * collapsible archived `Pay Period History` groups for ended pay periods or paid-out weeks.
+ */
 @Composable
 private fun PerDiemBonusTab(
     config: TravelPayConfig,
     schedulePartition: TravelSchedulePartition,
     currencyFormat: NumberFormat,
     onAdjustDays: (TravelWeekEntity, Int) -> Unit,
+    onToggleAutoIncrement: (TravelWeekEntity) -> Unit,
     onToggleCatSupport: (TravelWeekEntity) -> Unit,
     onEditWeek: (TravelWeekEntity) -> Unit,
     onToggleIncluded: (TravelWeekEntity) -> Unit,
     onTogglePaidOut: (TravelWeekEntity) -> Unit,
     onDeleteWeek: (TravelWeekEntity) -> Unit
 ) {
+    // Remembers which archived pay period cards are expanded/collapsed (keyed by period start day).
     val expandedHistoryPeriods = remember { mutableStateMapOf<Long, Boolean>() }
 
     LazyColumn(
@@ -818,6 +872,7 @@ private fun PerDiemBonusTab(
                     config = config,
                     currencyFormat = currencyFormat,
                     onAdjustDays = onAdjustDays,
+                    onToggleAutoIncrement = onToggleAutoIncrement,
                     onToggleCatSupport = onToggleCatSupport,
                     onEditWeek = onEditWeek,
                     onToggleIncluded = onToggleIncluded,
@@ -852,6 +907,7 @@ private fun PerDiemBonusTab(
                 }
             }
 
+            // Expand the most recent archived pay period (`index == 0`) by default, keeping older ones collapsed.
             schedulePartition.historyGroups.forEachIndexed { index, group ->
                 val isExpanded = expandedHistoryPeriods[group.periodStartEpochDay] ?: (index == 0)
                 item(key = "hist_${group.periodStartEpochDay}") {
@@ -921,6 +977,7 @@ private fun PerDiemBonusTab(
                             config = config,
                             currencyFormat = currencyFormat,
                             onAdjustDays = onAdjustDays,
+                            onToggleAutoIncrement = onToggleAutoIncrement,
                             onToggleCatSupport = onToggleCatSupport,
                             onEditWeek = onEditWeek,
                             onToggleIncluded = onToggleIncluded,
@@ -934,12 +991,20 @@ private fun PerDiemBonusTab(
     }
 }
 
+/**
+ * Card for a single logged travel week (`item`).
+ * Lets you:
+ * - Toggle strictly this week between Business Support and CAT Support bonus rates.
+ * - Tap `-` / `+` on Days Out (0 to 7) and watch Per Diem & Weekly Bonus progress bars grow live.
+ * - Toggle "In Paycheck" or "Mark Paid", open the full "Edit Bonus" dialog, or delete the week.
+ */
 @Composable
 private fun TravelWeekCard(
     item: TravelWeekBreakdown,
     config: TravelPayConfig,
     currencyFormat: NumberFormat,
     onAdjustDays: (TravelWeekEntity, Int) -> Unit,
+    onToggleAutoIncrement: (TravelWeekEntity) -> Unit,
     onToggleCatSupport: (TravelWeekEntity) -> Unit,
     onEditWeek: (TravelWeekEntity) -> Unit,
     onToggleIncluded: (TravelWeekEntity) -> Unit,
@@ -948,6 +1013,7 @@ private fun TravelWeekCard(
 ) {
     val week = item.week
     val tierLabel = if (week.isCatSupport) "CAT Support" else "Business Support"
+    // Convert earned dollars vs weekly maximum into 0.0..1.0 ratios for the two progress bars.
     val perDiemFraction = if (item.perDiemMaxForWeek > 0.0) {
         (item.perDiemTotal / item.perDiemMaxForWeek).toFloat().coerceIn(0f, 1f)
     } else 0f
@@ -1031,19 +1097,31 @@ private fun TravelWeekCard(
                 }
             }
 
+            // Stepper row: tapping - / + adjusts Days Out (0..7) and grows Per Diem & Bonus bars.
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text("Days Out This Week", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                    Text("Days Out This Week", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.SemiBold)
+                    if (week.autoIncrementDays && !week.isPaidOut) {
+                        val startFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+                        val dayOneText = week.tripStartEpochDay?.let { LocalDate.ofEpochDay(it).format(startFmt) }
+                        Text(
+                            text = if (dayOneText != null) "Auto +1/day (Day 1: $dayOneText)" else "Auto +1/day active",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
+                }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     OutlinedIconButton(
                         onClick = { onAdjustDays(week, -1) },
-                        enabled = week.daysOut > 0,
+                        enabled = item.clampedDaysOut > 0,
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(Icons.Default.Remove, contentDescription = "Decrease days out", modifier = Modifier.size(16.dp))
@@ -1054,7 +1132,7 @@ private fun TravelWeekCard(
                     )
                     OutlinedIconButton(
                         onClick = { onAdjustDays(week, 1) },
-                        enabled = week.daysOut < 7,
+                        enabled = item.clampedDaysOut < 7,
                         modifier = Modifier.size(32.dp)
                     ) {
                         Icon(Icons.Default.Add, contentDescription = "Increase days out", modifier = Modifier.size(16.dp))
@@ -1146,6 +1224,16 @@ private fun TravelWeekCard(
                     onClick = { onTogglePaidOut(week) },
                     label = { Text(if (week.isPaidOut) "Paid Out" else "Mark Paid") }
                 )
+                if (!week.isPaidOut) {
+                    FilterChip(
+                        selected = week.autoIncrementDays,
+                        onClick = { onToggleAutoIncrement(week) },
+                        label = { Text("Auto +1/day") },
+                        leadingIcon = if (week.autoIncrementDays) {
+                            { Icon(Icons.Default.Autorenew, contentDescription = null, modifier = Modifier.size(15.dp)) }
+                        } else null
+                    )
+                }
                 OutlinedButton(
                     onClick = { onEditWeek(week) },
                     contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)
@@ -1162,6 +1250,14 @@ private fun TravelWeekCard(
     }
 }
 
+/**
+ * Tab 2 ("Refundable"):
+ * Tracks work expenses awaiting reimbursement. Includes:
+ * - Reimbursement Tracker summary card (Pending / Submitted / Reimbursed + Snap Travel Receipt button).
+ * - Quick Batch Reconcile card (submit, reimburse, or share a CSV summary for a selected trip).
+ * - Instant Sync banner for work-tagged bank transactions not yet assigned to a trip container.
+ * - Status filter chips and detailed expense cards showing receipt, bank-link, and Yard # badges.
+ */
 @Composable
 private fun RefundableExpensesTab(
     expenses: List<RefundableExpenseEntity>,
@@ -1564,6 +1660,7 @@ private fun RefundableExpensesTab(
                 }
                 val linkedTx = linkedTransactionsByExpenseId[expense.id]
                 val effectiveReceiptUri = expense.receiptImageUri ?: linkedTx?.receiptImageUri
+                // How many whole days this expense has been waiting (86,400,000 ms = 1 day).
                 val daysWaiting = ((System.currentTimeMillis() - expense.expenseDateMillis) / 86_400_000L).coerceAtLeast(0L)
 
                 Card(
@@ -1727,6 +1824,7 @@ private fun RefundableExpensesTab(
     }
 }
 
+/** Small rounded stat tile used inside the Reimbursement Tracker card for Pending, Submitted, and Reimbursed totals. */
 @Composable
 private fun ReimbursementMiniStat(
     label: String,
@@ -1763,10 +1861,21 @@ private fun ReimbursementMiniStat(
     }
 }
 
+// Preset categories shown as filter chips when adding or editing a travel receipt. Safe to customize.
 private val TRAVEL_RECEIPT_CATEGORIES = listOf(
     "Gas", "Airfare", "Laundry", "Hotel", "Rental Car", "Meals", "Mileage", "Supplies", "Work Travel"
 )
 
+/**
+ * Full-featured detail bottom sheet for a single `RefundableExpenseEntity` (`expense`).
+ * Supports:
+ * - Bidirectional editing (`Edit Receipt & Yard #`): changing Merchant, Amount, Category, Date,
+ *   Deployment/Trip Name, Yard #, Conf #, Ticket #, or Notes updates both the travel expense AND
+ *   any linked bank transaction so neither falls out of sync.
+ * - Camera / Gallery receipt photo capture, OCR scanning, and full-screen tap-to-zoom preview.
+ * - Itemized receipt line items (stored on the linked bank transaction).
+ * - Linking an existing bank debit or recording a new bank transaction without breaking Cash Buffer.
+ */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TravelExpenseDetailSheet(
@@ -1810,6 +1919,7 @@ private fun TravelExpenseDetailSheet(
     var showLinkTxDialog by remember { mutableStateOf(false) }
     var showAddItemDialog by remember { mutableStateOf(false) }
     var editingReceiptItem by remember { mutableStateOf<ReceiptItem?>(null) }
+    // Keep editable field drafts in sync with `expense` whenever a different expense opens or an update arrives.
     var showEditDetails by remember(expense.id) { mutableStateOf(false) }
     var editMerchant by remember(expense.id, expense.merchant) { mutableStateOf(expense.merchant) }
     var editAmountText by remember(expense.id, expense.amount) {
@@ -1826,8 +1936,10 @@ private fun TravelExpenseDetailSheet(
     var editNotes by remember(expense.id, expense.notes) { mutableStateOf(expense.notes.orEmpty()) }
     var tempCameraUri by remember { mutableStateOf<String?>(null) }
 
+    // Prefer the photo URI on the travel expense, falling back to the linked bank transaction's receipt photo.
     val effectiveReceiptUri = expense.receiptImageUri ?: linkedTransaction?.receiptImageUri
 
+    // Android activity launchers that handle Camera photo capture and Gallery image selection safely.
     val cameraLauncher = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { success ->
         val savedUri = tempCameraUri
         if (success && savedUri != null) {
@@ -1935,6 +2047,7 @@ private fun TravelExpenseDetailSheet(
                 )
             }
 
+            // Inline bidirectional edit form: saving pushes changes to both this expense AND its linked bank transaction.
             if (showEditDetails) {
                 val parsedEditAmount = editAmountText.toDoubleOrNull()
                 val categoryOptions = remember(editCategory) {
@@ -2402,6 +2515,7 @@ private fun TravelExpenseDetailSheet(
         }
     }
 
+    // Full-screen black lightbox overlay shown when tapping the receipt thumbnail; tap anywhere to close.
     if (showZoomImage && !effectiveReceiptUri.isNullOrBlank()) {
         Dialog(
             onDismissRequest = { showZoomImage = false },
@@ -2432,6 +2546,7 @@ private fun TravelExpenseDetailSheet(
         }
     }
 
+    // Picker popup listing up to 40 recent unlinked bank debits that can be tied to this travel expense.
     if (showLinkTxDialog) {
         AlertDialog(
             onDismissRequest = { showLinkTxDialog = false },
@@ -2508,6 +2623,12 @@ private fun TravelExpenseDetailSheet(
     }
 }
 
+/**
+ * Tab 3 ("Travel Vault"):
+ * Searchable wallet of flights, hotels, car rentals, loyalty/KTN IDs, and Yard # deployments.
+ * Pinned cards appear on the Home dashboard widget; tapping any card opens
+ * `TravelVaultRecordDetailSheet` with copyable booking codes and receipt-backed deployment expenses.
+ */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TravelInfoVaultTab(
@@ -2730,6 +2851,7 @@ private fun TravelInfoVaultTab(
     }
 }
 
+/** Reusable row showing a label + bold value + one-tap "Copy" button (shared with `TravelVaultRecordSheet.kt`). */
 @Composable
 internal fun CopyableFieldRow(
     label: String,
@@ -2764,6 +2886,12 @@ internal fun CopyableFieldRow(
     }
 }
 
+/**
+ * Top-right Travel Rates Editor dialog (opened from the Tune/sliders icon in the TopAppBar).
+ * Sets default Daily Per Diem, Business Support Weekly Bonus, CAT Support Weekly Bonus,
+ * the weekly bonus growth formula (prorated by days out vs flat), full-bonus target days (1–7),
+ * and whether active travel weeks should be included in next paycheck calculations.
+ */
 @Composable
 private fun TravelRatesConfigDialog(
     initial: TravelPayConfig,
@@ -2874,6 +3002,11 @@ private fun TravelRatesConfigDialog(
     )
 }
 
+/**
+ * Dialog to log a new travel week or edit an existing week's start date, Support Tier (Business vs CAT),
+ * Days Out (0–7), per diem rate, weekly bonus rate, growth formula, optional custom bonus override,
+ * trip notes, and In Paycheck / Already Paid Out switches.
+ */
 @Composable
 private fun TravelWeekEditorDialog(
     initialWeek: TravelWeekEntity?,
@@ -2891,16 +3024,31 @@ private fun TravelWeekEditorDialog(
         includeInPaycheck: Boolean,
         isPaidOut: Boolean,
         notes: String?,
-        isCatSupport: Boolean
+        isCatSupport: Boolean,
+        autoIncrementDays: Boolean,
+        tripStartDate: LocalDate?
     ) -> Unit
 ) {
-    val defaultStart = PaycheckCalculator.defaultTravelWeekStart(paycheckConfig)
+    val today = remember { LocalDate.now() }
+    val defaultStart = PaycheckCalculator.defaultTravelWeekStart(paycheckConfig, today)
     var weekStartDate by remember {
         mutableStateOf(
             initialWeek?.let { LocalDate.ofEpochDay(it.weekStartEpochDay) } ?: defaultStart
         )
     }
-    var daysOut by remember { mutableStateOf(initialWeek?.daysOut ?: 5) }
+    var autoIncrementDays by remember {
+        mutableStateOf(initialWeek?.autoIncrementDays ?: true)
+    }
+    var tripStartDate by remember {
+        mutableStateOf(
+            initialWeek?.tripStartEpochDay?.let { LocalDate.ofEpochDay(it) } ?: today
+        )
+    }
+    var daysOut by remember {
+        mutableStateOf(
+            if (initialWeek != null) TravelCalculator.resolveEffectiveDaysOut(initialWeek, today) else 1
+        )
+    }
     var isCatSupport by remember { mutableStateOf(initialWeek?.isCatSupport ?: false) }
     var perDiemText by remember { mutableStateOf((initialWeek?.perDiemDailyRate ?: defaultConfig.dailyPerDiemRate).toString()) }
     var bonusRateText by remember {
@@ -2934,14 +3082,27 @@ private fun TravelWeekEditorDialog(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    IconButton(onClick = { weekStartDate = weekStartDate.minusWeeks(1) }) {
+                    IconButton(onClick = {
+                        val nextWeek = weekStartDate.minusWeeks(1)
+                        weekStartDate = nextWeek
+                        if (initialWeek == null && nextWeek.plusDays(6).isBefore(today)) {
+                            autoIncrementDays = false
+                        }
+                    }) {
                         Icon(Icons.Default.ChevronLeft, contentDescription = "Previous week")
                     }
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Text("Week of ${weekStartDate.format(dtf)}", fontWeight = FontWeight.Bold)
                         Text("Ends ${weekStartDate.plusDays(6).format(dtf)}", style = MaterialTheme.typography.labelSmall)
                     }
-                    IconButton(onClick = { weekStartDate = weekStartDate.plusWeeks(1) }) {
+                    IconButton(onClick = {
+                        val nextWeek = weekStartDate.plusWeeks(1)
+                        weekStartDate = nextWeek
+                        if (initialWeek == null && !nextWeek.plusDays(6).isBefore(today) && !autoIncrementDays) {
+                            autoIncrementDays = true
+                            tripStartDate = if (!today.isBefore(nextWeek)) today else nextWeek
+                        }
+                    }) {
                         Icon(Icons.Default.ChevronRight, contentDescription = "Next week")
                     }
                 }
@@ -2972,17 +3133,103 @@ private fun TravelWeekEditorDialog(
                     }
                 }
 
+                val previewDaysOut = if (autoIncrementDays && !isPaidOut) {
+                    if (today.isBefore(tripStartDate)) 0
+                    else ((today.toEpochDay() - tripStartDate.toEpochDay()) + 1L).coerceIn(1L, 7L).toInt()
+                } else {
+                    daysOut
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Days Out ($daysOut / 7)", fontWeight = FontWeight.SemiBold)
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text("Auto-increment (+1 day/day)", style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            text = if (autoIncrementDays) "Starts at 1 day out & grows +1 daily for per diem & bonus"
+                            else "Manual day count (tapping -/+ locks count)",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    Switch(
+                        checked = autoIncrementDays,
+                        onCheckedChange = { enabled ->
+                            autoIncrementDays = enabled
+                            if (enabled) {
+                                if (initialWeek != null && initialWeek.tripStartEpochDay == null) {
+                                    tripStartDate = today.minusDays((maxOf(1, daysOut) - 1).toLong())
+                                } else if (today.isBefore(tripStartDate.minusDays(6))) {
+                                    tripStartDate = today
+                                }
+                            }
+                        }
+                    )
+                }
+
+                if (autoIncrementDays) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("Day 1 Start Date", fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.bodySmall)
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            OutlinedIconButton(
+                                onClick = { tripStartDate = tripStartDate.minusDays(1) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.ChevronLeft, contentDescription = "Earlier start", modifier = Modifier.size(16.dp))
+                            }
+                            Text(
+                                text = tripStartDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.US)),
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                            OutlinedIconButton(
+                                onClick = { tripStartDate = tripStartDate.plusDays(1) },
+                                modifier = Modifier.size(30.dp)
+                            ) {
+                                Icon(Icons.Default.ChevronRight, contentDescription = "Later start", modifier = Modifier.size(16.dp))
+                            }
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = if (autoIncrementDays && !isPaidOut) "Days Out (Auto: $previewDaysOut / 7)" else "Days Out ($daysOut / 7)",
+                        fontWeight = FontWeight.SemiBold
+                    )
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                        OutlinedIconButton(onClick = { daysOut = (daysOut - 1).coerceIn(0, 7) }, enabled = daysOut > 0, modifier = Modifier.size(32.dp)) {
+                        OutlinedIconButton(
+                            onClick = {
+                                val next = (previewDaysOut - 1).coerceIn(0, 7)
+                                daysOut = next
+                                autoIncrementDays = false
+                            },
+                            enabled = previewDaysOut > 0,
+                            modifier = Modifier.size(32.dp)
+                        ) {
                             Icon(Icons.Default.Remove, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
-                        OutlinedIconButton(onClick = { daysOut = (daysOut + 1).coerceIn(0, 7) }, enabled = daysOut < 7, modifier = Modifier.size(32.dp)) {
+                        OutlinedIconButton(
+                            onClick = {
+                                val next = (previewDaysOut + 1).coerceIn(0, 7)
+                                daysOut = next
+                                autoIncrementDays = false
+                            },
+                            enabled = previewDaysOut < 7,
+                            modifier = Modifier.size(32.dp)
+                        ) {
                             Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
                         }
                     }
@@ -3055,9 +3302,15 @@ private fun TravelWeekEditorDialog(
         },
         confirmButton = {
             Button(onClick = {
+                val effectiveDays = if (autoIncrementDays && !isPaidOut) {
+                    if (today.isBefore(tripStartDate)) 0
+                    else ((today.toEpochDay() - tripStartDate.toEpochDay()) + 1L).coerceIn(1L, 7L).toInt()
+                } else {
+                    daysOut
+                }
                 onSave(
                     weekStartDate,
-                    daysOut,
+                    effectiveDays,
                     perDiemText.toDoubleOrNull() ?: defaultConfig.dailyPerDiemRate,
                     bonusRateText.toDoubleOrNull() ?: defaultConfig.bonusRateFor(isCatSupport),
                     bonusMode,
@@ -3066,7 +3319,9 @@ private fun TravelWeekEditorDialog(
                     includeInPaycheck,
                     isPaidOut,
                     notesText.trim().ifBlank { null },
-                    isCatSupport
+                    isCatSupport,
+                    autoIncrementDays,
+                    if (autoIncrementDays) tripStartDate else null
                 )
             }) { Text("Save Week") }
         },
@@ -3076,6 +3331,12 @@ private fun TravelWeekEditorDialog(
     )
 }
 
+/**
+ * Dialog for adding a new refundable work expense.
+ * If you snap or pick a receipt photo before saving, `runOcrPrefill` reads the image and
+ * automatically fills in Merchant, Amount, Gas category (if fuel detected), and item count note.
+ * Toggle "Also record in Transactions" to keep your bank ledger & Cash Buffer in sync.
+ */
 @Composable
 private fun AddRefundableExpenseDialog(
     availableTripNames: List<String>,
@@ -3143,8 +3404,28 @@ private fun AddRefundableExpenseDialog(
         }
     }
 
-    val categories = remember {
+    var customExpenseCategories by remember { mutableStateOf(emptyList<String>()) }
+    var showAddCategoryDialog by remember { mutableStateOf(false) }
+    val baseCategories = remember {
         listOf("Gas", "Airfare", "Laundry", "Hotel", "Rental Car", "Meals", "Mileage", "Supplies", "Work Travel")
+    }
+    val categories = remember(customExpenseCategories) {
+        (baseCategories + customExpenseCategories).distinct()
+    }
+
+    if (showAddCategoryDialog) {
+        AddCustomCategoryDialog(
+            existingCategoryNames = categories,
+            showDiscretionarySwitch = false,
+            onDismiss = { showAddCategoryDialog = false },
+            onConfirm = { newName, _, _ ->
+                if (categories.none { it.equals(newName, ignoreCase = true) }) {
+                    customExpenseCategories = customExpenseCategories + newName
+                }
+                category = newName
+                showAddCategoryDialog = false
+            }
+        )
     }
 
     AlertDialog(
@@ -3181,6 +3462,10 @@ private fun AddRefundableExpenseDialog(
                             label = { Text(cat) }
                         )
                     }
+                    AssistChip(
+                        onClick = { showAddCategoryDialog = true },
+                        label = { Text("+ Custom") }
+                    )
                 }
                 OutlinedTextField(
                     value = tripName,
@@ -3337,6 +3622,11 @@ private fun AddRefundableExpenseDialog(
     )
 }
 
+/**
+ * Dialog for creating or editing a Travel Vault record (Flight, Hotel, Car Rental, Loyalty ID, Other).
+ * Assigning a Deployment / Trip Name and Yard # here automatically links matching receipted expenses
+ * into this card's detail sheet.
+ */
 @Composable
 private fun TravelInfoEditorDialog(
     initial: TravelInfoRecordEntity?,
@@ -3511,12 +3801,17 @@ private fun TravelInfoEditorDialog(
     )
 }
 
+/** Copies `value` onto the Android clipboard and pops up a short `"<label> copied"` Toast message. */
 internal fun copyToClipboard(context: Context, label: String, value: String) {
     val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
     clipboard.setPrimaryClip(ClipData.newPlainText(label, value))
     Toast.makeText(context, "$label copied", Toast.LENGTH_SHORT).show()
 }
 
+/**
+ * Quick dialog shown when tapping "Track Receipt" on a work-tagged bank transaction that doesn't
+ * yet belong to a trip container—lets you assign its Deployment/Trip Name and optional Yard #.
+ */
 @Composable
 private fun TrackUnlinkedExpenseDialog(
     transaction: Transaction,
@@ -3603,6 +3898,10 @@ private fun TrackUnlinkedExpenseDialog(
     )
 }
 
+/**
+ * Formats whole-dollar amounts without `.00` (e.g. `$250` instead of `$250.00`) to keep compact
+ * chips and weekly rate badges tidy, while preserving cents whenever they are non-zero.
+ */
 private fun formatCompactCurrency(amount: Double): String {
     val abs = kotlin.math.abs(amount)
     val rounded = kotlin.math.round(abs)
