@@ -991,7 +991,11 @@ fun ReconcileCashBalanceDialog(
                                 style = MaterialTheme.typography.labelSmall
                             )
                             Text(
-                                text = "Income: +${currencyFormat.format(bufferState.postAnchorIncome)} • Spent: -${currencyFormat.format(bufferState.postAnchorSpending)}",
+                                text = "Income: +${currencyFormat.format(bufferState.postAnchorIncome)}",
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                            Text(
+                                text = "Bills/Debts: -${currencyFormat.format(bufferState.postAnchorObligations)} • Spend: -${currencyFormat.format(bufferState.postAnchorDiscretionarySpending)}",
                                 style = MaterialTheme.typography.labelSmall
                             )
                             Text(

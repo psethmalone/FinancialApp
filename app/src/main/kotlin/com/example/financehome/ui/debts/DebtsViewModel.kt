@@ -169,6 +169,14 @@ class DebtsViewModel @Inject constructor(
     private val customProjectedIncome = MutableStateFlow<Double?>(null)
     private val customProjectedFrequency = MutableStateFlow<PayFrequency?>(null)
 
+    init {
+        viewModelScope.launch {
+            billRepo.paycheckConfig.collect { pConfig ->
+                wageRepo.ensurePeriodRollover(pConfig)
+            }
+        }
+    }
+
     /**
      * Stream Group 1: Combines all saved bills, debts, per-cycle `BillOccurrenceEntity` records,
      * extra payoff budget, and preferred strategy (Snowball vs. Avalanche).
@@ -587,8 +595,15 @@ class DebtsViewModel @Inject constructor(
             is DebtsCashFlowUiEvent.EditBill -> editBillInternal(event)
             is DebtsCashFlowUiEvent.UpdateBill -> viewModelScope.launch { billRepo.updateBill(event.bill) }
             is DebtsCashFlowUiEvent.DeleteBill -> viewModelScope.launch { billRepo.deleteBill(event.bill) }
-            // Quick-toggle updates the BillOccurrenceEntity row in BillRepository without inserting a new transaction.
-            is DebtsCashFlowUiEvent.ToggleBillPaid -> viewModelScope.launch { billRepo.toggleBillPaid(event.bill, event.targetDate) }
+            // Quick-toggle updates the BillOccurrenceEntity AND syncs a linked ledger debit so Balance stays accurate.
+            is DebtsCashFlowUiEvent.ToggleBillPaid -> viewModelScope.launch {
+                com.example.financehome.data.repository.ObligationTransactionSyncHelper.toggleBillPaidWithLedger(
+                    bill = event.bill,
+                    targetDate = event.targetDate,
+                    billRepo = billRepo,
+                    transactionRepo = transactionRepo
+                )
+            }
             is DebtsCashFlowUiEvent.PayBill -> payBillInternal(
                 bill = event.bill,
                 targetDate = event.targetDate,

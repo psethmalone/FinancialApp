@@ -384,12 +384,13 @@ object WageCalculator {
         val estimatedDeductions = grossPay * deductionFraction
         val estimatedNetPay = maxOf(0.0, grossPay - estimatedDeductions)
 
-        // Only honor verifiedNetPay when caller explicitly allows it for this completed/current check.
+        // Only honor verifiedNetPay when caller explicitly allows it and verification date falls within/after this period start.
         val isVerifiedForPeriod = allowVerifiedPay &&
             wageConfig.isPaycheckVerified &&
             wageConfig.verifiedNetPay != null &&
             wageConfig.verifiedNetPay > 0.0 &&
-            (wageConfig.lastVerifiedEpochDay == null || wageConfig.lastVerifiedEpochDay >= startEpoch)
+            wageConfig.lastVerifiedEpochDay != null &&
+            wageConfig.lastVerifiedEpochDay >= startEpoch
         val effectiveTakeHome = if (isVerifiedForPeriod) {
             wageConfig.verifiedNetPay!!
         } else {

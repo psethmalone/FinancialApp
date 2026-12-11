@@ -44,6 +44,7 @@ import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.Debt
 import com.example.financehome.domain.MonthlyEventItem
 import com.example.financehome.domain.OutlookStatusLevel
+import com.example.financehome.domain.SafeToSpendAlertLevel
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
@@ -182,67 +183,117 @@ fun UnifiedMonthlyHeroCard(
                 }
             }
 
-            // Hero Metric: Projected End-of-Month Buffer + Tappable Cash Balance
-            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            // Hero Metric: Buffer per Paycheck (primary headline), plus Balance & End-of-Month Buffer
+            val compactHeroFmt = remember(currencyFormat) {
+                NumberFormat.getCurrencyInstance(Locale.US).apply { maximumFractionDigits = 0 }
+            }
+            val primaryBufferValue = if (outlook.monthOffset == 0) {
+                outlook.paycheckBufferRemaining
+            } else {
+                outlook.basePaycheckBuffer
+            }
+            val primaryBufferColor = when {
+                outlook.monthOffset > 0 && outlook.basePaycheckBuffer >= 0.0 -> MaterialTheme.colorScheme.onSurface
+                outlook.monthOffset > 0 -> ColorExpense
+                outlook.safeToSpendAlertLevel == SafeToSpendAlertLevel.DEFICIT_STOP -> ColorExpense
+                outlook.safeToSpendAlertLevel == SafeToSpendAlertLevel.LOW_WARNING -> ColorWarning
+                else -> ColorIncome
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(
                     text = if (outlook.monthOffset == 0) {
-                        "Projected End Buffer"
+                        "Buffer per Paycheck"
                     } else {
-                        "Projected End • ${outlook.selectedYearMonth.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.US))}"
+                        "Est. Buffer / Paycheck • ${outlook.selectedYearMonth.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.US))}"
                     },
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
                 Text(
-                    text = currencyFormat.format(outlook.projectedEndOfMonthBalance),
+                    text = currencyFormat.format(primaryBufferValue),
                     style = MaterialTheme.typography.headlineLarge.copy(
                         fontWeight = FontWeight.ExtraBold,
                         fontFeatureSettings = "tnum",
-                        color = if (outlook.projectedEndOfMonthBalance >= 0) MaterialTheme.colorScheme.onSurface else ColorExpense
+                        color = primaryBufferColor
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
 
-                // On the current month (`monthOffset == 0`), tapping Balance opens the Reconcile dialog;
-                // on future months, tapping Prior Rollover jumps to the full Cash Flow screen.
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(8.dp))
-                        .clickable {
-                            if (outlook.monthOffset == 0) onReconcileCashBalance() else onNavigateToCashFlow()
-                        }
-                        .padding(vertical = 2.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.AccountBalanceWallet,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(14.dp)
-                    )
-                    val bufferLabel = if (outlook.monthOffset == 0) "Balance" else "Prior Rollover"
+                if (outlook.monthOffset == 0) {
                     Text(
-                        text = "$bufferLabel: ${currencyFormat.format(outlook.currentAvailableBalance)}",
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                        text = "Base ${compactHeroFmt.format(outlook.basePaycheckBuffer)}/check • ${outlook.daysUntilPay}d until payday",
+                        style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                    if (outlook.monthOffset == 0) {
+                }
+
+                // Active Balance (Income - Obligations - Spending) left + End-of-Month Buffer pill right
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .clip(RoundedCornerShape(8.dp))
+                            .clickable {
+                                if (outlook.monthOffset == 0) onReconcileCashBalance() else onNavigateToCashFlow()
+                            }
+                            .padding(vertical = 2.dp)
+                    ) {
                         Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Edit balance",
+                            imageVector = Icons.Default.AccountBalanceWallet,
+                            contentDescription = null,
                             tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(13.dp)
+                            modifier = Modifier.size(14.dp)
                         )
-                    } else {
+                        val bufferLabel = if (outlook.monthOffset == 0) "Balance" else "Prior Rollover"
                         Text(
-                            text = "→",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.primary
+                            text = "$bufferLabel: ${currencyFormat.format(outlook.currentAvailableBalance)}",
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        if (outlook.monthOffset == 0) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Edit balance",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Surface(
+                        color = if (outlook.projectedEndOfMonthBalance >= 0.0) {
+                            MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
+                        } else {
+                            ColorExpense.copy(alpha = 0.14f)
+                        },
+                        shape = RoundedCornerShape(10.dp),
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .clickable { showScheduleSheet = true }
+                    ) {
+                        Text(
+                            text = "End Mo: ${compactHeroFmt.format(outlook.projectedEndOfMonthBalance)}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = if (outlook.projectedEndOfMonthBalance >= 0.0) ColorIncome else ColorExpense,
+                            maxLines = 1,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                         )
                     }
                 }
@@ -416,8 +467,6 @@ private fun MonthlySummaryMetricsRow(
     val settlementProgress = if (totalObligations > 0.0) {
         (settledObligations / totalObligations).toFloat().coerceIn(0f, 1f)
     } else 1f
-    val monthlyNet = outlook.estimatedMonthlyIncome - totalObligations
-    val isNetPositive = monthlyNet >= 0.0
     val travelExtraTotal = outlook.estimatedPerDiemIncome + outlook.estimatedTravelBonusIncome
     val refundsTotal = outlook.estimatedRefundsIncome
 
@@ -465,11 +514,10 @@ private fun MonthlySummaryMetricsRow(
                         overflow = TextOverflow.Ellipsis
                     )
                     val incomeSub = when {
-                        outlook.monthOffset == 0 &&
-                            outlook.expectedInflows < outlook.estimatedMonthlyIncome - 1.0 ->
-                            "${compactFormat.format(outlook.expectedInflows)} left"
+                        outlook.monthOffset == 0 ->
+                            "${compactFormat.format(outlook.expectedInflows)} left • +Bal"
                         outlook.payDaysCount > 0 ->
-                            "${outlook.payDaysCount} ${if (outlook.payDaysCount == 1) "check" else "checks"}"
+                            "${outlook.payDaysCount} ${if (outlook.payDaysCount == 1) "check" else "checks"} • 80h base"
                         else -> "This month"
                     }
                     Text(
@@ -535,31 +583,36 @@ private fun MonthlySummaryMetricsRow(
                     color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f)
                 )
 
-                // 3. Monthly Net (Full month Est. Income - Obligations)
+                // 3. End-of-Month Buffer (Remaining Income + Active Balance - Unpaid Obligations)
                 Column(
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable(onClick = onOpenBreakdown)
+                        .padding(vertical = 2.dp),
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     Text(
-                        text = "Monthly Net",
+                        text = "End Buffer",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(2.dp))
+                    val endBufferPositive = outlook.projectedEndOfMonthBalance >= 0.0
                     Text(
-                        text = "${if (isNetPositive) "+" else ""}${compactFormat.format(monthlyNet)}",
+                        text = compactFormat.format(outlook.projectedEndOfMonthBalance),
                         style = MaterialTheme.typography.titleSmall.copy(
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum"
                         ),
-                        color = if (isNetPositive) ColorIncome else ColorExpense,
+                        color = if (endBufferPositive) ColorIncome else ColorExpense,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                     Text(
-                        text = if (isNetPositive) "Surplus" else "Deficit",
+                        text = outlook.statusLevel.label,
                         style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
@@ -835,20 +888,33 @@ private fun MonthlyIncomeBreakdownCard(
                 )
             }
 
-            if (outlook.monthOffset == 0 && outlook.expectedInflows < outlook.estimatedMonthlyIncome - 0.5) {
+            if (outlook.monthOffset == 0) {
                 HorizontalDivider(color = ColorIncome.copy(alpha = 0.25f))
+                if (outlook.expectedInflows < outlook.estimatedMonthlyIncome - 0.5) {
+                    IncomeBreakdownLine(
+                        label = "Remaining Expected Inflows",
+                        amount = outlook.expectedInflows,
+                        currencyFormat = currencyFormat
+                    )
+                }
+                IncomeBreakdownLine(
+                    label = "Active Balance (Income − Bills − Spend)",
+                    amount = outlook.currentAvailableBalance,
+                    currencyFormat = currencyFormat,
+                    showPlus = false
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Text(
-                        text = "Remaining Expected Inflows",
+                        text = "Remaining Checks + Active Balance",
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
-                        text = "+${currencyFormat.format(outlook.expectedInflows)}",
+                        text = currencyFormat.format(outlook.expectedInflows + outlook.currentAvailableBalance),
                         style = MaterialTheme.typography.labelMedium.copy(
                             fontWeight = FontWeight.Bold,
                             fontFeatureSettings = "tnum"
@@ -866,7 +932,8 @@ private fun MonthlyIncomeBreakdownCard(
 private fun IncomeBreakdownLine(
     label: String,
     amount: Double,
-    currencyFormat: NumberFormat
+    currencyFormat: NumberFormat,
+    showPlus: Boolean = true
 ) {
     Row(
         modifier = Modifier.fillMaxWidth(),
@@ -884,7 +951,7 @@ private fun IncomeBreakdownLine(
                 .padding(end = 8.dp)
         )
         Text(
-            text = "+${currencyFormat.format(amount)}",
+            text = if (showPlus && amount >= 0.0) "+${currencyFormat.format(amount)}" else currencyFormat.format(amount),
             style = MaterialTheme.typography.bodySmall.copy(
                 fontWeight = FontWeight.SemiBold,
                 fontFeatureSettings = "tnum"

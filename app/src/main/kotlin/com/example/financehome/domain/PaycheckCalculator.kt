@@ -1685,32 +1685,28 @@ object PaycheckCalculator {
             }
 
             val wageTakeHome = when {
-                isActiveCycle -> {
-                    if (wageConfig.autoSyncPaycheckPlanner) {
-                        val isArrears = paycheckConfig.anchorWorkPeriodStartEpochDay != null
-                        val allowVerified = !isArrears || !currentDate.isBefore(period.endDate.minusDays(2))
-                        WageCalculator.calculateProjectedPeriodEstimate(
-                            period = period,
-                            allPunches = timePunches,
-                            wageConfig = wageConfig,
-                            frequency = paycheckConfig.frequency,
-                            allowVerifiedPay = allowVerified,
-                            allowManualHolidayOverrides = true
-                        ).effectiveTakeHomePay
+                !wageConfig.autoSyncPaycheckPlanner -> paycheckConfig.typicalTakeHomePay
+                else -> {
+                    // Every paycheck assumes standard weekly hours (40h/wk = 80h bi-weekly) and ONLY
+                    // increases above 40h/wk when time-clock punches for that period exceed 40h.
+                    val isArrears = paycheckConfig.anchorWorkPeriodStartEpochDay != null
+                    val allowVerified = if (isActiveCycle) {
+                        !isArrears || !currentDate.isBefore(period.endDate.minusDays(2))
                     } else {
-                        paycheckConfig.typicalTakeHomePay
+                        !isRemaining &&
+                            wageConfig.lastVerifiedEpochDay != null &&
+                            wageConfig.lastVerifiedEpochDay >= startEpoch &&
+                            wageConfig.lastVerifiedEpochDay <= effectivePayDate.plusDays(3).toEpochDay()
                     }
-                }
-                hasMeaningfulPunches && wageConfig.autoSyncPaycheckPlanner -> {
-                    val punchSummary = WageCalculator.summarizePeriodPunches(
+                    WageCalculator.calculateProjectedPeriodEstimate(
                         period = period,
-                        periodPunches = periodPunches,
+                        allPunches = timePunches,
                         wageConfig = wageConfig,
-                        isWeekly = isWeekly
-                    )
-                    maxOf(0.0, punchSummary.totalGrossPay * netFactor)
+                        frequency = paycheckConfig.frequency,
+                        allowVerifiedPay = allowVerified,
+                        allowManualHolidayOverrides = isActiveCycle
+                    ).effectiveTakeHomePay
                 }
-                else -> baselineTakeHome
             }
 
             // Full travel pay for this cycle (for monthly total) vs. unpaid travel pay (for remaining expected inflows).

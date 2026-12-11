@@ -533,6 +533,26 @@ class WageRepository @Inject constructor(
     }
 
     /**
+     * Automatically resets stale prior-period hours, holiday inputs, and paycheck verification
+     * the moment the calendar enters a newer work pay period (even before the next clock-out).
+     */
+    suspend fun ensurePeriodRollover(
+        paycheckConfig: PaycheckConfig,
+        currentDate: LocalDate = LocalDate.now()
+    ) {
+        val period = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, currentDate)
+        val cycleStartEpoch = period.startDate.toEpochDay()
+        val previousSyncedStart = prefs.getLong(KEY_LAST_SYNCED_PERIOD_START, -1L)
+        if (previousSyncedStart > 0L && cycleStartEpoch > previousSyncedStart) {
+            resetForNextPayPeriod()
+            persistActiveWageSnapshot()
+        }
+        if (previousSyncedStart != cycleStartEpoch) {
+            prefs.edit().putLong(KEY_LAST_SYNCED_PERIOD_START, cycleStartEpoch).apply()
+        }
+    }
+
+    /**
      * Aggregates completed shift hours from `time_punches` for the active work pay period
      * containing [referenceDate] and updates `week1Hours` / `week2Hours` in the wage configuration.
      */
@@ -549,13 +569,8 @@ class WageRepository @Inject constructor(
         val cycleEndEpoch = period.endDate.toEpochDay()
         if (cycleEndEpoch <= cycleStartEpoch) return
 
-        // If the pay period has advanced beyond the previously synced period, reset stale
-        // prior-period week hours, holiday bonuses, and paycheck verification first.
-        val previousSyncedStart = prefs.getLong(KEY_LAST_SYNCED_PERIOD_START, -1L)
-        if (previousSyncedStart > 0L && cycleStartEpoch > previousSyncedStart) {
-            resetForNextPayPeriod()
-        }
-        prefs.edit().putLong(KEY_LAST_SYNCED_PERIOD_START, cycleStartEpoch).apply()
+        // Reset prior-period week hours, holiday bonuses, and verification if the period advanced.
+        ensurePeriodRollover(paycheckConfig, referenceDate)
 
         val week1StartEpoch = period.week1Start.toEpochDay()
         val week1EndEpoch = period.week1End.toEpochDay()

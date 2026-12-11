@@ -495,6 +495,11 @@ class DashboardViewModel @Inject constructor(
             val remainingDebtsInOutlook = outlookResult.chronologicalEvents
                 .filter { !it.isPaid && it.originalDebt != null }
                 .sumOf { it.amount }
+            val perCheckBuffer = if (spendingBreakdown.fundedFromTakeHomePay != null) {
+                spendingBreakdown.perPaycheckSafeToSpend
+            } else {
+                breakdown.perPaycheckSafeToSpend
+            }
             val monthlyOutlook = DashboardMonthlyOutlook(
                 selectedYearMonth = outlookResult.targetYearMonth,
                 monthOffset = outlookResult.monthOffset,
@@ -521,7 +526,11 @@ class DashboardViewModel @Inject constructor(
                 unpaidMonthlyBills = monthlyGlimpse.unpaidBills,
                 unpaidMonthlyDebts = monthlyGlimpse.unpaidDebts,
                 totalObligations = monthlyGlimpse.totalObligations,
-                remainingDebts = remainingDebtsInOutlook
+                remainingDebts = remainingDebtsInOutlook,
+                paycheckBufferRemaining = safeToSpend.remainingSafeToSpend,
+                basePaycheckBuffer = perCheckBuffer,
+                safeToSpendAlertLevel = safeToSpend.alertLevel,
+                daysUntilPay = safeToSpend.daysUntilPay
             )
 
             // 4. Bills This Paycheck Sync:
@@ -709,9 +718,14 @@ class DashboardViewModel @Inject constructor(
             // Reconcile checking balance or switch which month the Hero card displays
             is DashboardUiEvent.UpdateCurrentCashBalance -> billRepo.updateCurrentCashBalance(event.balance)
             is DashboardUiEvent.SelectMonthOffset -> selectedMonthOffset.value = event.offset.coerceAtLeast(0)
-            // Mark bills/debts paid or record a custom debt payment + matching transaction log
+            // Mark bills/debts paid (syncing quick-marked bill payments into the transaction ledger so Balance updates)
             is DashboardUiEvent.ToggleBillPaid -> viewModelScope.launch {
-                billRepo.toggleBillPaid(event.bill, event.targetDate)
+                com.example.financehome.data.repository.ObligationTransactionSyncHelper.toggleBillPaidWithLedger(
+                    bill = event.bill,
+                    targetDate = event.targetDate,
+                    billRepo = billRepo,
+                    transactionRepo = transactionRepo
+                )
             }
             is DashboardUiEvent.ToggleDebtPaid -> viewModelScope.launch {
                 debtRepo.toggleDebtPaid(event.debt, event.targetDate)
@@ -1035,6 +1049,11 @@ class DashboardViewModel @Inject constructor(
         checkUpdatesIfDueInternal(forceOnStartup = true)
         refreshStockPricesInternal(forceRefresh = true)
         observeNewHoldingsForPrices()
+        viewModelScope.launch {
+            billRepo.paycheckConfig.collect { pConfig ->
+                wageRepo.ensurePeriodRollover(pConfig)
+            }
+        }
     }
 
     // Internal helper bundles used only inside this file to pass grouped flow outputs cleanly
@@ -1119,7 +1138,12 @@ data class DashboardMonthlyOutlook(
     val unpaidMonthlyBills: Double = 0.0,
     val unpaidMonthlyDebts: Double = 0.0,
     val totalObligations: Double = 0.0,
-    val remainingDebts: Double = 0.0
+    val remainingDebts: Double = 0.0,
+    val paycheckBufferRemaining: Double = 0.0,
+    val basePaycheckBuffer: Double = 0.0,
+    val safeToSpendAlertLevel: com.example.financehome.domain.SafeToSpendAlertLevel =
+        com.example.financehome.domain.SafeToSpendAlertLevel.HEALTHY,
+    val daysUntilPay: Long = 0L
 )
 
 /** Summary of bills and debt minimums due between the current payday and the following payday. */

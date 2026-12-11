@@ -21,6 +21,7 @@
  */
 package com.example.financehome.data.repository
 
+import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
@@ -263,6 +264,72 @@ object ObligationTransactionSyncHelper {
                 remainingLinkedDebits = remainingDebits,
                 currentDate = currentDate
             )
+        }
+    }
+
+    /**
+     * Toggles a bill's paid state for [targetDate] while keeping the live checking balance accurate:
+     * - Marking PAID inserts a linked `Bill: <name>` DEBIT transaction so active Balance subtracts
+     *   the paid obligation (`income - obligations - spending`).
+     * - Unmarking PAID removes a quick-marked manual transaction (`notes == QUICK_MARK_NOTE`) and
+     *   restores the active Balance, while leaving real bank notification transactions intact.
+     */
+    private const val QUICK_MARK_NOTE = "Quick-marked paid"
+
+    suspend fun toggleBillPaidWithLedger(
+        bill: Bill,
+        targetDate: LocalDate?,
+        billRepo: BillRepository,
+        transactionRepo: TransactionRepository,
+        currentDate: LocalDate = LocalDate.now()
+    ) {
+        val dueDate = targetDate ?: bill.getEffectiveNextDueDate(currentDate)
+        val existing = billRepo.getOccurrence(bill.id, dueDate)
+        val wasPaid = existing?.isPaid ?: bill.isPaidForDate(dueDate, currentDate)
+
+        if (!wasPaid) {
+            var createdTxId: String? = null
+            if (bill.amount > 0.0 && existing?.matchedTransactionId == null) {
+                val tx = Transaction(
+                    id = UUID.randomUUID().toString(),
+                    amount = bill.amount,
+                    merchant = "Bill: ${bill.name}",
+                    category = bill.category.trim().ifBlank { "Bills & Utilities" },
+                    type = TransactionType.DEBIT,
+                    source = TransactionSource.MANUAL,
+                    timestampMillis = System.currentTimeMillis(),
+                    rawNotificationText = null,
+                    notes = QUICK_MARK_NOTE,
+                    isDiscretionary = false,
+                    isSynced = false,
+                    noReceiptNeeded = true,
+                    linkedBillId = bill.id
+                )
+                transactionRepo.insertTransaction(tx)
+                createdTxId = tx.id
+            }
+            billRepo.markBillPaidForCycle(
+                bill = bill,
+                dueToSettle = dueDate,
+                currentDate = currentDate,
+                matchedTxId = createdTxId ?: existing?.matchedTransactionId,
+                paymentAmount = bill.amount
+            )
+        } else {
+            val linkedTx = existing?.matchedTransactionId?.let { txId ->
+                transactionRepo.getTransactionById(txId)
+            }
+            billRepo.unmarkBillPaid(
+                bill = bill,
+                dueToUnsettle = dueDate,
+                currentDate = currentDate
+            )
+            if (linkedTx != null &&
+                linkedTx.source == TransactionSource.MANUAL &&
+                linkedTx.notes == QUICK_MARK_NOTE
+            ) {
+                transactionRepo.deleteTransaction(linkedTx)
+            }
         }
     }
 

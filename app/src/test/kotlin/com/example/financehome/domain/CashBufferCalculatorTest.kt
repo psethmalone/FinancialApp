@@ -121,4 +121,25 @@ class CashBufferCalculatorTest {
         assertEquals(-150.0, below.projectedMonthEndBuffer, 0.001)
         assertEquals(BufferHealthLevel.BELOW_THRESHOLD, below.bufferHealth)
     }
+
+    @Test
+    fun balanceTracksIncomeMinusObligationsAndDiscretionarySpending() {
+        val anchorTime = 1_000_000L
+        val snapshot = CashBufferSnapshot(anchorBalance = 500.0, anchorTimestampMillis = anchorTime)
+        val txs = listOf(
+            makeTx("inc", 1600.0, TransactionType.CREDIT, 1_001_000L, merchant = "Payroll", category = "Income"),
+            makeTx("bill", 900.0, TransactionType.DEBIT, 1_002_000L, merchant = "Rent", category = "Housing")
+                .copy(isDiscretionary = false, linkedBillId = "b_rent"),
+            makeTx("spend", 120.0, TransactionType.DEBIT, 1_003_000L, merchant = "Groceries", category = "Groceries")
+        )
+
+        val state = CashBufferCalculator.calculateLiveBuffer(snapshot, txs)
+
+        assertEquals(1600.0, state.postAnchorIncome, 0.001)
+        assertEquals(900.0, state.postAnchorObligations, 0.001)
+        assertEquals(120.0, state.postAnchorDiscretionarySpending, 0.001)
+        assertEquals(1020.0, state.postAnchorSpending, 0.001)
+        // 500 + 1600 - 900 - 120 = 1080
+        assertEquals(1080.0, state.liveBalance, 0.001)
+    }
 }

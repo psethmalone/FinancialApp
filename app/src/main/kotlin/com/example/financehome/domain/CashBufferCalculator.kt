@@ -52,7 +52,9 @@ data class CashBufferSnapshot(
  * @property anchorBalance Starting reconciled bank balance.
  * @property anchorTimestampMillis Timestamp of that anchor balance.
  * @property postAnchorIncome New deposits/credits recorded AFTER the anchor timestamp.
- * @property postAnchorSpending New purchases/bills recorded AFTER the anchor timestamp.
+ * @property postAnchorSpending Total outflows (`postAnchorObligations + postAnchorDiscretionarySpending`) AFTER the anchor timestamp.
+ * @property postAnchorObligations Paid bills/debts and non-discretionary obligations AFTER the anchor timestamp.
+ * @property postAnchorDiscretionarySpending Discretionary spending debits AFTER the anchor timestamp.
  * @property netDeltaSinceAnchor `postAnchorIncome - postAnchorSpending`.
  * @property liveBalance Estimated real-time cash balance right now (`anchorBalance + netDeltaSinceAnchor`).
  * @property pendingMonthEndObligations Unpaid bills/debts still due before the end of the month.
@@ -66,6 +68,8 @@ data class LiveCashBufferState(
     val anchorTimestampMillis: Long = 0L,
     val postAnchorIncome: Double = 0.0,
     val postAnchorSpending: Double = 0.0,
+    val postAnchorObligations: Double = 0.0,
+    val postAnchorDiscretionarySpending: Double = 0.0,
     val netDeltaSinceAnchor: Double = 0.0,
     val liveBalance: Double = 0.0,
     val pendingMonthEndObligations: Double = 0.0,
@@ -120,7 +124,8 @@ object CashBufferCalculator {
         minimumThreshold: Double = 250.0
     ): LiveCashBufferState {
         var income = 0.0
-        var spending = 0.0
+        var obligations = 0.0
+        var discretionarySpending = 0.0
 
         for (tx in transactions) {
             // Only count transactions that happened AFTER the anchor snapshot was saved.
@@ -128,14 +133,24 @@ object CashBufferCalculator {
             // Skip internal transfers so shuffling money between accounts doesn't distort totals.
             if (tx.isInternalTransfer()) continue
 
-            // Add credits to income and debits to spending.
+            // Add credits to income, and separate debits into fixed obligations vs. discretionary spending.
             when (tx.type as TransactionType?) {
                 TransactionType.CREDIT -> income += tx.amount
-                TransactionType.DEBIT -> spending += tx.amount
+                TransactionType.DEBIT -> {
+                    val isObligation = !tx.linkedBillId.isNullOrBlank() ||
+                        !tx.linkedDebtId.isNullOrBlank() ||
+                        !tx.isDiscretionary
+                    if (isObligation) {
+                        obligations += tx.amount
+                    } else {
+                        discretionarySpending += tx.amount
+                    }
+                }
                 null -> Unit
             }
         }
 
+        val spending = obligations + discretionarySpending
         val netDelta = income - spending
         val liveBalance = snapshot.anchorBalance + netDelta
 
@@ -146,6 +161,8 @@ object CashBufferCalculator {
                 anchorTimestampMillis = snapshot.anchorTimestampMillis,
                 postAnchorIncome = income,
                 postAnchorSpending = spending,
+                postAnchorObligations = obligations,
+                postAnchorDiscretionarySpending = discretionarySpending,
                 netDeltaSinceAnchor = netDelta,
                 liveBalance = liveBalance
             ),

@@ -1515,6 +1515,87 @@ class PaycheckCalculatorTest {
         // Only bills in the spending cycle [Dec 10, Dec 24) are included.
         assertEquals(listOf("b_cycle"), fundedExplicit.obligationsInSpendingCycle.map { it.id })
     }
+
+    @Test
+    fun testCalculateMonthlyIncomeBreakdown_assumes80hPerPaycheckUnlessOvertimeOrTravelEarned() {
+        val today = LocalDate.of(2026, 12, 11)
+        val anchorPayDec10 = LocalDate.of(2026, 12, 10)
+        val workStartDec6 = LocalDate.of(2026, 12, 6)
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            typicalTakeHomePay = 1600.0,
+            anchorPayDateEpochDay = anchorPayDec10.toEpochDay(),
+            anchorWorkPeriodStartEpochDay = workStartDec6.toEpochDay()
+        )
+        val wageConfig = WageConfig(
+            hourlyWage = 25.0,
+            overtimeMultiplier = 1.5,
+            estimatedDeductionPercent = 20.0,
+            standardWeeklyHours = 40.0,
+            autoSyncPaycheckPlanner = true
+        )
+        // Partial 16h logged in Nov 22-Dec 5 (paid Dec 10) and 24h in Dec 6-19 (paid Dec 24)
+        // -> STILL assumes 80h ($1600 net) on BOTH checks ($3200 total for December).
+        val partialPriorPunch = TimePunchEntity(
+            shiftDate = "2026-12-01",
+            shiftDateEpochDay = LocalDate.of(2026, 12, 1).toEpochDay(),
+            netWorkedMillis = 16L * 3_600_000L
+        )
+        val partialActivePunch = TimePunchEntity(
+            shiftDate = "2026-12-07",
+            shiftDateEpochDay = LocalDate.of(2026, 12, 7).toEpochDay(),
+            netWorkedMillis = 24L * 3_600_000L
+        )
+        val unstartedTravel = TravelWeekEntity(
+            id = "tw-test",
+            weekStartEpochDay = workStartDec6.toEpochDay(),
+            weekLabel = "Dec 6 – Dec 12",
+            daysOut = 0,
+            perDiemDailyRate = 45.0,
+            weeklyBonusRate = 100.0,
+            bonusMode = TravelBonusMode.WEEKLY_PRORATED.name,
+            targetDaysForFullBonus = 7,
+            autoIncrementDays = false,
+            isIncludedInPaycheck = true
+        )
+
+        val baseMonth = PaycheckCalculator.calculateMonthlyIncomeBreakdown(
+            yearMonth = YearMonth.of(2026, 12),
+            paycheckConfig = config,
+            wageConfig = wageConfig,
+            timePunches = listOf(partialPriorPunch, partialActivePunch),
+            travelWeeks = listOf(unstartedTravel),
+            currentDate = today
+        )
+        assertEquals(2, baseMonth.payCycles.size)
+        assertEquals(3200.0, baseMonth.totalWages, 0.01)
+        assertEquals(0.0, baseMonth.totalTravelPerDiem, 0.01)
+        assertEquals(0.0, baseMonth.totalTravelBonus, 0.01)
+        assertEquals(3200.0, baseMonth.totalEstimatedIncome, 0.01)
+        // Only Dec 24 paycheck ($1600) remains unpaid on Dec 11
+        assertEquals(1600.0, baseMonth.remainingInflows, 0.01)
+
+        // Adding 6h overtime in Dec 6-19 (+$180 net) + active 2d travel (+$90 per diem + $28.57 bonus) adds ONLY those earned amounts
+        val otPunch = TimePunchEntity(
+            shiftDate = "2026-12-08",
+            shiftDateEpochDay = LocalDate.of(2026, 12, 8).toEpochDay(),
+            netWorkedMillis = 22L * 3_600_000L
+        )
+        val activeTravel = unstartedTravel.copy(daysOut = 2)
+        val otAndTravelMonth = PaycheckCalculator.calculateMonthlyIncomeBreakdown(
+            yearMonth = YearMonth.of(2026, 12),
+            paycheckConfig = config,
+            wageConfig = wageConfig,
+            timePunches = listOf(partialPriorPunch, partialActivePunch, otPunch),
+            travelWeeks = listOf(activeTravel),
+            currentDate = today
+        )
+        // Dec 10 = $1600 + Dec 24 = $1780 -> $3380 wages + $90 per diem + $28.57 bonus
+        assertEquals(3380.0, otAndTravelMonth.totalWages, 0.01)
+        assertEquals(90.0, otAndTravelMonth.totalTravelPerDiem, 0.01)
+        assertEquals(200.0 / 7.0, otAndTravelMonth.totalTravelBonus, 0.05)
+        assertEquals(3380.0 + 90.0 + (200.0 / 7.0), otAndTravelMonth.totalEstimatedIncome, 0.05)
+    }
 }
 
 

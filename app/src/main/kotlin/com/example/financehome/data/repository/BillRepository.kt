@@ -179,6 +179,10 @@ class BillRepository @Inject constructor(
     suspend fun getOccurrencesForBill(billId: String): Flow<List<BillOccurrenceEntity>> =
         billOccurrenceDao.getOccurrencesForBill(billId)
 
+    /** Returns the single [BillOccurrenceEntity] for [billId] on [targetDate], or `null` if none exists. */
+    suspend fun getOccurrence(billId: String, targetDate: LocalDate): BillOccurrenceEntity? =
+        billOccurrenceDao.getOccurrence(billId, targetDate.toEpochDay())
+
     /** Creates a new recurring [Bill] and inserts it into Room via `billDao.insertBill`. */
     suspend fun addBill(
         name: String,

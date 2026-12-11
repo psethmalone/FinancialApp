@@ -998,6 +998,34 @@ class UiStateEventsTest {
                 }
             }
             assertEquals(1200.0, afterLinkState.debts.first { it.id == debt.id }.currentBalance, 0.01)
+
+            // Toggling a bill paid updates Balance (income - obligations - spending) and toggling back restores it.
+            billRepo.updateCurrentCashBalance(2000.0, anchorTimestampMillis = System.currentTimeMillis())
+            kotlinx.coroutines.delay(15L)
+            billRepo.addBill("Electric", 150.0, 15, "Utilities")
+            val addedBill = withTimeout(20000) {
+                debtsVm.uiState.first { state -> state.bills.any { it.name == "Electric" } }
+                    .bills.first { it.name == "Electric" }
+            }
+            debtsVm.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(addedBill, today))
+            val afterBillPaid = withTimeout(20000) {
+                txVm.uiState.first { state ->
+                    state.transactions.any { it.linkedBillId == addedBill.id && it.amount == 150.0 }
+                }
+            }
+            assertTrue(afterBillPaid.transactions.any { it.linkedBillId == addedBill.id })
+            val paidBuffer = billRepo.getLiveCashBufferStateSync()
+            assertEquals(1850.0, paidBuffer.liveBalance, 0.01)
+            assertEquals(150.0, paidBuffer.postAnchorObligations, 0.01)
+
+            debtsVm.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(addedBill, today))
+            withTimeout(20000) {
+                txVm.uiState.first { state ->
+                    state.transactions.none { it.linkedBillId == addedBill.id }
+                }
+            }
+            val restoredBuffer = billRepo.getLiveCashBufferStateSync()
+            assertEquals(2000.0, restoredBuffer.liveBalance, 0.01)
         } finally {
             txCollector.cancel()
             debtsCollector.cancel()

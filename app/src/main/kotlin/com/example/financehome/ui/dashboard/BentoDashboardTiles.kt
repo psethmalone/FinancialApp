@@ -665,7 +665,7 @@ fun CashBufferBentoTile(
             overflow = TextOverflow.Ellipsis
         )
         Text(
-            text = "Net $sign${compactFormat.format(bufferState.netDeltaSinceAnchor)} • Tap to edit",
+            text = "End Mo ${compactFormat.format(bufferState.projectedMonthEndBuffer)} • Net $sign${compactFormat.format(bufferState.netDeltaSinceAnchor)}",
             style = MaterialTheme.typography.labelSmall,
             color = deltaColor,
             maxLines = 1,
