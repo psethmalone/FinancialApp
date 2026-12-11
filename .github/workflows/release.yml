@@ -34,7 +34,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.m2/repository/org/robolectric
-          key: ${{ runner.os }}-robolectric-${{ hashFiles('app/build.gradle.kts') }}
+          key: ${{ runner.os }}-robolectric-4.14.1-sdk34-v2
           restore-keys: |
             ${{ runner.os }}-robolectric-
 
@@ -42,6 +42,8 @@ jobs:
         run: chmod +x gradlew
 
       - name: Run Unit Tests
+        env:
+          ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2/
         run: |
           for attempt in 1 2 3; do
             if ./gradlew testDebugUnitTest --stacktrace; then

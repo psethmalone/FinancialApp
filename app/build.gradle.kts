@@ -14,8 +14,8 @@ android {
         applicationId = "com.financehome.app"
         minSdk = 24
         targetSdk = 36
-        versionCode = 62
-        versionName = "1.0.61"
+        versionCode = 63
+        versionName = "1.0.62"
     }
 
     signingConfigs {
@@ -60,6 +60,10 @@ android {
             isIncludeAndroidResources = true
             all {
                 it.maxHeapSize = "1536m"
+                System.getenv("ROBOLECTRIC_REPO_URL")?.takeIf { url -> url.isNotBlank() }?.let { repoUrl ->
+                    it.systemProperty("robolectric.dependency.repo.url", repoUrl)
+                    it.systemProperty("robolectric.dependency.repo.id", "maven-central-mirror")
+                }
             }
         }
     }
