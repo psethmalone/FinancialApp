@@ -37,6 +37,7 @@ import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.data.model.TravelWeekEntity
 import com.example.financehome.data.model.UnrecognizedNotification
 import com.example.financehome.data.repository.BillRepository
 import com.example.financehome.data.repository.DebtRepository
@@ -64,6 +65,7 @@ import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.domain.SpendingAlertConfig
 import com.example.financehome.domain.TravelCalculator
 import com.example.financehome.domain.TravelDashboardSummary
+import com.example.financehome.domain.TravelPayConfig
 import com.example.financehome.domain.WageCalculator
 import com.example.financehome.domain.WageConfig
 import com.example.financehome.domain.WageEstimate
@@ -243,15 +245,28 @@ class DebtsViewModel @Inject constructor(
             currentDate = currentDate,
             computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
         )
+        val isArrears = pConfig.anchorWorkPeriodStartEpochDay != null
+        val allowActiveVerified = !isArrears || !currentDate.isBefore(workPeriod.endDate.minusDays(2))
+        val projectedActiveWageEst = WageCalculator.calculateProjectedPeriodEstimate(
+            period = workPeriod,
+            allPunches = punches,
+            wageConfig = wConfig,
+            frequency = pConfig.frequency,
+            allowVerifiedPay = allowActiveVerified,
+            allowManualHolidayOverrides = true,
+            computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
+        )
         PayGroupSnapshot(
             paycheckConfig = pConfig,
             currentCashBalance = cashBalance,
             wageConfig = wConfig,
-            wageEstimate = WageCalculator.calculateEstimate(wConfig, pConfig.frequency),
+            wageEstimate = projectedActiveWageEst,
             baselineWageEstimate = WageCalculator.calculateBaselineEstimate(wConfig, pConfig.frequency),
             travelCompensation = travelComp,
             travelExtraIncomeIncluded = travelComp.totalExtraIncome,
             travelSummary = travelSum,
+            travelWeeks = travelPair.first,
+            travelPayConfig = travelPair.second,
             spendingAlertConfig = alertCfg,
             timePunches = punches,
             shiftHistoryGroups = shiftHistoryGroups,
@@ -328,8 +343,9 @@ class DebtsViewModel @Inject constructor(
             // Cash above the user's low-cushion safety threshold can help cover upcoming bills.
             val bufferCushion = (pay.currentCashBalance - pay.spendingAlertConfig.lowCushionThreshold)
                 .coerceAtLeast(0.0)
-            // Compute how much of this paycheck must be reserved for bills & debts vs. safe to spend.
-            val breakdown = PaycheckCalculator.calculateBreakdown(
+            // Compute upcoming check breakdown + resolve which paycheck actually funded the current
+            // spending window (Dec 10–Dec 23 funded by Nov 22–Dec 5 check when paid in arrears).
+            val rawBreakdown = PaycheckCalculator.calculateBreakdown(
                 bills = ob.bills,
                 debts = ob.debts,
                 config = pConfig,
@@ -343,9 +359,42 @@ class DebtsViewModel @Inject constructor(
                 wageEstimate = if (wConfig.autoSyncPaycheckPlanner) wageEst else null,
                 travelCompensation = pay.travelCompensation
             )
+            val fundedCheck = PaycheckCalculator.resolveCurrentFundedCheck(
+                bills = ob.bills,
+                debts = ob.debts,
+                paycheckConfig = pConfig,
+                wageConfig = wConfig,
+                timePunches = pay.timePunches,
+                travelWeeks = pay.travelWeeks,
+                travelPayConfig = pay.travelPayConfig,
+                occurrences = ob.occurrences,
+                currentDate = currentDate
+            )
+            val fundedObligations = fundedCheck.obligationsInSpendingCycle
+            val breakdown = rawBreakdown.copy(
+                fundedFromPayDate = fundedCheck.fundedPayDate,
+                fundedFromTakeHomePay = fundedCheck.fundedTakeHomePay,
+                activeWorkPeriodStart = fundedCheck.activeWorkPeriod.startDate,
+                activeWorkPeriodInclusiveEnd = fundedCheck.activeWorkPeriod.inclusiveEndDate,
+                obligationsDueInPeriod = if (fundedCheck.fundedTakeHomePay != null) fundedObligations else rawBreakdown.obligationsDueInPeriod,
+                windowObligationsTotal = if (fundedCheck.fundedTakeHomePay != null) fundedObligations.sumOf { it.amount } else rawBreakdown.windowObligationsTotal,
+                unpaidWindowObligationsTotal = if (fundedCheck.fundedTakeHomePay != null) fundedObligations.filter { !it.isPaid }.sumOf { it.amount } else rawBreakdown.unpaidWindowObligationsTotal
+            )
+            // When paid in arrears, Safe-to-Spend & Cycle Bills use the paycheck that already landed
+            // (fundedFromTakeHomePay) and obligations due before the upcoming check arrives.
+            val spendingBreakdown = if (fundedCheck.fundedTakeHomePay != null) {
+                val fundedSafe = fundedCheck.fundedTakeHomePay - breakdown.perPaycheckReserve
+                breakdown.copy(
+                    currentTakeHomePay = fundedCheck.fundedTakeHomePay,
+                    currentSafeToSpend = fundedSafe,
+                    perPaycheckSafeToSpend = fundedSafe
+                )
+            } else {
+                breakdown
+            }
 
-            // Filter transactions to the current pay cycle, excluding fixed bill/debt payments so
-            // bills aren't double-counted against discretionary Safe-to-Spend money.
+            // Filter transactions to the current check-to-check cycle, excluding fixed bill/debt payments
+            // so bills aren't double-counted against discretionary Safe-to-Spend money.
             val anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay)
             val payPeriodRange = DateRangeHelper.getPayPeriodRange(
                 anchorPayDate = anchorPayDate,
@@ -355,17 +404,18 @@ class DebtsViewModel @Inject constructor(
             val cycleStartMs = payPeriodRange.startDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
             val cycleEndMs = payPeriodRange.endDate.atStartOfDay(ZoneId.systemDefault()).toInstant().toEpochMilli()
             val paidOccurrenceTxIds = ob.occurrences.mapNotNull { it.matchedTransactionId }.toSet()
+            val debtsById = ob.debts.associateBy { it.id }
 
             val cycleTxs = allTxs.filter { it.timestampMillis in cycleStartMs until cycleEndMs }
             val discretionaryTxs = cycleTxs.filter { tx ->
                 !PaycheckCalculator.isFixedObligationTransaction(tx, ob.bills, ob.debts, paidOccurrenceTxIds)
             }
-            val debits = discretionaryTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
+            val debits = discretionaryTxs.filter { it.isQualifiedSpending(debtsById) }.sumOf { it.amount }
             val credits = discretionaryTxs.filter { it.type == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
             val spentThisCycle = maxOf(0.0, debits - credits)
 
             val safeToSpend = PaycheckCalculator.calculateSafeToSpendStatus(
-                breakdown = breakdown,
+                breakdown = spendingBreakdown,
                 config = pConfig,
                 spentThisCycle = spentThisCycle,
                 alertConfig = pay.spendingAlertConfig,
@@ -373,13 +423,14 @@ class DebtsViewModel @Inject constructor(
                 cycleStartDate = payPeriodRange.startDate,
                 nextPayDate = payPeriodRange.endDate,
                 currentCashBalance = pay.currentCashBalance,
+                unpaidCycleObligations = spendingBreakdown.unpaidWindowObligationsTotal,
                 availableBufferCushion = bufferCushion
             )
 
             val cycleSummary = PaycheckCalculator.calculateCycleFinancialSummary(
                 filterState = filterState,
                 paycheckConfig = pConfig,
-                breakdown = breakdown,
+                breakdown = spendingBreakdown,
                 alertConfig = pay.spendingAlertConfig,
                 bills = ob.bills,
                 debts = ob.debts,
@@ -520,7 +571,7 @@ class DebtsViewModel @Inject constructor(
             // Quick-toggle marks/unmarks the cycle status via DebtRepository without changing balance or creating a transaction.
             is DebtsCashFlowUiEvent.ToggleDebtPaid -> viewModelScope.launch { debtRepo.toggleDebtPaid(event.debt, event.targetDate) }
             is DebtsCashFlowUiEvent.EditDebt -> editDebtInternal(event)
-            is DebtsCashFlowUiEvent.PayDebt -> payDebtInternal(event.debt, event.paymentAmount, event.targetDate)
+            is DebtsCashFlowUiEvent.PayDebt -> payDebtInternal(event.debt, event.paymentAmount, event.targetDate, event.feeAmount)
             is DebtsCashFlowUiEvent.AddBill -> viewModelScope.launch {
                 billRepo.addBill(
                     name = event.name,
@@ -542,7 +593,8 @@ class DebtsViewModel @Inject constructor(
                 bill = event.bill,
                 targetDate = event.targetDate,
                 paymentAmount = event.paymentAmount,
-                updateRecurringAmount = event.updateRecurringAmount
+                updateRecurringAmount = event.updateRecurringAmount,
+                feeAmount = event.feeAmount
             )
             is DebtsCashFlowUiEvent.UpdatePaycheckConfig -> {
                 val previous = billRepo.paycheckConfig.value
@@ -787,12 +839,18 @@ class DebtsViewModel @Inject constructor(
      *    deletes or unlinks that transaction, `ObligationTransactionSyncHelper` uses `linkedDebtId`
      *    to call `debtRepo.revertDebtPayment` and cleanly restore the balance!
      */
-    private fun payDebtInternal(debt: Debt, paymentAmount: Double, targetDate: java.time.LocalDate? = null) {
+    private fun payDebtInternal(
+        debt: Debt,
+        paymentAmount: Double,
+        targetDate: java.time.LocalDate? = null,
+        feeAmount: Double = 0.0
+    ) {
         viewModelScope.launch {
             debtRepo.payDebt(debt.id, paymentAmount, targetDate = targetDate)
             val isExtra = paymentAmount > debt.minimumPayment
             val extraFormatted = String.format(Locale.US, "%.2f", paymentAmount - debt.minimumPayment)
             val note = if (isExtra) "Debt Payment ($${extraFormatted} extra)" else "Debt Minimum Payment"
+            val nowMillis = System.currentTimeMillis()
             transactionRepo.insertTransaction(
                 Transaction(
                     id = UUID.randomUUID().toString(),
@@ -801,7 +859,7 @@ class DebtsViewModel @Inject constructor(
                     category = "Debts",
                     type = TransactionType.DEBIT,
                     source = TransactionSource.MANUAL,
-                    timestampMillis = System.currentTimeMillis(),
+                    timestampMillis = nowMillis,
                     rawNotificationText = null,
                     notes = note,
                     isDiscretionary = false,
@@ -809,6 +867,13 @@ class DebtsViewModel @Inject constructor(
                     noReceiptNeeded = true,
                     linkedDebtId = debt.id
                 )
+            )
+            com.example.financehome.data.repository.ObligationTransactionSyncHelper.insertPaymentFeeTransaction(
+                transactionRepo = transactionRepo,
+                obligationName = debt.name,
+                principalAmount = paymentAmount,
+                feeAmount = feeAmount,
+                timestampMillis = nowMillis
             )
         }
     }
@@ -872,7 +937,8 @@ class DebtsViewModel @Inject constructor(
         bill: Bill,
         targetDate: LocalDate?,
         paymentAmount: Double?,
-        updateRecurringAmount: Boolean
+        updateRecurringAmount: Boolean,
+        feeAmount: Double = 0.0
     ) {
         viewModelScope.launch {
             val txId = UUID.randomUUID().toString()
@@ -896,6 +962,7 @@ class DebtsViewModel @Inject constructor(
             } else {
                 "Bill Payment: ${bill.name}"
             }
+            val nowMillis = System.currentTimeMillis()
             transactionRepo.insertTransaction(
                 Transaction(
                     id = txId,
@@ -904,7 +971,7 @@ class DebtsViewModel @Inject constructor(
                     category = bill.category.ifEmpty { "Bills" },
                     type = TransactionType.DEBIT,
                     source = TransactionSource.MANUAL,
-                    timestampMillis = System.currentTimeMillis(),
+                    timestampMillis = nowMillis,
                     rawNotificationText = null,
                     notes = varianceNote,
                     isDiscretionary = false,
@@ -912,6 +979,13 @@ class DebtsViewModel @Inject constructor(
                     noReceiptNeeded = true,
                     linkedBillId = bill.id
                 )
+            )
+            com.example.financehome.data.repository.ObligationTransactionSyncHelper.insertPaymentFeeTransaction(
+                transactionRepo = transactionRepo,
+                obligationName = bill.name,
+                principalAmount = actualAmount,
+                feeAmount = feeAmount,
+                timestampMillis = nowMillis
             )
         }
     }
@@ -990,6 +1064,8 @@ class DebtsViewModel @Inject constructor(
         val travelCompensation: PayPeriodTravelCompensation,
         val travelExtraIncomeIncluded: Double,
         val travelSummary: TravelDashboardSummary,
+        val travelWeeks: List<TravelWeekEntity>,
+        val travelPayConfig: TravelPayConfig,
         val spendingAlertConfig: SpendingAlertConfig,
         val timePunches: List<TimePunchEntity>,
         val shiftHistoryGroups: List<com.example.financehome.domain.WorkPeriodShiftHistoryGroup>,

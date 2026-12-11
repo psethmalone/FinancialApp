@@ -558,12 +558,15 @@ fun ConfirmPayBillDialog(
     dueDate: LocalDate = bill.getEffectiveNextDueDate(),
     currencyFormat: NumberFormat,
     onDismiss: () -> Unit,
-    onConfirm: (paymentAmount: Double, updateRecurringDefault: Boolean) -> Unit
+    onConfirm: (paymentAmount: Double, feeAmount: Double, updateRecurringDefault: Boolean) -> Unit
 ) {
     var amountText by remember { mutableStateOf(String.format(Locale.US, "%.2f", bill.amount)) }
+    var feeText by remember { mutableStateOf("") }
     var updateRecurringDefault by remember { mutableStateOf(false) }
     val parsedAmount = amountText.toDoubleOrNull() ?: 0.0
-    val isValid = parsedAmount > 0.0
+    val parsedFee = maxOf(0.0, feeText.toDoubleOrNull() ?: 0.0)
+    val totalLeavingBank = parsedAmount + parsedFee
+    val isValid = parsedAmount > 0.0 && parsedFee >= 0.0
     val delta = parsedAmount - bill.amount
     val hasDiff = isValid && abs(delta) > 0.005
     val dateFormatter = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
@@ -603,6 +606,16 @@ fun ConfirmPayBillDialog(
                     value = amountText,
                     onValueChange = { amountText = it },
                     label = { Text("Actual Payment Amount ($)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+
+                OutlinedTextField(
+                    value = feeText,
+                    onValueChange = { feeText = it },
+                    label = { Text("Processing / Service Fee $ (Optional)") },
+                    placeholder = { Text("e.g. 3.50 (tracked separately under Fees)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -655,7 +668,11 @@ fun ConfirmPayBillDialog(
                 }
 
                 Text(
-                    text = "Records an expense transaction in Cash Flow and settles this cycle.",
+                    text = if (parsedFee > 0.005) {
+                        "Total leaving bank: ${currencyFormat.format(totalLeavingBank)} (${currencyFormat.format(parsedAmount)} to bill + ${currencyFormat.format(parsedFee)} fee)."
+                    } else {
+                        "Records an expense transaction in Cash Flow and settles this cycle."
+                    },
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -663,10 +680,10 @@ fun ConfirmPayBillDialog(
         },
         confirmButton = {
             Button(
-                onClick = { if (isValid) onConfirm(parsedAmount, updateRecurringDefault && hasDiff) },
+                onClick = { if (isValid) onConfirm(parsedAmount, parsedFee, updateRecurringDefault && hasDiff) },
                 enabled = isValid
             ) {
-                Text(if (isValid) "Pay ${currencyFormat.format(parsedAmount)}" else "Pay Bill")
+                Text(if (isValid) "Pay ${currencyFormat.format(totalLeavingBank)}" else "Pay Bill")
             }
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
@@ -792,11 +809,14 @@ fun PayDebtDialog(
     debt: Debt,
     currencyFormat: NumberFormat,
     onDismiss: () -> Unit,
-    onConfirmPayment: (paymentAmount: Double) -> Unit
+    onConfirmPayment: (paymentAmount: Double, feeAmount: Double) -> Unit
 ) {
     var paymentAmountText by remember { mutableStateOf(String.format(Locale.US, "%.2f", debt.minimumPayment)) }
+    var feeAmountText by remember { mutableStateOf("") }
     val paymentAmount = paymentAmountText.toDoubleOrNull() ?: 0.0
-    // Live-calculates the new balance, months shaved, and interest saved for the typed payment.
+    val feeAmount = maxOf(0.0, feeAmountText.toDoubleOrNull() ?: 0.0)
+    val totalLeavingBank = paymentAmount + feeAmount
+    // Live-calculates the new balance, months shaved, and interest saved for the typed principal payment.
     val impact = remember(debt, paymentAmount) {
         DebtCalculator.estimateLumpSumPaymentImpact(
             balance = debt.currentBalance,
@@ -806,7 +826,7 @@ fun PayDebtDialog(
         )
     }
     val newBalance = impact.newBalance
-    val isValid = paymentAmount > 0.0
+    val isValid = paymentAmount > 0.0 && feeAmount >= 0.0
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -871,7 +891,16 @@ fun PayDebtDialog(
                 OutlinedTextField(
                     value = paymentAmountText,
                     onValueChange = { paymentAmountText = it },
-                    label = { Text("Payment Amount ($)") },
+                    label = { Text("Payment Toward Debt ($)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth()
+                )
+                OutlinedTextField(
+                    value = feeAmountText,
+                    onValueChange = { feeAmountText = it },
+                    label = { Text("Processing / Convenience Fee $ (Optional)") },
+                    placeholder = { Text("e.g. 17.50 (does NOT reduce debt balance)") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
@@ -906,10 +935,18 @@ fun PayDebtDialog(
                         }
                     }
                 }
-                Text("Deducts this payment from your cash flow & records a transaction.", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                Text(
+                    text = if (feeAmount > 0.005) {
+                        "Total leaving bank: ${currencyFormat.format(totalLeavingBank)} (${currencyFormat.format(paymentAmount)} to debt + ${currencyFormat.format(feeAmount)} fee tracked separately)."
+                    } else {
+                        "Deducts this payment from your cash flow & records a transaction."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
             }
         },
-        confirmButton = { Button(onClick = { if (isValid) onConfirmPayment(paymentAmount) }, enabled = isValid) { Text("Confirm & Pay") } },
+        confirmButton = { Button(onClick = { if (isValid) onConfirmPayment(paymentAmount, feeAmount) }, enabled = isValid) { Text("Confirm & Pay") } },
         dismissButton = { TextButton(onClick = onDismiss) { Text("Cancel") } }
     )
 }

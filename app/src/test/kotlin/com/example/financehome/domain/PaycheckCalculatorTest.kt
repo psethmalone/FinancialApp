@@ -1463,6 +1463,58 @@ class PaycheckCalculatorTest {
         assertEquals(3, distinctWorkStarts.size)
         assertEquals(6000.0, decBreakdown.totalEstimatedIncome, 0.01)
     }
+
+    @Test
+    fun testResolveCurrentFundedCheck_arrearsSeparatesFundedCheckFromCurrentWorkPeriod() {
+        // User's scenario: Dec 11 falls inside work period Dec 6–Dec 19 (paid Dec 24),
+        // while current cash spending window Dec 10–Dec 23 is funded by the Dec 10 check (earned Nov 22–Dec 5).
+        val today = LocalDate.of(2026, 12, 11)
+        val anchorPayDec10 = LocalDate.of(2026, 12, 10)
+        val workStartDec6 = LocalDate.of(2026, 12, 6)
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            typicalTakeHomePay = 1600.0,
+            anchorPayDateEpochDay = anchorPayDec10.toEpochDay(),
+            anchorWorkPeriodStartEpochDay = workStartDec6.toEpochDay()
+        )
+        val wageConfig = WageConfig(
+            hourlyWage = 25.0,
+            overtimeMultiplier = 1.5,
+            estimatedDeductionPercent = 20.0,
+            standardWeeklyHours = 40.0,
+            autoSyncPaycheckPlanner = true
+        )
+        // Current work period (Dec 6–19) has 50h in Week 1, whereas prior funded period (Nov 22–Dec 5) has 40h/40h.
+        val currentWorkOtPunch = TimePunchEntity(
+            shiftDate = "2026-12-07",
+            shiftDateEpochDay = LocalDate.of(2026, 12, 7).toEpochDay(),
+            netWorkedMillis = 50L * 3_600_000L
+        )
+        val bills = listOf(
+            Bill("b_cycle", "Electric", 120.0, 15, "Utilities"),
+            Bill("b_next_cycle", "Rent", 1200.0, 28, "Housing")
+        )
+
+        val fundedExplicit = PaycheckCalculator.resolveCurrentFundedCheck(
+            bills = bills,
+            debts = emptyList(),
+            paycheckConfig = config,
+            wageConfig = wageConfig,
+            timePunches = listOf(currentWorkOtPunch),
+            travelWeeks = emptyList(),
+            travelPayConfig = TravelPayConfig(),
+            currentDate = today
+        )
+        assertEquals(LocalDate.of(2026, 12, 6), fundedExplicit.activeWorkPeriod.startDate)
+        assertEquals(LocalDate.of(2026, 12, 19), fundedExplicit.activeWorkPeriod.inclusiveEndDate)
+        assertEquals(LocalDate.of(2026, 12, 10), fundedExplicit.fundedPayDate)
+        assertEquals(LocalDate.of(2026, 11, 22), fundedExplicit.fundedWorkPeriod?.startDate)
+        assertEquals(LocalDate.of(2026, 12, 5), fundedExplicit.fundedWorkPeriod?.inclusiveEndDate)
+        // Funded Dec 10 check assumes 40h/40h ($1600 net), unaffected by Dec 7 OT for Dec 24 check.
+        assertEquals(1600.0, fundedExplicit.fundedTakeHomePay ?: 0.0, 0.01)
+        // Only bills in the spending cycle [Dec 10, Dec 24) are included.
+        assertEquals(listOf("b_cycle"), fundedExplicit.obligationsInSpendingCycle.map { it.id })
+    }
 }
 
 

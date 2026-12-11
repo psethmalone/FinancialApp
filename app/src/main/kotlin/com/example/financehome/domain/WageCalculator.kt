@@ -306,6 +306,117 @@ object WageCalculator {
     }
 
     /**
+     * Projects net paycheck take-home pay for [period] directly from [allPunches] inside that
+     * period's `[startDate, endDate)` window.
+     *
+     * Rules:
+     * - Assumes `wageConfig.standardWeeklyHours` (typically 40.0 hrs/wk) per week whenever
+     *   punched hours in that week are `<= standardWeeklyHours`.
+     * - Increases above `standardWeeklyHours` ONLY when the punch clock hours for that specific
+     *   week exceed `standardWeeklyHours`.
+     * - Pulls holiday/sick extras strictly from punches in [period] (never stale prior-period
+     *   `SharedPreferences` fields) and ignores expired `verifiedNetPay` values from older checks.
+     */
+    fun calculateProjectedPeriodEstimate(
+        period: WorkPayPeriod,
+        allPunches: List<TimePunchEntity>,
+        wageConfig: WageConfig,
+        frequency: PayFrequency = PayFrequency.BI_WEEKLY,
+        allowVerifiedPay: Boolean = false,
+        allowManualHolidayOverrides: Boolean = false,
+        computeNetWorkedMillis: (TimePunchEntity) -> Long = { it.netWorkedMillis }
+    ): WageEstimate {
+        val isWeekly = frequency == PayFrequency.WEEKLY
+        val startEpoch = period.startDate.toEpochDay()
+        val endEpoch = period.endDate.toEpochDay()
+        val periodPunches = allPunches.filter { it.shiftDateEpochDay in startEpoch until endEpoch }
+        val summary = summarizePeriodPunches(
+            period = period,
+            periodPunches = periodPunches,
+            wageConfig = wageConfig,
+            isWeekly = isWeekly,
+            computeNetWorkedMillis = computeNetWorkedMillis
+        )
+        val stdWeekly = maxOf(0.0, wageConfig.standardWeeklyHours)
+        val effectiveW1 = maxOf(stdWeekly, summary.week1Hours)
+        val effectiveW2 = if (isWeekly) 0.0 else maxOf(stdWeekly, summary.week2Hours)
+        val holidayRate = wageConfig.effectiveHolidayRate
+        val w1HolidayHours = if (summary.week1HolidayHours > 0.0) summary.week1HolidayHours else if (allowManualHolidayOverrides) wageConfig.week1HolidayHours else 0.0
+        val w1HolidayBonus = if (summary.week1HolidayBonusAmount > 0.0) summary.week1HolidayBonusAmount else if (allowManualHolidayOverrides) wageConfig.week1HolidayBonusAmount else 0.0
+        val w2HolidayHours = if (summary.week2HolidayHours > 0.0) summary.week2HolidayHours else if (allowManualHolidayOverrides) wageConfig.week2HolidayHours else 0.0
+        val w2HolidayBonus = if (summary.week2HolidayBonusAmount > 0.0) summary.week2HolidayBonusAmount else if (allowManualHolidayOverrides) wageConfig.week2HolidayBonusAmount else 0.0
+
+        val w1Gross = PaycheckCalculator.calculateWeeklyGrossPay(
+            workedHours = effectiveW1,
+            hourlyRate = wageConfig.hourlyWage,
+            overtimeMultiplier = wageConfig.overtimeMultiplier,
+            holidayHours = w1HolidayHours,
+            holidayPayRate = holidayRate,
+            holidayBonusAmount = w1HolidayBonus,
+            overtimeThresholdHours = stdWeekly,
+            sickHours = summary.week1SickHours,
+            sickPayRate = wageConfig.hourlyWage,
+            sickBonusAmount = summary.week1SickPayAmount
+        )
+        val w2Gross = if (isWeekly) {
+            WeeklyGrossBreakdown()
+        } else {
+            PaycheckCalculator.calculateWeeklyGrossPay(
+                workedHours = effectiveW2,
+                hourlyRate = wageConfig.hourlyWage,
+                overtimeMultiplier = wageConfig.overtimeMultiplier,
+                holidayHours = w2HolidayHours,
+                holidayPayRate = holidayRate,
+                holidayBonusAmount = w2HolidayBonus,
+                overtimeThresholdHours = stdWeekly,
+                sickHours = summary.week2SickHours,
+                sickPayRate = wageConfig.hourlyWage,
+                sickBonusAmount = summary.week2SickPayAmount
+            )
+        }
+
+        val regularHours = w1Gross.regularHours + w2Gross.regularHours
+        val overtimeHours = w1Gross.overtimeHours + w2Gross.overtimeHours
+        val holidayHours = w1Gross.holidayHours + w2Gross.holidayHours
+        val totalHours = effectiveW1 + effectiveW2 + holidayHours
+        val grossPay = w1Gross.totalGrossPay + w2Gross.totalGrossPay
+        val deductionFraction = (wageConfig.estimatedDeductionPercent / 100.0).coerceIn(0.0, 1.0)
+        val estimatedDeductions = grossPay * deductionFraction
+        val estimatedNetPay = maxOf(0.0, grossPay - estimatedDeductions)
+
+        // Only honor verifiedNetPay when caller explicitly allows it for this completed/current check.
+        val isVerifiedForPeriod = allowVerifiedPay &&
+            wageConfig.isPaycheckVerified &&
+            wageConfig.verifiedNetPay != null &&
+            wageConfig.verifiedNetPay > 0.0 &&
+            (wageConfig.lastVerifiedEpochDay == null || wageConfig.lastVerifiedEpochDay >= startEpoch)
+        val effectiveTakeHome = if (isVerifiedForPeriod) {
+            wageConfig.verifiedNetPay!!
+        } else {
+            estimatedNetPay
+        }
+
+        return WageEstimate(
+            totalHours = totalHours,
+            regularHours = regularHours,
+            overtimeHours = overtimeHours,
+            grossPay = grossPay,
+            estimatedDeductions = estimatedDeductions,
+            estimatedNetPay = estimatedNetPay,
+            isVerified = isVerifiedForPeriod,
+            verifiedNetPay = if (isVerifiedForPeriod) wageConfig.verifiedNetPay else null,
+            effectiveTakeHomePay = effectiveTakeHome,
+            regularPay = w1Gross.regularPay + w2Gross.regularPay,
+            overtimePay = w1Gross.overtimePay + w2Gross.overtimePay,
+            holidayHours = holidayHours,
+            holidayPayRate = holidayRate,
+            holidayPay = w1Gross.totalHolidayPay + w2Gross.totalHolidayPay,
+            week1Breakdown = w1Gross,
+            week2Breakdown = w2Gross
+        )
+    }
+
+    /**
      * Groups time punches that belong to ended work pay periods into collapsible history buckets,
      * computing Week 1 / Week 2 hours and estimated gross pay for each period.
      *

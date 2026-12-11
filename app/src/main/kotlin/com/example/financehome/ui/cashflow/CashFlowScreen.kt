@@ -682,8 +682,8 @@ fun CashFlowScreen(
             debt = debt,
             currencyFormat = currencyFormat,
             onDismiss = { payingDebtTarget = null },
-            onConfirmPayment = { amount ->
-                viewModel.onEvent(DebtsCashFlowUiEvent.PayDebt(debt, amount, targetDate))
+            onConfirmPayment = { amount, feeAmount ->
+                viewModel.onEvent(DebtsCashFlowUiEvent.PayDebt(debt, amount, targetDate, feeAmount))
                 payingDebtTarget = null
             }
         )

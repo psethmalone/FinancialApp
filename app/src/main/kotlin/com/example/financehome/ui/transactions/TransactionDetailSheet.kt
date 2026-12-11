@@ -170,8 +170,8 @@ fun TransactionDetailSheetHost(
             viewModel.onEvent(TransactionsUiEvent.MarkNoReceiptNeeded(liveTransaction.id, newNoReceipt))
             onTransactionUpdated(liveTransaction.copy(noReceiptNeeded = newNoReceipt))
         },
-        onLinkToBill = { billId ->
-            viewModel.onEvent(TransactionsUiEvent.LinkTransactionToBill(liveTransaction.id, billId))
+        onLinkToBill = { billId, feeAmount ->
+            viewModel.onEvent(TransactionsUiEvent.LinkTransactionToBill(liveTransaction.id, billId, feeAmount))
             onTransactionUpdated(
                 liveTransaction.copy(
                     linkedBillId = billId,
@@ -181,8 +181,8 @@ fun TransactionDetailSheetHost(
                 )
             )
         },
-        onLinkToDebt = { debtId, amount ->
-            viewModel.onEvent(TransactionsUiEvent.LinkTransactionToDebt(liveTransaction.id, debtId, amount))
+        onLinkToDebt = { debtId, amount, feeAmount ->
+            viewModel.onEvent(TransactionsUiEvent.LinkTransactionToDebt(liveTransaction.id, debtId, amount, feeAmount))
             onTransactionUpdated(
                 liveTransaction.copy(
                     linkedDebtId = debtId,
@@ -229,8 +229,8 @@ fun TransactionDetailSheet(
     onDeleteItem: ((ReceiptItem) -> Unit)? = null,
     onRemoveReceipt: (() -> Unit)? = null,
     onToggleNoReceipt: (() -> Unit)? = null,
-    onLinkToBill: ((String) -> Unit)? = null,
-    onLinkToDebt: ((String, Double) -> Unit)? = null,
+    onLinkToBill: ((String, Double) -> Unit)? = null,
+    onLinkToDebt: ((String, Double, Double) -> Unit)? = null,
     onUnlinkObligation: (() -> Unit)? = null,
     onToggleReimbursable: ((Boolean) -> Unit)? = null,
     onSetReimbursementStatus: ((String) -> Unit)? = null,
@@ -1150,12 +1150,12 @@ fun TransactionDetailSheet(
             bills = bills,
             debts = debts,
             currencyFormat = currencyFormat,
-            onLinkToBill = { billId ->
-                onLinkToBill?.invoke(billId)
+            onLinkToBill = { billId, feeAmount ->
+                onLinkToBill?.invoke(billId, feeAmount)
                 showLinkDialog = false
             },
-            onLinkToDebt = { debtId, amount ->
-                onLinkToDebt?.invoke(debtId, amount)
+            onLinkToDebt = { debtId, amount, feeAmount ->
+                onLinkToDebt?.invoke(debtId, amount, feeAmount)
                 showLinkDialog = false
             },
             onDismiss = { showLinkDialog = false }
@@ -1166,7 +1166,7 @@ fun TransactionDetailSheet(
 /**
  * Pop-up dialog letting the user pick an existing Bill or Debt to link to this transaction.
  * Selecting one notifies `TransactionsViewModel` -> `ObligationTransactionSyncHelper` to mark the bill paid
- * or reduce the debt balance automatically.
+ * or reduce the debt balance automatically (splitting out any optional processing fee).
  */
 @Composable
 private fun LinkObligationDialog(
@@ -1174,11 +1174,15 @@ private fun LinkObligationDialog(
     bills: List<Bill>,
     debts: List<Debt>,
     currencyFormat: NumberFormat,
-    onLinkToBill: (String) -> Unit,
-    onLinkToDebt: (String, Double) -> Unit,
+    onLinkToBill: (String, Double) -> Unit,
+    onLinkToDebt: (String, Double, Double) -> Unit,
     onDismiss: () -> Unit
 ) {
     var selectedType by remember { mutableStateOf(ObligationType.BILL) }
+    var feeText by remember { mutableStateOf("") }
+    val parsedFee = maxOf(0.0, feeText.toDoubleOrNull() ?: 0.0)
+    val effectiveFee = if (parsedFee in 0.005..(transactionAmount - 0.01)) parsedFee else 0.0
+    val netApplied = (transactionAmount - effectiveFee).coerceAtLeast(0.01)
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -1189,6 +1193,23 @@ private fun LinkObligationDialog(
                     text = "Link this transaction to an existing Bill or Debt to mark it paid and update balances automatically.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = feeText,
+                    onValueChange = { feeText = it },
+                    label = { Text("Fee Included $ (Optional)") },
+                    placeholder = { Text("e.g. 17.50 (excluded from debt balance)") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    singleLine = true,
+                    supportingText = if (effectiveFee > 0.0) {
+                        {
+                            Text(
+                                "Applies ${currencyFormat.format(netApplied)} to obligation + ${currencyFormat.format(effectiveFee)} fee",
+                                color = MaterialTheme.colorScheme.primary
+                            )
+                        }
+                    } else null,
+                    modifier = Modifier.fillMaxWidth()
                 )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -1221,7 +1242,7 @@ private fun LinkObligationDialog(
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(max = 240.dp)
+                            .heightIn(max = 220.dp)
                             .verticalScroll(rememberScrollState())
                     ) {
                         if (isBill) {
@@ -1229,7 +1250,7 @@ private fun LinkObligationDialog(
                                 ObligationChoiceRow(
                                     name = bill.name,
                                     amountText = currencyFormat.format(bill.amount),
-                                    onClick = { onLinkToBill(bill.id) }
+                                    onClick = { onLinkToBill(bill.id, effectiveFee) }
                                 )
                             }
                         } else {
@@ -1237,7 +1258,7 @@ private fun LinkObligationDialog(
                                 ObligationChoiceRow(
                                     name = debt.name,
                                     amountText = currencyFormat.format(debt.currentBalance),
-                                    onClick = { onLinkToDebt(debt.id, transactionAmount) }
+                                    onClick = { onLinkToDebt(debt.id, transactionAmount, effectiveFee) }
                                 )
                             }
                         }

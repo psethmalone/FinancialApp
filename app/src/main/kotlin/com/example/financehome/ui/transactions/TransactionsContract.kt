@@ -131,7 +131,8 @@ sealed interface TransactionsUiEvent {
         val linkedDebtId: String? = null,
         val isReimbursable: Boolean = false,
         val tripName: String = "Work Trip",
-        val yardNumber: String? = null
+        val yardNumber: String? = null,
+        val feeAmount: Double = 0.0
     ) : TransactionsUiEvent
     /** User attached a new receipt photo to an existing transaction; triggers OCR scanning. */
     data class AttachReceipt(
@@ -147,10 +148,10 @@ sealed interface TransactionsUiEvent {
     data class DeleteReceiptItem(val item: ReceiptItem) : TransactionsUiEvent
     /** User removed the attached receipt photo and items from a transaction. */
     data class RemoveReceipt(val transactionId: String) : TransactionsUiEvent
-    /** User tagged an existing transaction as paying a specific Bill. */
-    data class LinkTransactionToBill(val transactionId: String, val billId: String) : TransactionsUiEvent
-    /** User tagged an existing transaction as paying toward a specific Debt. */
-    data class LinkTransactionToDebt(val transactionId: String, val debtId: String, val amount: Double) : TransactionsUiEvent
+    /** User tagged an existing transaction as paying a specific Bill (with optional processing fee). */
+    data class LinkTransactionToBill(val transactionId: String, val billId: String, val feeAmount: Double = 0.0) : TransactionsUiEvent
+    /** User tagged an existing transaction as paying toward a specific Debt (with optional processing fee). */
+    data class LinkTransactionToDebt(val transactionId: String, val debtId: String, val amount: Double, val feeAmount: Double = 0.0) : TransactionsUiEvent
     /** User unlinked a transaction from its Bill or Debt and rolled back the paid status/balance. */
     data class UnlinkTransactionObligation(val transactionId: String) : TransactionsUiEvent
     /** User created a new custom category (saved in SharedPreferences for all pickers). */

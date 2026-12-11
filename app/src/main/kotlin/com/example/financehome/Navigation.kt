@@ -266,7 +266,7 @@ fun AppNavigation(
                     showAddTransactionScreen = false
                     addTransactionAsTravel = false
                 },
-                onSaveTransaction = { amount, merchant, category, type, notes, isDiscretionary, receiptUri, receiptItems, noReceiptNeeded, linkedBillId, linkedDebtId, isReimbursable, tripName, yardNumber ->
+                onSaveTransaction = { amount, merchant, category, type, notes, isDiscretionary, receiptUri, receiptItems, noReceiptNeeded, linkedBillId, linkedDebtId, isReimbursable, tripName, yardNumber, feeAmount ->
                     // Forward the filled-in form to TransactionsViewModel so it saves to Room and
                     // updates any linked bill, debt, or travel expense.
                     transactionsViewModel.onEvent(
@@ -284,7 +284,8 @@ fun AppNavigation(
                             linkedDebtId = linkedDebtId,
                             isReimbursable = isReimbursable,
                             tripName = tripName,
-                            yardNumber = yardNumber
+                            yardNumber = yardNumber,
+                            feeAmount = feeAmount
                         )
                     )
                     addTransactionAsTravel = false

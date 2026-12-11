@@ -51,6 +51,7 @@ import androidx.compose.ui.window.DialogProperties
 import coil.compose.AsyncImage
 import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.Debt
+import com.example.financehome.data.model.DebtType
 import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.ReceiptItemCategory
 import com.example.financehome.data.model.TransactionType
@@ -93,7 +94,8 @@ fun AddTransactionScreen(
         linkedDebtId: String?,
         isReimbursable: Boolean,
         tripName: String,
-        yardNumber: String?
+        yardNumber: String?,
+        feeAmount: Double
     ) -> Unit,
     bills: List<Bill> = emptyList(),
     debts: List<Debt> = emptyList(),
@@ -134,6 +136,7 @@ fun AddTransactionScreen(
     var selectedLinkedType by remember { mutableStateOf<ObligationType?>(null) }
     var selectedLinkedBill by remember { mutableStateOf<Bill?>(null) }
     var selectedLinkedDebt by remember { mutableStateOf<Debt?>(null) }
+    var obligationFeeText by remember { mutableStateOf("") }
 
     // Receipt capture states
     var pendingReceiptUri by remember { mutableStateOf<String?>(null) }
@@ -253,7 +256,12 @@ fun AddTransactionScreen(
             selectedLinkedDebt?.id,
             isReimbursable && selectedType == TransactionType.DEBIT,
             tripNameText.trim().ifBlank { "Work Trip" },
-            yardNumberText.trim().ifBlank { null }
+            yardNumberText.trim().ifBlank { null },
+            if (selectedLinkedBill != null || selectedLinkedDebt != null) {
+                maxOf(0.0, obligationFeeText.toDoubleOrNull() ?: 0.0)
+            } else {
+                0.0
+            }
         )
         onDismiss()
     }
@@ -663,7 +671,7 @@ fun AddTransactionScreen(
                                                 selectedLinkedDebt = debt
                                                 if (merchantText.isBlank()) merchantText = debt.name
                                                 if (amountText.isBlank()) amountText = String.format(Locale.US, "%.2f", debt.minimumPayment)
-                                                selectedCategory = "Debt Payment"
+                                                selectedCategory = if (debt.type == DebtType.CREDIT_CARD) "Debt Payment" else "Debts"
                                                 isDiscretionary = false
                                                 noReceiptNeeded = true
                                             }
@@ -679,6 +687,23 @@ fun AddTransactionScreen(
                                 }
                             }
                         }
+                    }
+
+                    if (selectedLinkedBill != null || selectedLinkedDebt != null) {
+                        OutlinedTextField(
+                            value = obligationFeeText,
+                            onValueChange = { input ->
+                                if (input.isEmpty() || input.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
+                                    obligationFeeText = input
+                                }
+                            },
+                            label = { Text("Processing / Convenience Fee $ (Optional)") },
+                            placeholder = { Text("e.g. 17.50 (logged separately under Fees)") },
+                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                            singleLine = true,
+                            shape = RoundedCornerShape(10.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
             }

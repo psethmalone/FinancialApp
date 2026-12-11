@@ -611,13 +611,14 @@ fun DebtsScreen(
             dueDate = status.actionTargetDate,
             currencyFormat = currencyFormat,
             onDismiss = { billStatusToPay = null },
-            onConfirm = { actualAmount, updateRecurringDefault ->
+            onConfirm = { actualAmount, feeAmount, updateRecurringDefault ->
                 viewModel.onEvent(
                     DebtsCashFlowUiEvent.PayBill(
                         bill = status.bill,
                         targetDate = status.actionTargetDate,
                         paymentAmount = actualAmount,
-                        updateRecurringAmount = updateRecurringDefault
+                        updateRecurringAmount = updateRecurringDefault,
+                        feeAmount = feeAmount
                     )
                 )
                 billStatusToPay = null
@@ -656,8 +657,8 @@ fun DebtsScreen(
             debt = debt,
             currencyFormat = currencyFormat,
             onDismiss = { debtToPay = null },
-            onConfirmPayment = { amount ->
-                viewModel.onEvent(DebtsCashFlowUiEvent.PayDebt(debt, amount))
+            onConfirmPayment = { amount, feeAmount ->
+                viewModel.onEvent(DebtsCashFlowUiEvent.PayDebt(debt, amount, feeAmount = feeAmount))
                 debtToPay = null
             }
         )

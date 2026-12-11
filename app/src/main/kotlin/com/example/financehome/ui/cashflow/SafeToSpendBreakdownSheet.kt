@@ -146,6 +146,14 @@ fun SafeToSpendBreakdownSheet(
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (breakdown?.fundedFromPayDate != null && breakdown.fundedFromTakeHomePay != null) {
+                        val dtfHdr = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+                        Text(
+                            text = "Funded by ${breakdown.fundedFromPayDate.format(dtfHdr)} check (${currencyFormat.format(breakdown.fundedFromTakeHomePay)})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                    }
                 }
 
                 Row(verticalAlignment = Alignment.CenterVertically) {

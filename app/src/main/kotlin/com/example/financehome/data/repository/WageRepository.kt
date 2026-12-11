@@ -76,6 +76,7 @@ class WageRepository @Inject constructor(
         private const val KEY_WEEK2_HOLIDAY_HOURS = "wage_week2_holiday_hours"
         private const val KEY_WEEK1_HOLIDAY_BONUS = "wage_week1_holiday_bonus"
         private const val KEY_WEEK2_HOLIDAY_BONUS = "wage_week2_holiday_bonus"
+        private const val KEY_LAST_SYNCED_PERIOD_START = "wage_last_synced_period_start"
         // Number of milliseconds in 1 hour (60 * 60 * 1000) used to convert shift spans into hours.
         private const val MILLIS_PER_HOUR = 3_600_000.0
     }
@@ -547,6 +548,14 @@ class WageRepository @Inject constructor(
         val cycleStartEpoch = period.startDate.toEpochDay()
         val cycleEndEpoch = period.endDate.toEpochDay()
         if (cycleEndEpoch <= cycleStartEpoch) return
+
+        // If the pay period has advanced beyond the previously synced period, reset stale
+        // prior-period week hours, holiday bonuses, and paycheck verification first.
+        val previousSyncedStart = prefs.getLong(KEY_LAST_SYNCED_PERIOD_START, -1L)
+        if (previousSyncedStart > 0L && cycleStartEpoch > previousSyncedStart) {
+            resetForNextPayPeriod()
+        }
+        prefs.edit().putLong(KEY_LAST_SYNCED_PERIOD_START, cycleStartEpoch).apply()
 
         val week1StartEpoch = period.week1Start.toEpochDay()
         val week1EndEpoch = period.week1End.toEpochDay()

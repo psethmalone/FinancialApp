@@ -158,6 +158,7 @@ class TransactionsViewModel @Inject constructor(
      * Merges the filtered transactions with live Bills, Debts, and receipt-scanning state.
      * `flowOn(Dispatchers.Default)` runs filtering off the main UI thread so scrolling stays smooth.
      */
+        // Combines filtered transactions with live Bills, Debts, Custom Categories, and scanning state.
     val uiState: StateFlow<TransactionsUiState> =
         combine(
             filteredFlow,
@@ -166,6 +167,12 @@ class TransactionsViewModel @Inject constructor(
             customCategoryRepo.customCategories,
             isScanningReceipt
         ) { filterSnap, bills, debts, customCats, scanning ->
+            val debtsById = debts.associateBy { it.id }
+            val qualifiedTotal = try {
+                filterSnap.filteredTransactions.filter { it.isQualifiedSpending(debtsById) }.sumOf { it.amount }
+            } catch (_: Throwable) {
+                filterSnap.qualifiedSpendingTotal
+            }
             val mergedCategories = CategoryCatalog.mergeCategoryNames(
                 predefined = PREDEFINED_CATEGORIES,
                 customCategories = customCats,
@@ -180,7 +187,7 @@ class TransactionsViewModel @Inject constructor(
                 selectedCategory = filterSnap.selectedCategory,
                 selectedDateFilter = filterSnap.selectedDateFilter,
                 selectedTypeFilter = filterSnap.selectedTypeFilter,
-                qualifiedSpendingTotal = filterSnap.qualifiedSpendingTotal,
+                qualifiedSpendingTotal = qualifiedTotal,
                 customCategories = customCats,
                 availableCategories = mergedCategories,
                 isScanningReceipt = scanning
@@ -299,7 +306,8 @@ class TransactionsViewModel @Inject constructor(
                     transactionId = event.transactionId,
                     billId = event.billId,
                     transactionRepo = transactionRepo,
-                    billRepo = billRepo
+                    billRepo = billRepo,
+                    feeAmount = event.feeAmount
                 )
             }
             is TransactionsUiEvent.LinkTransactionToDebt -> viewModelScope.launch {
@@ -310,7 +318,8 @@ class TransactionsViewModel @Inject constructor(
                     amount = event.amount,
                     transactionRepo = transactionRepo,
                     billRepo = billRepo,
-                    debtRepo = debtRepo
+                    debtRepo = debtRepo,
+                    feeAmount = event.feeAmount
                 )
             }
             is TransactionsUiEvent.UnlinkTransactionObligation -> viewModelScope.launch {
@@ -430,6 +439,15 @@ class TransactionsViewModel @Inject constructor(
                 } else {
                     billRepo.markBillPaid(event.linkedBillId, true)
                 }
+                if (event.feeAmount > 0.005) {
+                    ObligationTransactionSyncHelper.insertPaymentFeeTransaction(
+                        transactionRepo = transactionRepo,
+                        obligationName = bill?.name ?: event.merchant,
+                        principalAmount = event.amount,
+                        feeAmount = event.feeAmount,
+                        timestampMillis = transaction.timestampMillis
+                    )
+                }
             } else if (event.linkedDebtId != null) {
                 // Teach the app that future transactions from this normalized merchant pay down this debt.
                 val normalized = MerchantNormalizer.normalize(event.merchant)
@@ -442,6 +460,15 @@ class TransactionsViewModel @Inject constructor(
                     debtRepo.payDebt(event.linkedDebtId, event.amount, targetDate = nearestDue, currentDate = txDate)
                 } else {
                     debtRepo.payDebt(event.linkedDebtId, event.amount)
+                }
+                if (event.feeAmount > 0.005) {
+                    ObligationTransactionSyncHelper.insertPaymentFeeTransaction(
+                        transactionRepo = transactionRepo,
+                        obligationName = debt?.name ?: event.merchant,
+                        principalAmount = event.amount,
+                        feeAmount = event.feeAmount,
+                        timestampMillis = transaction.timestampMillis
+                    )
                 }
             }
         }

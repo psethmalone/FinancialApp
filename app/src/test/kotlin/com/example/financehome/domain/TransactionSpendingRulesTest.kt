@@ -1,8 +1,11 @@
 package com.example.financehome.domain
 
+import com.example.financehome.data.model.Debt
+import com.example.financehome.data.model.DebtType
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
+import java.time.LocalDate
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -135,5 +138,67 @@ class TransactionSpendingRulesTest {
         assertNotNull(tx.isCreditCardOrDebtPayment())
         assertNotNull(tx.isRefundOrCredit())
         assertNotNull(tx.isQualifiedSpending())
+    }
+
+    @Test
+    fun testRestitutionAndOtherNonCardDebtsCountInSpendingAndAnalytics_creditCardsStayExcluded() {
+        val restitutionDebt = Debt(
+            id = "debt_restitution",
+            name = "Restitution",
+            originalBalance = 5000.0,
+            currentBalance = 4500.0,
+            apr = 0.0,
+            minimumPayment = 500.0,
+            type = DebtType.OTHER,
+            createdAtMillis = 1L
+        )
+        val visaDebt = Debt(
+            id = "debt_visa",
+            name = "Visa Card",
+            originalBalance = 2000.0,
+            currentBalance = 1800.0,
+            apr = 0.19,
+            minimumPayment = 50.0,
+            type = DebtType.CREDIT_CARD,
+            createdAtMillis = 1L
+        )
+        val debtsById = mapOf(restitutionDebt.id to restitutionDebt, visaDebt.id to visaDebt)
+
+        val restitutionTx = createTx(
+            id = "tx_rest",
+            amount = 500.0,
+            merchant = "Payment: Restitution",
+            category = "Debts",
+            linkedDebtId = restitutionDebt.id
+        )
+        val feeTx = createTx(
+            id = "tx_fee",
+            amount = 17.50,
+            merchant = "Payment Fee (Restitution)",
+            category = "Fees",
+            linkedDebtId = null
+        )
+        val cardTx = createTx(
+            id = "tx_card",
+            amount = 200.0,
+            merchant = "Payment: Visa Card",
+            category = "Debt Payment",
+            linkedDebtId = visaDebt.id
+        )
+
+        assertTrue(restitutionTx.isQualifiedSpending(debtsById))
+        assertTrue(feeTx.isQualifiedSpending(debtsById))
+        assertFalse(cardTx.isQualifiedSpending(debtsById))
+
+        val report = AnalyticsEngine.generateReport(
+            transactions = listOf(restitutionTx, feeTx, cardTx),
+            period = AnalyticsPeriod.THIS_MONTH,
+            today = LocalDate.now(),
+            debts = listOf(restitutionDebt, visaDebt)
+        )
+        assertEquals(517.50, report.cashFlow.totalExpense, 0.01)
+        assertEquals(500.0, report.categorySlices.first { it.category == "Debts" }.amount, 0.01)
+        assertEquals(17.50, report.categorySlices.first { it.category == "Fees" }.amount, 0.01)
+        assertFalse(report.categorySlices.any { it.category == "Debt Payment" })
     }
 }

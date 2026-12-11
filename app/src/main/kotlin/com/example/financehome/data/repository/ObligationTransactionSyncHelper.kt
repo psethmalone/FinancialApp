@@ -22,6 +22,7 @@
 package com.example.financehome.data.repository
 
 import com.example.financehome.data.model.Transaction
+import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.domain.MerchantNormalizer
 import java.time.Instant
@@ -29,6 +30,8 @@ import java.time.LocalDate
 import java.time.YearMonth
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
+import java.util.Locale
+import java.util.UUID
 import kotlin.math.abs
 
 /**
@@ -38,18 +41,56 @@ import kotlin.math.abs
  */
 object ObligationTransactionSyncHelper {
 
+    suspend fun insertPaymentFeeTransaction(
+        transactionRepo: TransactionRepository,
+        obligationName: String,
+        principalAmount: Double,
+        feeAmount: Double,
+        timestampMillis: Long = System.currentTimeMillis()
+    ) {
+        val cleanFee = maxOf(0.0, feeAmount)
+        if (cleanFee <= 0.005) return
+        transactionRepo.insertTransaction(
+            Transaction(
+                id = UUID.randomUUID().toString(),
+                amount = cleanFee,
+                merchant = "${obligationName.trim()} Fee",
+                category = "Fees",
+                type = TransactionType.DEBIT,
+                source = TransactionSource.MANUAL,
+                timestampMillis = timestampMillis,
+                rawNotificationText = null,
+                notes = "Payment fee for ${obligationName.trim()} ($${String.format(Locale.US, "%.2f", principalAmount)})",
+                isDiscretionary = false,
+                isSynced = false,
+                noReceiptNeeded = true
+            )
+        )
+    }
+
     /**
      * Links a bank transaction ([transactionId]) to a recurring bill ([billId]), saves a merchant
      * auto-match rule for future payments, and marks the nearest bill due-date occurrence paid.
+     * When [feeAmount] > 0, splits out the fee into a `"Fees"` transaction so the bill variance
+     * tracks only the principal bill payment.
      */
     suspend fun linkTransactionToBill(
         transactionId: String,
         billId: String,
         transactionRepo: TransactionRepository,
         billRepo: BillRepository,
-        currentDate: LocalDate = LocalDate.now()
+        currentDate: LocalDate = LocalDate.now(),
+        feeAmount: Double = 0.0
     ) {
         val tx = transactionRepo.getTransactionById(transactionId)
+        val cleanFee = maxOf(0.0, feeAmount)
+        val principalAmount = if (tx != null && cleanFee > 0.005 && cleanFee < tx.amount) {
+            val netPrincipal = (tx.amount - cleanFee).coerceAtLeast(0.01)
+            transactionRepo.updateTransaction(tx.copy(amount = netPrincipal))
+            netPrincipal
+        } else {
+            tx?.amount ?: 0.0
+        }
         // Mark the transaction as a non-discretionary bill payment (no receipt needed).
         transactionRepo.updateTransactionLinks(
             id = transactionId,
@@ -68,6 +109,15 @@ object ObligationTransactionSyncHelper {
                 .atZone(ZoneId.systemDefault())
                 .toLocalDate()
             val bill = (billRepo.getAllBillsSync()).find { it.id == billId }
+            if (cleanFee > 0.005 && cleanFee < tx.amount) {
+                insertPaymentFeeTransaction(
+                    transactionRepo = transactionRepo,
+                    obligationName = bill?.name ?: tx.merchant,
+                    principalAmount = principalAmount,
+                    feeAmount = cleanFee,
+                    timestampMillis = tx.timestampMillis
+                )
+            }
             if (bill != null) {
                 // Find the closest due date around the transaction date so we settle the right month.
                 val nearestDue = bill.findNearestDueDate(txDate) ?: findNearestDueDate(txDate, bill.dueDayOfMonth)
@@ -76,7 +126,7 @@ object ObligationTransactionSyncHelper {
                     targetDate = nearestDue,
                     matchedTxId = transactionId,
                     currentDate = txDate,
-                    paymentAmount = tx.amount
+                    paymentAmount = principalAmount
                 )
             } else {
                 billRepo.markBillPaid(billId, true, currentDate = currentDate)
@@ -88,7 +138,9 @@ object ObligationTransactionSyncHelper {
 
     /**
      * Links a bank transaction ([transactionId]) to a debt ([debtId]), saves a merchant rule,
-     * and calls `debtRepo.payDebt` to subtract [amount] and mark that billing cycle paid.
+     * and calls `debtRepo.payDebt` to subtract principal [amount] and mark that billing cycle paid.
+     * When [feeAmount] > 0, splits out the fee into a `"Fees"` transaction so debt principal
+     * reductions and rollbacks never deduct fees from the debt balance.
      */
     suspend fun linkTransactionToDebt(
         transactionId: String,
@@ -97,9 +149,18 @@ object ObligationTransactionSyncHelper {
         transactionRepo: TransactionRepository,
         billRepo: BillRepository,
         debtRepo: DebtRepository,
-        currentDate: LocalDate = LocalDate.now()
+        currentDate: LocalDate = LocalDate.now(),
+        feeAmount: Double = 0.0
     ) {
         val tx = transactionRepo.getTransactionById(transactionId)
+        val cleanFee = maxOf(0.0, feeAmount)
+        val principalAmount = if (tx != null && cleanFee > 0.005 && cleanFee < tx.amount) {
+            val netPrincipal = (tx.amount - cleanFee).coerceAtLeast(0.01)
+            transactionRepo.updateTransaction(tx.copy(amount = netPrincipal))
+            netPrincipal
+        } else {
+            amount
+        }
         // Point the transaction to this debt and clear any old bill link.
         transactionRepo.updateTransactionLinks(
             id = transactionId,
@@ -117,14 +178,23 @@ object ObligationTransactionSyncHelper {
                 .atZone(ZoneId.systemDefault())
                 .toLocalDate()
             val debt = debtRepo.getDebtById(debtId)
+            if (cleanFee > 0.005 && cleanFee < tx.amount) {
+                insertPaymentFeeTransaction(
+                    transactionRepo = transactionRepo,
+                    obligationName = debt?.name ?: tx.merchant,
+                    principalAmount = principalAmount,
+                    feeAmount = cleanFee,
+                    timestampMillis = tx.timestampMillis
+                )
+            }
             if (debt != null) {
                 val nearestDue = findNearestDueDate(txDate, debt.dueDayOfMonth)
-                debtRepo.payDebt(debtId, amount, targetDate = nearestDue, currentDate = txDate)
+                debtRepo.payDebt(debtId, principalAmount, targetDate = nearestDue, currentDate = txDate)
             } else {
-                debtRepo.payDebt(debtId, amount, currentDate = currentDate)
+                debtRepo.payDebt(debtId, principalAmount, currentDate = currentDate)
             }
         } else {
-            debtRepo.payDebt(debtId, amount, currentDate = currentDate)
+            debtRepo.payDebt(debtId, principalAmount, currentDate = currentDate)
         }
     }
 

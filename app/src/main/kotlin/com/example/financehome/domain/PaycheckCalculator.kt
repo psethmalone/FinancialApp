@@ -817,6 +817,116 @@ object PaycheckCalculator {
     }
 
     /**
+     * Resolves which already-received paycheck funded the current check-to-check spending window
+     * when paid in arrears (`anchorWorkPeriodStartEpochDay != null`).
+     */
+    data class FundedCycleCheckResult(
+        val fundedPayDate: LocalDate? = null,
+        val fundedWorkPeriod: WorkPayPeriod? = null,
+        val fundedTakeHomePay: Double? = null,
+        val activeWorkPeriod: WorkPayPeriod,
+        val obligationsInSpendingCycle: List<UpcomingObligationItem> = emptyList()
+    )
+
+    /**
+     * Separates the paycheck that funded today's spending window (e.g., Dec 10 payday from
+     * Nov 22–Dec 5 work period) from the next check currently being earned (Dec 6–Dec 19 -> Dec 24),
+     * so Safe-to-Spend reflects the paycheck you just received rather than the upcoming check.
+     */
+    fun resolveCurrentFundedCheck(
+        bills: List<Bill>,
+        debts: List<Debt>,
+        paycheckConfig: PaycheckConfig,
+        wageConfig: WageConfig,
+        timePunches: List<TimePunchEntity>,
+        travelWeeks: List<TravelWeekEntity>,
+        travelPayConfig: TravelPayConfig,
+        occurrences: List<BillOccurrenceEntity> = emptyList(),
+        currentDate: LocalDate = LocalDate.now(),
+        computeNetWorkedMillis: (TimePunchEntity) -> Long = { it.netWorkedMillis }
+    ): FundedCycleCheckResult {
+        val activeWorkPeriod = getActiveWorkPeriod(paycheckConfig, currentDate)
+        val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
+        val spendingCycle = DateRangeHelper.getPayPeriodRange(anchorPayDate, paycheckConfig.frequency, currentDate)
+        val obligationsInSpendingCycle = getScheduledObligationsInWindow(
+            bills = bills,
+            debts = debts,
+            startDate = spendingCycle.startDate,
+            endDate = spendingCycle.endDate,
+            currentDate = currentDate,
+            occurrences = occurrences
+        )
+        if (paycheckConfig.anchorWorkPeriodStartEpochDay == null) {
+            return FundedCycleCheckResult(
+                activeWorkPeriod = activeWorkPeriod,
+                obligationsInSpendingCycle = obligationsInSpendingCycle
+            )
+        }
+
+        // Find the nominal payday corresponding to the start of the active check-to-check spending window.
+        val (_, upcomingPayDate) = calculateNextEffectivePayDate(anchorPayDate, paycheckConfig.frequency, currentDate)
+        if (!spendingCycle.startDate.isBefore(upcomingPayDate)) {
+            return FundedCycleCheckResult(
+                activeWorkPeriod = activeWorkPeriod,
+                obligationsInSpendingCycle = obligationsInSpendingCycle
+            )
+        }
+        val prevNominalEntry = getPayDateEntriesForMonth(
+            year = spendingCycle.startDate.year,
+            month = spendingCycle.startDate.monthValue,
+            anchorPayDate = anchorPayDate,
+            frequency = paycheckConfig.frequency
+        ).firstOrNull { it.second == spendingCycle.startDate }
+        val prevNominalPay = prevNominalEntry?.first ?: spendingCycle.startDate
+        val fundedWorkPeriod = getWorkPeriodForPayDate(paycheckConfig, prevNominalPay, spendingCycle.startDate)
+
+        // Check if the user verified the exact net check around this payday (before next check started).
+        val verifiedEpoch = wageConfig.lastVerifiedEpochDay
+        val isVerifiedForFundedCheck = wageConfig.isPaycheckVerified &&
+            wageConfig.verifiedNetPay != null &&
+            wageConfig.verifiedNetPay > 0.0 &&
+            verifiedEpoch != null &&
+            verifiedEpoch >= spendingCycle.startDate.minusDays(4).toEpochDay() &&
+            verifiedEpoch < upcomingPayDate.toEpochDay()
+
+        val fundedTravel = TravelCalculator.calculatePayPeriodCompensation(
+            weeks = travelWeeks,
+            config = travelPayConfig,
+            cycleStartDate = fundedWorkPeriod.startDate,
+            cycleEndDate = fundedWorkPeriod.endDate,
+            includePaidOut = true,
+            currentDate = currentDate
+        )
+        val fundedWages = if (isVerifiedForFundedCheck) {
+            wageConfig.verifiedNetPay!!
+        } else if (wageConfig.autoSyncPaycheckPlanner) {
+            WageCalculator.calculateProjectedPeriodEstimate(
+                period = fundedWorkPeriod,
+                allPunches = timePunches,
+                wageConfig = wageConfig,
+                frequency = paycheckConfig.frequency,
+                allowVerifiedPay = false,
+                computeNetWorkedMillis = computeNetWorkedMillis
+            ).effectiveTakeHomePay
+        } else {
+            paycheckConfig.typicalTakeHomePay
+        }
+        val fundedTotal = if (isVerifiedForFundedCheck) {
+            fundedWages
+        } else {
+            fundedWages + fundedTravel.totalExtraIncome
+        }
+
+        return FundedCycleCheckResult(
+            fundedPayDate = spendingCycle.startDate,
+            fundedWorkPeriod = fundedWorkPeriod,
+            fundedTakeHomePay = fundedTotal,
+            activeWorkPeriod = activeWorkPeriod,
+            obligationsInSpendingCycle = obligationsInSpendingCycle
+        )
+    }
+
+    /**
      * Returns `(nominalPayDate, effectivePayDate)` pairs for every payday landing in the given
      * [year] and [month] after US Federal Reserve bank holiday backward adjustments.
      *
@@ -1576,18 +1686,20 @@ object PaycheckCalculator {
 
             val wageTakeHome = when {
                 isActiveCycle -> {
-                    val activeSickNet = if (wageConfig.autoSyncPaycheckPlanner && !wageConfig.isPaycheckVerified) {
-                        val punchSummary = WageCalculator.summarizePeriodPunches(
+                    if (wageConfig.autoSyncPaycheckPlanner) {
+                        val isArrears = paycheckConfig.anchorWorkPeriodStartEpochDay != null
+                        val allowVerified = !isArrears || !currentDate.isBefore(period.endDate.minusDays(2))
+                        WageCalculator.calculateProjectedPeriodEstimate(
                             period = period,
-                            periodPunches = periodPunches,
+                            allPunches = timePunches,
                             wageConfig = wageConfig,
-                            isWeekly = isWeekly
-                        )
-                        punchSummary.totalSickPay * netFactor
+                            frequency = paycheckConfig.frequency,
+                            allowVerifiedPay = allowVerified,
+                            allowManualHolidayOverrides = true
+                        ).effectiveTakeHomePay
                     } else {
-                        0.0
+                        paycheckConfig.typicalTakeHomePay
                     }
-                    activeTakeHome + activeSickNet
                 }
                 hasMeaningfulPunches && wageConfig.autoSyncPaycheckPlanner -> {
                     val punchSummary = WageCalculator.summarizePeriodPunches(
@@ -2049,7 +2161,11 @@ object PaycheckCalculator {
         val windowLabel = when (filterState.mode) {
             CycleFilterMode.PAY_PERIOD -> {
                 val dtf = DateTimeFormatter.ofPattern("MMM d", Locale.US)
-                "${windowStart.format(dtf)} – ${windowEnd.format(dtf)} (Pay Period)"
+                if (paycheckConfig.anchorWorkPeriodStartEpochDay != null) {
+                    "${windowStart.format(dtf)} – ${windowEnd.minusDays(1).format(dtf)} (Check Window)"
+                } else {
+                    "${windowStart.format(dtf)} – ${windowEnd.format(dtf)} (Pay Period)"
+                }
             }
             CycleFilterMode.CALENDAR_MONTH -> {
                 val dtf = DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US)
@@ -2079,12 +2195,14 @@ object PaycheckCalculator {
             .filter { (it.type as TransactionType?) == TransactionType.DEBIT }
             .sumOf { it.amount }
 
+        val debtsById = debts.associateBy { it.id }
+
         // Subtract any non-transfer refund credits in each bucket from that bucket's qualified debits.
-        val fixedDebits = fixedTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
+        val fixedDebits = fixedTxs.filter { it.isQualifiedSpending(debtsById) }.sumOf { it.amount }
         val fixedCredits = fixedTxs.filter { (it.type as TransactionType?) == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
         val fixedSpent = maxOf(0.0, fixedDebits - fixedCredits)
 
-        val discDebits = discretionaryTxs.filter { it.isQualifiedSpending() }.sumOf { it.amount }
+        val discDebits = discretionaryTxs.filter { it.isQualifiedSpending(debtsById) }.sumOf { it.amount }
         val discCredits = discretionaryTxs.filter { (it.type as TransactionType?) == TransactionType.CREDIT && !it.isInternalTransfer() }.sumOf { it.amount }
         val discretionarySpent = maxOf(0.0, discDebits - discCredits)
 

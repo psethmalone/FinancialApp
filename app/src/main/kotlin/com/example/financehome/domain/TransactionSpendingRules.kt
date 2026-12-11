@@ -24,6 +24,8 @@
  */
 package com.example.financehome.domain
 
+import com.example.financehome.data.model.Debt
+import com.example.financehome.data.model.DebtType
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
 import java.util.Locale
@@ -168,17 +170,43 @@ fun Transaction.isWorkReimbursable(): Boolean = try {
  * 4. Not a reimbursable company/travel expense (tracked separately in Work Travel)
  * 5. Not a refund or return credit
  */
-fun Transaction.isQualifiedSpending(): Boolean = try {
+fun Transaction.isQualifiedSpending(): Boolean = isQualifiedSpending(emptyMap())
+
+/**
+ * Determines whether this [Transaction] is a qualified outbound consumer expense using [debtsById]
+ * so credit-card payoffs (already counted at swipe time) remain excluded while non-credit-card
+ * debt payments (such as restitution, auto loans, mortgages, and personal loans) count cleanly
+ * in Analytics charts and spending totals—just like recurring bills.
+ */
+fun Transaction.isQualifiedSpending(debtsById: Map<String, Debt>): Boolean = try {
     if ((this.type as TransactionType?) != TransactionType.DEBIT) {
         false
     } else if (this.isInternalTransfer()) {
         false
-    } else if (this.isCreditCardOrDebtPayment()) {
+    } else if (this.isExcludedCreditCardPayment(debtsById)) {
         false
     } else if (this.isWorkReimbursable()) {
         false
     } else {
         !this.isRefundOrCredit()
+    }
+} catch (_: Throwable) {
+    false
+}
+
+/**
+ * Checks whether this debit should be excluded as a credit-card payoff transfer.
+ * Non-credit-card debts (`LOAN`, `MORTGAGE`, `OTHER` like Restitution) are NOT double-counted
+ * credit swipes, so when [debtsById] identifies them, they remain qualified spending.
+ */
+fun Transaction.isExcludedCreditCardPayment(debtsById: Map<String, Debt>): Boolean = try {
+    val debtId = this.linkedDebtId
+    if (!debtId.isNullOrBlank()) {
+        val linkedDebt = debtsById[debtId]
+        // Include Loans, Mortgages, and Other debts (e.g. Restitution); exclude Credit Cards (or unknown when map empty).
+        linkedDebt == null || linkedDebt.type == DebtType.CREDIT_CARD
+    } else {
+        this.isCreditCardOrDebtPayment()
     }
 } catch (_: Throwable) {
     false

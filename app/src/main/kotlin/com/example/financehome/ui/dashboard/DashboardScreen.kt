@@ -378,8 +378,8 @@ fun DashboardScreen(
                 viewModel.onEvent(DashboardUiEvent.MarkNoReceiptNeeded(activeTx.id, newNoReceipt))
                 fallbackTransactionForDetail = activeTx.copy(noReceiptNeeded = newNoReceipt)
             },
-            onLinkToBill = { billId ->
-                viewModel.onEvent(DashboardUiEvent.LinkTransactionToBill(activeTx.id, billId))
+            onLinkToBill = { billId, feeAmount ->
+                viewModel.onEvent(DashboardUiEvent.LinkTransactionToBill(activeTx.id, billId, feeAmount))
                 fallbackTransactionForDetail = activeTx.copy(
                     linkedBillId = billId,
                     linkedDebtId = null,
@@ -387,8 +387,8 @@ fun DashboardScreen(
                     noReceiptNeeded = true
                 )
             },
-            onLinkToDebt = { debtId, amount ->
-                viewModel.onEvent(DashboardUiEvent.LinkTransactionToDebt(activeTx.id, debtId, amount))
+            onLinkToDebt = { debtId, amount, feeAmount ->
+                viewModel.onEvent(DashboardUiEvent.LinkTransactionToDebt(activeTx.id, debtId, amount, feeAmount))
                 fallbackTransactionForDetail = activeTx.copy(
                     linkedDebtId = debtId,
                     linkedBillId = null,
@@ -434,8 +434,8 @@ fun DashboardScreen(
             debt = debt,
             currencyFormat = currencyFormat,
             onDismiss = { payingDebtTarget = null },
-            onConfirmPayment = { amount ->
-                viewModel.onEvent(DashboardUiEvent.PayDebt(debt, amount, targetDate))
+            onConfirmPayment = { amount, feeAmount ->
+                viewModel.onEvent(DashboardUiEvent.PayDebt(debt, amount, targetDate, feeAmount))
                 payingDebtTarget = null
             }
         )

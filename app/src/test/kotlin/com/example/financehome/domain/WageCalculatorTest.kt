@@ -1,5 +1,7 @@
 ﻿package com.example.financehome.domain
 
+import com.example.financehome.data.model.TimePunchEntity
+import java.time.LocalDate
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -145,5 +147,74 @@ class WageCalculatorTest {
         assertEquals(2000.0, baseline.grossPay, 0.01)
         assertEquals(0.0, baseline.holidayPay, 0.01)
         assertEquals(1600.0, baseline.estimatedNetPay, 0.01)
+    }
+
+    @Test
+    fun testProjectedPeriodEstimate_assumes40hPerWeekUnlessPunchesExceed40_andIgnoresStalePeriodState() {
+        val period = WorkPayPeriod(
+            startDate = LocalDate.of(2026, 12, 6),
+            endDate = LocalDate.of(2026, 12, 20),
+            week1Start = LocalDate.of(2026, 12, 6),
+            week1End = LocalDate.of(2026, 12, 13),
+            week2Start = LocalDate.of(2026, 12, 13),
+            week2End = LocalDate.of(2026, 12, 20)
+        )
+        // Stale WageConfig fields from an old period must NOT inflate a new period.
+        val staleConfig = WageConfig(
+            hourlyWage = 25.0,
+            overtimeMultiplier = 1.5,
+            estimatedDeductionPercent = 20.0,
+            standardWeeklyHours = 40.0,
+            week1Hours = 54.0,
+            week2Hours = 48.0,
+            week1HolidayHours = 8.0,
+            week1HolidayBonusAmount = 200.0,
+            isPaycheckVerified = true,
+            verifiedNetPay = 3200.0,
+            lastVerifiedEpochDay = LocalDate.of(2026, 11, 20).toEpochDay()
+        )
+        val under40Punch = TimePunchEntity(
+            shiftDate = "2026-12-07",
+            shiftDateEpochDay = LocalDate.of(2026, 12, 7).toEpochDay(),
+            netWorkedMillis = 24L * 3_600_000L
+        )
+        val priorPeriodPunch = TimePunchEntity(
+            shiftDate = "2026-11-25",
+            shiftDateEpochDay = LocalDate.of(2026, 11, 25).toEpochDay(),
+            netWorkedMillis = 60L * 3_600_000L
+        )
+
+        val baselineProjected = WageCalculator.calculateProjectedPeriodEstimate(
+            period = period,
+            allPunches = listOf(under40Punch, priorPeriodPunch),
+            wageConfig = staleConfig,
+            frequency = PayFrequency.BI_WEEKLY,
+            allowVerifiedPay = true,
+            allowManualHolidayOverrides = false
+        )
+        // 24h in Week 1 (< 40h) + 0h in Week 2 -> assumes 40h + 40h = 80h -> $2000 gross -> $1600 net
+        assertEquals(80.0, baselineProjected.totalHours, 0.01)
+        assertEquals(0.0, baselineProjected.overtimeHours, 0.01)
+        assertEquals(0.0, baselineProjected.holidayPay, 0.01)
+        assertEquals(1600.0, baselineProjected.effectiveTakeHomePay, 0.01)
+
+        // When Week 1 goes above 40h (e.g., 46h punched), Week 1 increases while Week 2 remains 40h.
+        val otPunch = TimePunchEntity(
+            shiftDate = "2026-12-08",
+            shiftDateEpochDay = LocalDate.of(2026, 12, 8).toEpochDay(),
+            netWorkedMillis = 22L * 3_600_000L
+        )
+        val otProjected = WageCalculator.calculateProjectedPeriodEstimate(
+            period = period,
+            allPunches = listOf(under40Punch, otPunch, priorPeriodPunch),
+            wageConfig = staleConfig,
+            frequency = PayFrequency.BI_WEEKLY,
+            allowVerifiedPay = true,
+            allowManualHolidayOverrides = false
+        )
+        // 46h W1 (40 reg + 6 OT = 1225) + 40h W2 (1000) = 2225 gross * 0.80 = 1780 net
+        assertEquals(86.0, otProjected.totalHours, 0.01)
+        assertEquals(6.0, otProjected.overtimeHours, 0.01)
+        assertEquals(1780.0, otProjected.effectiveTakeHomePay, 0.01)
     }
 }

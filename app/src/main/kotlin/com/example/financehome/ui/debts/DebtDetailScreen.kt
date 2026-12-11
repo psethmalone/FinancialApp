@@ -627,8 +627,8 @@ fun DebtDetailScreen(
             debt = liveDebt,
             currencyFormat = currencyFormat,
             onDismiss = { showPayDialog = false },
-            onConfirmPayment = { amount ->
-                viewModel.onEvent(DebtsCashFlowUiEvent.PayDebt(liveDebt, amount))
+            onConfirmPayment = { amount, feeAmount ->
+                viewModel.onEvent(DebtsCashFlowUiEvent.PayDebt(liveDebt, amount, feeAmount = feeAmount))
                 showPayDialog = false
             }
         )

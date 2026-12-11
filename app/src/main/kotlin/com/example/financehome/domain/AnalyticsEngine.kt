@@ -24,6 +24,7 @@
 package com.example.financehome.domain
 
 import androidx.compose.ui.graphics.Color
+import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
 import java.time.Instant
@@ -54,6 +55,8 @@ object AnalyticsEngine {
         "Entertainment" to Color(0xFF7B1FA2),   // Purple
         "Healthcare" to Color(0xFFD32F2F),      // Red
         "Health" to Color(0xFFD32F2F),
+        "Debts" to Color(0xFF5E35B1),           // Deep Violet
+        "Fees" to Color(0xFF6D4C41),            // Espresso Brown
         "Other" to Color(0xFF546E7A)            // Blue Grey
     )
 
@@ -91,9 +94,11 @@ object AnalyticsEngine {
         transactions: List<Transaction>,
         period: AnalyticsPeriod,
         today: LocalDate = LocalDate.now(),
-        zoneId: ZoneId = ZoneId.systemDefault()
+        zoneId: ZoneId = ZoneId.systemDefault(),
+        debts: List<Debt> = emptyList()
     ): AnalyticsReport {
         val (startDate, endDate) = computeDateRange(period, today, transactions, zoneId)
+        val debtsById = debts.associateBy { it.id }
 
         // Convert each transaction's epoch-millisecond timestamp into a local calendar date once up front.
         val transactionsWithDates = transactions.map { t ->
@@ -107,19 +112,19 @@ object AnalyticsEngine {
         }.map { it.first }
 
         // Cash flow summary (income, expense, savings, needs vs wants)
-        val cashFlow = computeCashFlow(periodTransactions)
+        val cashFlow = computeCashFlow(periodTransactions, debtsById)
 
         // Category breakdown (sorted largest to smallest)
-        val categorySlices = computeCategorySlices(periodTransactions, cashFlow.totalExpense)
+        val categorySlices = computeCategorySlices(periodTransactions, cashFlow.totalExpense, debtsById)
 
         // Weekly breakdown (always uses transactionsWithDates so rolling windows have full history)
-        val (weeklyBars, avgWeekly) = computeWeeklyBars(transactionsWithDates, period, startDate, endDate, today)
+        val (weeklyBars, avgWeekly) = computeWeeklyBars(transactionsWithDates, period, startDate, endDate, today, debtsById)
 
         // Monthly trends across last 6 calendar months (independent of selected period filter)
-        val monthlyTrends = computeMonthlyTrends(transactionsWithDates, today)
+        val monthlyTrends = computeMonthlyTrends(transactionsWithDates, today, debtsById)
 
         // Top 5 merchants in the selected period
-        val topMerchants = computeTopMerchants(periodTransactions)
+        val topMerchants = computeTopMerchants(periodTransactions, debtsById)
 
         return AnalyticsReport(
             period = period,
@@ -152,7 +157,10 @@ object AnalyticsEngine {
      * Sums income (non-transfer credits) and qualified spending (via `isQualifiedSpending()`),
      * splitting spending into Needs (`!isDiscretionary`) vs. Wants (`isDiscretionary`).
      */
-    private fun computeCashFlow(transactions: List<Transaction>): CashFlowSummary {
+    private fun computeCashFlow(
+        transactions: List<Transaction>,
+        debtsById: Map<String, Debt> = emptyMap()
+    ): CashFlowSummary {
         var totalIncome = 0.0
         var totalExpense = 0.0
         var needsTotal = 0.0
@@ -164,7 +172,7 @@ object AnalyticsEngine {
                 if (!t.isInternalTransfer()) {
                     totalIncome += t.amount
                 }
-            } else if (t.isQualifiedSpending()) {
+            } else if (t.isQualifiedSpending(debtsById)) {
                 // `isQualifiedSpending()` already filters out transfers, card payments, refunds, and work-reimbursable items.
                 totalExpense += t.amount
                 if (t.isDiscretionary) {
@@ -203,9 +211,10 @@ object AnalyticsEngine {
      */
     private fun computeCategorySlices(
         transactions: List<Transaction>,
-        totalExpense: Double
+        totalExpense: Double,
+        debtsById: Map<String, Debt> = emptyMap()
     ): List<CategorySlice> {
-        val debits = transactions.filter { it.isQualifiedSpending() }
+        val debits = transactions.filter { it.isQualifiedSpending(debtsById) }
         if (debits.isEmpty() || totalExpense <= 0.0) return emptyList()
 
         return debits.groupBy { it.category }
@@ -239,7 +248,8 @@ object AnalyticsEngine {
         period: AnalyticsPeriod,
         startDate: LocalDate,
         endDate: LocalDate,
-        today: LocalDate
+        today: LocalDate,
+        debtsById: Map<String, Debt> = emptyMap()
     ): Pair<List<WeeklyBarData>, Double> {
         val bars = mutableListOf<WeeklyBarData>()
 
@@ -261,7 +271,7 @@ object AnalyticsEngine {
                 val wEnd = LocalDate.of(year, month, minOf(endDay, totalDays))
 
                 val spend = transactionsWithDates
-                    .filter { (t, date) -> t.isQualifiedSpending() && !date.isBefore(wStart) && !date.isAfter(wEnd) }
+                    .filter { (t, date) -> t.isQualifiedSpending(debtsById) && !date.isBefore(wStart) && !date.isAfter(wEnd) }
                     .sumOf { it.first.amount }
 
                 val isCurrent = !today.isBefore(wStart) && !today.isAfter(wEnd)
@@ -285,7 +295,7 @@ object AnalyticsEngine {
             for (i in 0 until numWeeks) {
                 val currentStart = currentEnd.minusDays(6)
                 val spend = transactionsWithDates
-                    .filter { (t, date) -> t.isQualifiedSpending() && !date.isBefore(currentStart) && !date.isAfter(currentEnd) }
+                    .filter { (t, date) -> t.isQualifiedSpending(debtsById) && !date.isBefore(currentStart) && !date.isAfter(currentEnd) }
                     .sumOf { it.first.amount }
 
                 val isCurrent = !today.isBefore(currentStart) && !today.isAfter(currentEnd)
@@ -316,7 +326,8 @@ object AnalyticsEngine {
      */
     private fun computeMonthlyTrends(
         transactionsWithDates: List<Pair<Transaction, LocalDate>>,
-        today: LocalDate
+        today: LocalDate,
+        debtsById: Map<String, Debt> = emptyMap()
     ): List<MonthlyTrendData> {
         val trends = mutableListOf<MonthlyTrendData>()
         val dtf = DateTimeFormatter.ofPattern("MMM", Locale.US)
@@ -338,7 +349,7 @@ object AnalyticsEngine {
                     if (!t.isInternalTransfer()) {
                         income += t.amount
                     }
-                } else if (t.isQualifiedSpending()) {
+                } else if (t.isQualifiedSpending(debtsById)) {
                     expense += t.amount
                 }
             }
@@ -361,8 +372,11 @@ object AnalyticsEngine {
     /**
      * Ranks merchants by total qualified spending in the period and returns the top 5.
      */
-    private fun computeTopMerchants(transactions: List<Transaction>): List<MerchantSpend> {
-        return transactions.filter { it.isQualifiedSpending() }
+    private fun computeTopMerchants(
+        transactions: List<Transaction>,
+        debtsById: Map<String, Debt> = emptyMap()
+    ): List<MerchantSpend> {
+        return transactions.filter { it.isQualifiedSpending(debtsById) }
             .groupBy { it.merchant }
             .map { (merchant, txList) ->
                 MerchantSpend(

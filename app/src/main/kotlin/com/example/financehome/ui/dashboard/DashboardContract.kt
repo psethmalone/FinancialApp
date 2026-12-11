@@ -152,7 +152,12 @@ sealed interface DashboardUiEvent {
     // Marking bills paid or making debt payments
     data class ToggleBillPaid(val bill: Bill, val targetDate: LocalDate? = null) : DashboardUiEvent
     data class ToggleDebtPaid(val debt: Debt, val targetDate: LocalDate? = null) : DashboardUiEvent
-    data class PayDebt(val debt: Debt, val paymentAmount: Double, val targetDate: LocalDate? = null) : DashboardUiEvent
+    data class PayDebt(
+        val debt: Debt,
+        val paymentAmount: Double,
+        val targetDate: LocalDate? = null,
+        val feeAmount: Double = 0.0
+    ) : DashboardUiEvent
     // Analytics view toggle, spending alerts & chart period filter
     data class SetAnalyticsActive(val active: Boolean) : DashboardUiEvent
     data class UpdateSpendingAlertConfig(val config: SpendingAlertConfig) : DashboardUiEvent
@@ -189,8 +194,8 @@ sealed interface DashboardUiEvent {
     data class DeleteReceiptItem(val item: ReceiptItem) : DashboardUiEvent
     data class RemoveReceipt(val transactionId: String) : DashboardUiEvent
     // Linking/unlinking a bank transaction to a scheduled bill or debt
-    data class LinkTransactionToBill(val transactionId: String, val billId: String) : DashboardUiEvent
-    data class LinkTransactionToDebt(val transactionId: String, val debtId: String, val amount: Double) : DashboardUiEvent
+    data class LinkTransactionToBill(val transactionId: String, val billId: String, val feeAmount: Double = 0.0) : DashboardUiEvent
+    data class LinkTransactionToDebt(val transactionId: String, val debtId: String, val amount: Double, val feeAmount: Double = 0.0) : DashboardUiEvent
     data class UnlinkTransactionObligation(val transactionId: String) : DashboardUiEvent
     // Quick Time Clock shift punches (Punch In -> Lunch -> Return -> Clock Out) & update check
     data object AdvanceShiftPunch : DashboardUiEvent

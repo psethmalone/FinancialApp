@@ -197,6 +197,8 @@ fun CashFlowHeroCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Column {
+                        val periodFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+                        val hasWorkPeriod = breakdown.activeWorkPeriodStart != null && breakdown.activeWorkPeriodInclusiveEnd != null
                         Text(
                             text = "Payday $nextPayDateStr • ${if (breakdown.daysUntilPay == 0L) "TODAY" else "${breakdown.daysUntilPay}d"}",
                             style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
@@ -209,9 +211,16 @@ fun CashFlowHeroCard(
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
                             Text(
-                                text = "Deposit: ${currencyFormat.format(breakdown.currentTakeHomePay)}",
+                                text = if (hasWorkPeriod) {
+                                    "Next Check: ${currencyFormat.format(breakdown.currentTakeHomePay)} • Work ${breakdown.activeWorkPeriodStart!!.format(periodFmt)}–${breakdown.activeWorkPeriodInclusiveEnd!!.format(periodFmt)}"
+                                } else {
+                                    "Deposit: ${currencyFormat.format(breakdown.currentTakeHomePay)}"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             if (wageEstimate.overtimeHours > 0.0) {
                                 Text(
@@ -355,6 +364,16 @@ fun CashFlowHeroCard(
                         ),
                         color = safeColor
                     )
+                    if (breakdown.fundedFromPayDate != null && breakdown.fundedFromTakeHomePay != null) {
+                        val fundedFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+                        Text(
+                            text = "From ${breakdown.fundedFromPayDate.format(fundedFmt)} check (${currencyFormat.format(breakdown.fundedFromTakeHomePay)})",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.78f),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
 
                 Column(horizontalAlignment = Alignment.End) {

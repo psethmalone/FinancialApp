@@ -158,7 +158,12 @@ sealed interface DebtsCashFlowUiEvent {
         val dueDayOfMonth: Int,
         val type: DebtType
     ) : DebtsCashFlowUiEvent
-    data class PayDebt(val debt: Debt, val paymentAmount: Double, val targetDate: LocalDate? = null) : DebtsCashFlowUiEvent
+    data class PayDebt(
+        val debt: Debt,
+        val paymentAmount: Double,
+        val targetDate: LocalDate? = null,
+        val feeAmount: Double = 0.0
+    ) : DebtsCashFlowUiEvent
     // Recurring bill CRUD and payment / paid-toggle actions
     data class AddBill(
         val name: String,
@@ -188,7 +193,8 @@ sealed interface DebtsCashFlowUiEvent {
         val bill: Bill,
         val targetDate: LocalDate? = null,
         val paymentAmount: Double? = null,
-        val updateRecurringAmount: Boolean = false
+        val updateRecurringAmount: Boolean = false,
+        val feeAmount: Double = 0.0
     ) : DebtsCashFlowUiEvent
     // Paycheck schedule, hourly wage, holiday pay, and shift time-clock events (Cash Flow screen)
     data class UpdatePaycheckConfig(val config: PaycheckConfig) : DebtsCashFlowUiEvent

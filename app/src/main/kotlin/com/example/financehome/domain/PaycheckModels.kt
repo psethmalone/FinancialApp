@@ -228,7 +228,11 @@ data class PaycheckBreakdown(
     val travelPerDiemTotal: Double = 0.0,
     val travelBonusTotal: Double = 0.0,
     val travelCompensationTotal: Double = travelPerDiemTotal + travelBonusTotal,
-    val combinedAnticipatedPayout: Double = currentTakeHomePay
+    val combinedAnticipatedPayout: Double = currentTakeHomePay,
+    val fundedFromPayDate: LocalDate? = null,
+    val fundedFromTakeHomePay: Double? = null,
+    val activeWorkPeriodStart: LocalDate? = null,
+    val activeWorkPeriodInclusiveEnd: LocalDate? = null
 ) {
     // Backwards compatibility properties
     val billsDueInPeriod: List<UpcomingBillScheduleItem>

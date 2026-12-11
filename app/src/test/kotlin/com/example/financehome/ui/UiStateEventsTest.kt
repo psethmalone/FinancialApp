@@ -19,6 +19,8 @@ import com.example.financehome.data.repository.TransactionRepository
 import com.example.financehome.data.repository.TravelRepository
 import com.example.financehome.data.repository.UnrecognizedNotificationRepository
 import com.example.financehome.data.repository.WageRepository
+import com.example.financehome.domain.AnalyticsEngine
+import com.example.financehome.domain.AnalyticsPeriod
 import com.example.financehome.domain.PayoffStrategy
 import com.example.financehome.domain.RefundableStatus
 import com.example.financehome.domain.TravelBonusMode
@@ -898,6 +900,107 @@ class UiStateEventsTest {
         } finally {
             travelCollector.cancel()
             txCollector.cancel()
+            store.clear()
+        }
+    }
+
+    @Test
+    fun debtsAndTransactions_paymentWithFee_deductsPrincipalFromDebtAndLogsFeeCategory() = runBlocking {
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val receiptRepo = ReceiptRepository(context, db.receiptDao(), db.transactionDao())
+        val billRepo = BillRepository(
+            db.billDao(),
+            db.billOccurrenceDao(),
+            db.merchantBillRuleDao(),
+            db.transactionDao(),
+            context
+        )
+        val debtRepo = DebtRepository(db.debtDao())
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val wageRepo = WageRepository(context, db.wageDao())
+        val alertRepo = SpendingAlertRepository(context)
+        val alertManager = SpendingAlertManager(context, alertRepo, billRepo, db.billDao(), db.debtDao(), db.transactionDao(), wageRepo)
+        val unrecRepo = UnrecognizedNotificationRepository(db.unrecognizedNotificationDao())
+        val customCategoryRepo = CustomCategoryRepository(context)
+
+        val store = ViewModelStore()
+        val txVm = store.obtain(TransactionsViewModel::class.java) {
+            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo, customCategoryRepo)
+        }
+        val debtsVm = store.obtain(DebtsViewModel::class.java) {
+            DebtsViewModel(debtRepo, billRepo, wageRepo, txRepo, alertRepo, alertManager, unrecRepo, travelRepo)
+        }
+        val txCollector = launch(mainDispatcher) { txVm.uiState.collect {} }
+        val debtsCollector = launch(mainDispatcher) { debtsVm.uiState.collect {} }
+
+        try {
+            debtRepo.addDebt("Restitution", 2000.0, 0.0, 500.0, DebtType.OTHER, 15)
+            val debt = withTimeout(20000) {
+                debtsVm.uiState.first { state ->
+                    state.debts.any { it.name == "Restitution" }
+                }.debts.first { it.name == "Restitution" }
+            }
+
+            val today = LocalDate.now()
+            debtsVm.onEvent(
+                DebtsCashFlowUiEvent.PayDebt(
+                    debt = debt,
+                    paymentAmount = 500.0,
+                    targetDate = today,
+                    feeAmount = 17.50
+                )
+            )
+            // Only $500 principal reduces the debt ($2000 -> $1500), while $17.50 is logged separately in "Fees".
+            val afterPayState = withTimeout(20000) {
+                debtsVm.uiState.first { state ->
+                    state.debts.firstOrNull { it.id == debt.id }?.currentBalance == 1500.0
+                }
+            }
+            assertEquals(1500.0, afterPayState.debts.first { it.id == debt.id }.currentBalance, 0.01)
+
+            val txState = withTimeout(20000) {
+                txVm.uiState.first { state ->
+                    state.transactions.any { it.linkedDebtId == debt.id && it.amount == 500.0 } &&
+                        state.transactions.any { it.category == "Fees" && it.amount == 17.50 }
+                }
+            }
+            val report = AnalyticsEngine.generateReport(
+                transactions = txState.transactions,
+                period = AnalyticsPeriod.THIS_MONTH,
+                today = today,
+                debts = afterPayState.debts
+            )
+            assertEquals(517.50, report.cashFlow.totalExpense, 0.01)
+            assertEquals(500.0, report.categorySlices.first { it.category == "Debts" }.amount, 0.01)
+            assertEquals(17.50, report.categorySlices.first { it.category == "Fees" }.amount, 0.01)
+
+            // Linking a bank transaction of $317.50 with an included $17.50 fee deducts only $300 principal.
+            val insertedBankTx = txRepo.addManualTransaction(
+                amount = 317.50,
+                merchant = "Court Portal",
+                category = "Shopping",
+                type = TransactionType.DEBIT,
+                isDiscretionary = true
+            )
+            val latestDebt = afterPayState.debts.first { it.id == debt.id }
+            txVm.onEvent(
+                TransactionsUiEvent.LinkTransactionToDebt(
+                    transactionId = insertedBankTx.id,
+                    debtId = latestDebt.id,
+                    amount = insertedBankTx.amount,
+                    feeAmount = 17.50
+                )
+            )
+
+            val afterLinkState = withTimeout(20000) {
+                debtsVm.uiState.first { state ->
+                    state.debts.firstOrNull { it.id == debt.id }?.currentBalance == 1200.0
+                }
+            }
+            assertEquals(1200.0, afterLinkState.debts.first { it.id == debt.id }.currentBalance, 0.01)
+        } finally {
+            txCollector.cancel()
+            debtsCollector.cancel()
             store.clear()
         }
     }
