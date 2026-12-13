@@ -62,6 +62,7 @@ import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.isBillPaidForDate
 import com.example.financehome.domain.CycleFilterMode
 import com.example.financehome.domain.ObligationType
+import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.UpcomingObligationItem
 import com.example.financehome.ui.debts.DebtsCashFlowUiEvent
 import com.example.financehome.ui.debts.DebtsViewModel
@@ -131,6 +132,7 @@ fun CashFlowScreen(
     var showEditWageDialog by remember { mutableStateOf(false) }
     var showEditShiftDialog by remember { mutableStateOf(false) }
     var editingShiftPunch by remember { mutableStateOf<TimePunchEntity?>(null) }
+    var editingShiftInitialDate by remember { mutableStateOf<LocalDate?>(null) }
     var showLogPastPeriodDialog by remember { mutableStateOf(false) }
     var initialPastPeriodForDialog by remember { mutableStateOf<com.example.financehome.domain.WorkPayPeriod?>(null) }
     var showVerifyPaydayDialog by remember { mutableStateOf(false) }
@@ -416,7 +418,9 @@ fun CashFlowScreen(
                                 todayWorkedHours = uiState.todayWorkedHours,
                                 currencyFormat = currencyFormat,
                                 onPunchShift = { viewModel.onEvent(DebtsCashFlowUiEvent.AdvanceShiftPunch) },
-                                onOpenFullEstimator = { showPaycheckHoursSheet = true }
+                                onOpenFullEstimator = { showPaycheckHoursSheet = true },
+                                week1ClockedHours = uiState.week1ClockedHours,
+                                week2ClockedHours = uiState.week2ClockedHours
                             )
                         }
 
@@ -511,14 +515,20 @@ fun CashFlowScreen(
         CashFlowEditShiftDialog(
             initialPunch = editingShiftPunch,
             recentPunches = uiState.timePunches,
-            onDismiss = { showEditShiftDialog = false },
+            initialDate = editingShiftInitialDate,
+            onDismiss = {
+                showEditShiftDialog = false
+                editingShiftInitialDate = null
+            },
             onSave = { punch ->
                 viewModel.onEvent(DebtsCashFlowUiEvent.SaveManualShiftPunch(punch))
                 showEditShiftDialog = false
+                editingShiftInitialDate = null
             },
             onDelete = { punch ->
                 viewModel.onEvent(DebtsCashFlowUiEvent.DeleteShiftPunch(punch))
                 showEditShiftDialog = false
+                editingShiftInitialDate = null
             }
         )
     }
@@ -670,12 +680,34 @@ fun CashFlowScreen(
                     onResetActiveShift = { viewModel.onEvent(DebtsCashFlowUiEvent.ResetActiveShift) },
                     onEditShiftPunch = { punch ->
                         editingShiftPunch = punch
+                        editingShiftInitialDate = null
                         showEditShiftDialog = true
                     },
                     shiftHistoryGroups = uiState.shiftHistoryGroups,
                     onLogPastPeriodHours = { period ->
                         initialPastPeriodForDialog = period
                         showLogPastPeriodDialog = true
+                    },
+                    week1ClockedHours = uiState.week1ClockedHours,
+                    week2ClockedHours = uiState.week2ClockedHours,
+                    onFixWeekPunch = { weekNum, defaultDate ->
+                        val workPeriod = PaycheckCalculator.getActiveWorkPeriod(uiState.paycheckConfig, LocalDate.now())
+                        val weekStartEpoch = if (weekNum == 2 && workPeriod.week2Start != null) {
+                            workPeriod.week2Start.toEpochDay()
+                        } else {
+                            workPeriod.week1Start.toEpochDay()
+                        }
+                        val weekEndEpoch = if (weekNum == 2 && workPeriod.week2End != null) {
+                            workPeriod.week2End.toEpochDay()
+                        } else {
+                            workPeriod.week1End.toEpochDay()
+                        }
+                        val latestInWeek = uiState.timePunches.firstOrNull {
+                            it.shiftDateEpochDay in weekStartEpoch until weekEndEpoch
+                        }
+                        editingShiftPunch = latestInWeek
+                        editingShiftInitialDate = if (latestInWeek == null) defaultDate else null
+                        showEditShiftDialog = true
                     }
                 )
             }

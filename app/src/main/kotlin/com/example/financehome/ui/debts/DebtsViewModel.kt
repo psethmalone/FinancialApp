@@ -250,8 +250,16 @@ class DebtsViewModel @Inject constructor(
             .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0).roundToInt() / 100.0
         val cycleStartEpoch = workPeriod.startDate.toEpochDay()
         val cycleEndEpoch = workPeriod.endDate.toEpochDay()
-        val cycleWorkedHours = (punches.filter { it.shiftDateEpochDay in cycleStartEpoch until cycleEndEpoch }
+        val activePeriodPunches = punches.filter { it.shiftDateEpochDay in cycleStartEpoch until cycleEndEpoch }
+        val cycleWorkedHours = (activePeriodPunches
             .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0).roundToInt() / 100.0
+        val activePeriodSummary = WageCalculator.summarizePeriodPunches(
+            period = workPeriod,
+            periodPunches = activePeriodPunches,
+            wageConfig = wConfig,
+            isWeekly = pConfig.frequency == PayFrequency.WEEKLY,
+            computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
+        )
         val shiftHistoryGroups = WageCalculator.partitionPunchesByPayPeriod(
             punches = punches,
             paycheckConfig = pConfig,
@@ -286,7 +294,9 @@ class DebtsViewModel @Inject constructor(
             shiftHistoryGroups = shiftHistoryGroups,
             activeShift = activeShift,
             todayWorkedHours = todayWorkedHours,
-            cycleWorkedHours = cycleWorkedHours
+            cycleWorkedHours = cycleWorkedHours,
+            week1ClockedHours = activePeriodSummary.week1Hours,
+            week2ClockedHours = activePeriodSummary.week2Hours
         )
     }
 
@@ -543,6 +553,8 @@ class DebtsViewModel @Inject constructor(
                 activeShift = pay.activeShift,
                 todayWorkedHours = pay.todayWorkedHours,
                 cycleWorkedHours = pay.cycleWorkedHours,
+                week1ClockedHours = pay.week1ClockedHours,
+                week2ClockedHours = pay.week2ClockedHours,
                 unrecognizedNotifications = notifPair.first,
                 unresolvedNotificationCount = notifPair.second,
                 projectedScenarioItems = scenarioItems,
@@ -1103,6 +1115,8 @@ class DebtsViewModel @Inject constructor(
         val shiftHistoryGroups: List<com.example.financehome.domain.WorkPeriodShiftHistoryGroup>,
         val activeShift: TimePunchEntity?,
         val todayWorkedHours: Double,
-        val cycleWorkedHours: Double
+        val cycleWorkedHours: Double,
+        val week1ClockedHours: Double = 0.0,
+        val week2ClockedHours: Double = 0.0
     )
 }

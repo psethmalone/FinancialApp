@@ -102,6 +102,8 @@ data class DebtsCashFlowUiState(
     val activeShift: TimePunchEntity? = null,
     val todayWorkedHours: Double = 0.0,
     val cycleWorkedHours: Double = 0.0,
+    val week1ClockedHours: Double = 0.0,
+    val week2ClockedHours: Double = 0.0,
     // Unrecognized bank notifications waiting for review on Cash Flow
     val unrecognizedNotifications: List<UnrecognizedNotification> = emptyList(),
     val unresolvedNotificationCount: Int = 0,

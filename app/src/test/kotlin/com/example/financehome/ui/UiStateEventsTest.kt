@@ -11,6 +11,8 @@ import androidx.test.core.app.ApplicationProvider
 import com.example.financehome.data.local.AppDatabase
 import com.example.financehome.data.model.BillRecurrence
 import com.example.financehome.data.model.DebtType
+import com.example.financehome.data.model.ShiftStatus
+import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.data.repository.BillRepository
 import com.example.financehome.data.repository.CustomCategoryRepository
@@ -482,6 +484,105 @@ class UiStateEventsTest {
             }
             val topTarget = snowballState.debtStatuses.first { it.isPriorityTarget }
             assertEquals("Small Card", topTarget.debt.name)
+        } finally {
+            collector.cancel()
+            store.clear()
+        }
+    }
+
+    @Test
+    fun debtsViewModel_clockPunchesDriveClockedWeekHoursAndOvertime() = runBlocking {
+        val debtRepo = DebtRepository(db.debtDao())
+        val billRepo = BillRepository(
+            db.billDao(),
+            db.billOccurrenceDao(),
+            db.merchantBillRuleDao(),
+            db.transactionDao(),
+            context
+        )
+        val today = LocalDate.now()
+        // Anchor work period right on today so `today` falls inside Week 1 reliably regardless of test date.
+        val pConfig = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            anchorPayDateEpochDay = today.plusDays(18).toEpochDay(),
+            anchorWorkPeriodStartEpochDay = today.toEpochDay()
+        )
+        billRepo.updatePaycheckConfig(pConfig)
+        val wageRepo = WageRepository(context, db.wageDao())
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val alertRepo = SpendingAlertRepository(context)
+        val alertManager = SpendingAlertManager(
+            context,
+            alertRepo,
+            billRepo,
+            db.billDao(),
+            db.debtDao(),
+            db.transactionDao(),
+            wageRepo
+        )
+        val unrecRepo = UnrecognizedNotificationRepository(db.unrecognizedNotificationDao())
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val store = ViewModelStore()
+        val vm = store.obtain(DebtsViewModel::class.java) {
+            DebtsViewModel(
+                debtRepo = debtRepo,
+                billRepo = billRepo,
+                wageRepo = wageRepo,
+                transactionRepo = txRepo,
+                spendingAlertRepo = alertRepo,
+                spendingAlertManager = alertManager,
+                unrecognizedNotificationRepo = unrecRepo,
+                travelRepo = travelRepo
+            )
+        }
+        val collector = launch(mainDispatcher) { vm.uiState.collect {} }
+
+        try {
+            // Even before any clock punch, clocked Week 1 & Week 2 hours start at 0.0 (not 40.0 defaults).
+            val initial = withTimeout(15000) { vm.uiState.first { it.paycheckConfig.anchorWorkPeriodStartEpochDay == today.toEpochDay() } }
+            assertEquals(0.0, initial.week1ClockedHours, 0.01)
+            assertEquals(0.0, initial.week2ClockedHours, 0.01)
+
+            // Save 45 hours in Week 1 across 5 days (4x10h + 1x5h) -> 40h regular + 5h overtime; Week 2 remains 0.0.
+            for (offset in 0L until 4L) {
+                val d = today.plusDays(offset)
+                val dIn = d.atTime(8, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                val dOut = d.atTime(18, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+                vm.onEvent(
+                    DebtsCashFlowUiEvent.SaveManualShiftPunch(
+                        TimePunchEntity(
+                            shiftDate = d.toString(),
+                            shiftDateEpochDay = d.toEpochDay(),
+                            clockInTime = dIn,
+                            clockOutTime = dOut,
+                            status = ShiftStatus.CLOCKED_OUT.name,
+                            netWorkedMillis = 10L * 3_600_000L
+                        )
+                    )
+                )
+            }
+            val fifthDay = today.plusDays(4L)
+            val fifthInMs = fifthDay.atTime(8, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val fifthOutMs = fifthDay.atTime(13, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            vm.onEvent(
+                DebtsCashFlowUiEvent.SaveManualShiftPunch(
+                    TimePunchEntity(
+                        shiftDate = fifthDay.toString(),
+                        shiftDateEpochDay = fifthDay.toEpochDay(),
+                        clockInTime = fifthInMs,
+                        clockOutTime = fifthOutMs,
+                        status = ShiftStatus.CLOCKED_OUT.name,
+                        netWorkedMillis = 5L * 3_600_000L
+                    )
+                )
+            )
+
+            val afterOt = withTimeout(15000) {
+                vm.uiState.first { it.week1ClockedHours >= 44.99 }
+            }
+            assertEquals(45.0, afterOt.week1ClockedHours, 0.01)
+            assertEquals(0.0, afterOt.week2ClockedHours, 0.01)
+            assertEquals(5.0, afterOt.wageEstimate.overtimeHours, 0.01)
         } finally {
             collector.cancel()
             store.clear()

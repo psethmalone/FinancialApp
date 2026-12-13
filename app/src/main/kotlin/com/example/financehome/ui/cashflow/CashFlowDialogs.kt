@@ -357,8 +357,6 @@ fun CashFlowEditWageDialog(
     var standardHoursText by remember { mutableStateOf(currentConfig.standardWeeklyHours.toString()) }
     var holidayMultiplierText by remember { mutableStateOf(currentConfig.holidayPayMultiplier.toString()) }
     var customHolidayRateText by remember { mutableStateOf(currentConfig.holidayPayRate?.toString() ?: "") }
-    var week1Text by remember { mutableStateOf(currentConfig.week1Hours.toString()) }
-    var week2Text by remember { mutableStateOf(currentConfig.week2Hours.toString()) }
     var w1HolidayHoursText by remember { mutableStateOf(currentConfig.week1HolidayHours.toString()) }
     var w2HolidayHoursText by remember { mutableStateOf(currentConfig.week2HolidayHours.toString()) }
     var w1SickHoursText by remember { mutableStateOf(currentConfig.week1SickHours.toString()) }
@@ -376,8 +374,6 @@ fun CashFlowEditWageDialog(
         (standardHoursText.toDoubleOrNull() ?: -1.0) >= 0.0 &&
         (holidayMultiplierText.toDoubleOrNull() ?: -1.0) >= 0.0 &&
         isCustomHolidayValid &&
-        (week1Text.toDoubleOrNull() ?: -1.0) >= 0.0 &&
-        (week2Text.toDoubleOrNull() ?: -1.0) >= 0.0 &&
         (w1HolidayHoursText.toDoubleOrNull() ?: -1.0) >= 0.0 &&
         (w2HolidayHoursText.toDoubleOrNull() ?: -1.0) >= 0.0 &&
         (w1SickHoursText.toDoubleOrNull() ?: -1.0) >= 0.0 &&
@@ -385,7 +381,7 @@ fun CashFlowEditWageDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Wage, Holiday & Hours Settings") },
+        title = { Text("Wage, Holiday & PTO Settings") },
         text = {
             Column(
                 modifier = Modifier
@@ -394,7 +390,7 @@ fun CashFlowEditWageDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 Text(
-                    text = "Configure your hourly pay, overtime, holiday pay rates, and weekly hours.",
+                    text = "Configure your hourly pay, overtime, holiday pay rates, and weekly PTO hours. Regular and overtime hours track automatically from Time Clock punches.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -468,32 +464,6 @@ fun CashFlowEditWageDialog(
                 )
 
                 Text(
-                    text = "Logged Worked Hours This Period:",
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
-                )
-
-                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = week1Text,
-                        onValueChange = { week1Text = it },
-                        label = { Text("Week 1 Hours") },
-                        singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                        modifier = Modifier.weight(1f)
-                    )
-                    if (frequency != PayFrequency.WEEKLY) {
-                        OutlinedTextField(
-                            value = week2Text,
-                            onValueChange = { week2Text = it },
-                            label = { Text("Week 2 Hours") },
-                            singleLine = true,
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-                }
-
-                Text(
                     text = "Holiday & Sick/Vacation Hours:",
                     style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold)
                 )
@@ -556,8 +526,6 @@ fun CashFlowEditWageDialog(
                             standardWeeklyHours = standardHoursText.toDoubleOrNull() ?: currentConfig.standardWeeklyHours,
                             holidayPayMultiplier = holidayMultiplierText.toDoubleOrNull() ?: currentConfig.holidayPayMultiplier,
                             holidayPayRate = customHolidayRateParsed,
-                            week1Hours = week1Text.toDoubleOrNull() ?: currentConfig.week1Hours,
-                            week2Hours = week2Text.toDoubleOrNull() ?: currentConfig.week2Hours,
                             week1HolidayHours = w1HolidayHoursText.toDoubleOrNull() ?: currentConfig.week1HolidayHours,
                             week2HolidayHours = w2HolidayHoursText.toDoubleOrNull() ?: currentConfig.week2HolidayHours,
                             week1HolidayBonusAmount = 0.0,
@@ -603,7 +571,8 @@ fun CashFlowEditShiftDialog(
     recentPunches: List<TimePunchEntity>,
     onDismiss: () -> Unit,
     onSave: (TimePunchEntity) -> Unit,
-    onDelete: (TimePunchEntity) -> Unit
+    onDelete: (TimePunchEntity) -> Unit,
+    initialDate: LocalDate? = null
 ) {
     val zone = remember { ZoneId.systemDefault() }
     val timeFmt = remember { DateTimeFormatter.ofPattern("HH:mm", Locale.US) }
@@ -612,7 +581,7 @@ fun CashFlowEditShiftDialog(
     var selectedPunch by remember { mutableStateOf(initialPunch) }
     var shiftDate by remember {
         mutableStateOf(
-            initialPunch?.let { LocalDate.ofEpochDay(it.shiftDateEpochDay) } ?: LocalDate.now()
+            initialPunch?.let { LocalDate.ofEpochDay(it.shiftDateEpochDay) } ?: initialDate ?: LocalDate.now()
         )
     }
 
@@ -630,10 +599,10 @@ fun CashFlowEditShiftDialog(
     var notesText by remember { mutableStateOf(initialPunch?.notes.orEmpty()) }
     var activeTimePickerField by remember { mutableStateOf<ShiftTimeField?>(null) }
 
-    // Helper called when tapping "+ New Shift" or any recent shift chip to populate all fields.
+    // Helper called when tapping "+ Missed Punch" or any recent shift chip to populate all fields.
     fun loadPunchIntoFields(punch: TimePunchEntity?) {
         selectedPunch = punch
-        shiftDate = punch?.let { LocalDate.ofEpochDay(it.shiftDateEpochDay) } ?: LocalDate.now()
+        shiftDate = punch?.let { LocalDate.ofEpochDay(it.shiftDateEpochDay) } ?: initialDate ?: LocalDate.now()
         clockInText = formatMillis(punch?.clockInTime)
         lunchOutText = formatMillis(punch?.lunchOutTime)
         lunchInText = formatMillis(punch?.lunchInTime)
@@ -711,7 +680,7 @@ fun CashFlowEditShiftDialog(
                     FilterChip(
                         selected = selectedPunch == null,
                         onClick = { loadPunchIntoFields(null) },
-                        label = { Text("+ New Shift") }
+                        label = { Text("+ Missed Punch") }
                     )
                     recentPunches.take(12).forEach { punch ->
                         val dateLabel = LocalDate.ofEpochDay(punch.shiftDateEpochDay).format(chipDateFmt)

@@ -141,7 +141,10 @@ fun CashFlowWageHoursCard(
     onEditShiftPunch: (TimePunchEntity?) -> Unit = {},
     onEditPaySchedule: (() -> Unit)? = null,
     shiftHistoryGroups: List<WorkPeriodShiftHistoryGroup> = emptyList(),
-    onLogPastPeriodHours: (WorkPayPeriod?) -> Unit = {}
+    onLogPastPeriodHours: (WorkPayPeriod?) -> Unit = {},
+    week1ClockedHours: Double = 0.0,
+    week2ClockedHours: Double = 0.0,
+    onFixWeekPunch: (Int, LocalDate) -> Unit = { _, _ -> onEditShiftPunch(activeShift ?: recentPunches.firstOrNull()) }
 ) {
     // Combine wage pay with travel per-diem/bonuses for gross and take-home totals.
     val combinedGrossPayout = wageEstimate.grossPay + travelCompensation.totalExtraIncome
@@ -156,12 +159,15 @@ fun CashFlowWageHoursCard(
     }
     val periodFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
 
-    // Calculate cycle-wide overtime and per-week live breakdowns so typed Weekly Time Tracker edits
-    // immediately update the Overtime, Sick/Vac, and Holiday readouts.
+    // Regular & Overtime hours are driven strictly by actual clock stamps (`time_punches`),
+    // while Sick/Vac and Holiday hours can be typed directly on each week card.
     val isWeeklySchedule = paycheckConfig.frequency == PayFrequency.WEEKLY
-    val manualCycleOvertime = maxOf(0.0, wageConfig.week1Hours - wageConfig.standardWeeklyHours) +
-        if (isWeeklySchedule) 0.0 else maxOf(0.0, wageConfig.week2Hours - wageConfig.standardWeeklyHours)
-    val displayCycleOvertime = maxOf(wageEstimate.overtimeHours, manualCycleOvertime)
+    val stdWeekly = maxOf(0.0, wageConfig.standardWeeklyHours)
+    val week1OvertimeClocked = maxOf(0.0, week1ClockedHours - stdWeekly)
+    val week2OvertimeClocked = if (isWeeklySchedule) 0.0 else maxOf(0.0, week2ClockedHours - stdWeekly)
+    val displayCycleRegular = minOf(week1ClockedHours, stdWeekly) +
+        if (isWeeklySchedule) 0.0 else minOf(week2ClockedHours, stdWeekly)
+    val displayCycleOvertime = week1OvertimeClocked + week2OvertimeClocked
     val displayCycleSick = maxOf(
         wageEstimate.sickHours,
         wageConfig.week1SickHours + if (isWeeklySchedule) 0.0 else wageConfig.week2SickHours
@@ -170,29 +176,29 @@ fun CashFlowWageHoursCard(
         wageEstimate.holidayHours,
         wageConfig.week1HolidayHours + if (isWeeklySchedule) 0.0 else wageConfig.week2HolidayHours
     )
-    val week1RowBreakdown = remember(wageConfig, paycheckConfig.frequency) {
+    val week1RowBreakdown = remember(wageConfig, week1ClockedHours, paycheckConfig.frequency) {
         PaycheckCalculator.calculateWeeklyGrossPay(
-            workedHours = wageConfig.week1Hours,
+            workedHours = week1ClockedHours,
             hourlyRate = wageConfig.hourlyWage,
             overtimeMultiplier = wageConfig.overtimeMultiplier,
             holidayHours = wageConfig.week1HolidayHours,
             holidayPayRate = wageConfig.effectiveHolidayRate,
             holidayBonusAmount = wageConfig.week1HolidayBonusAmount,
-            overtimeThresholdHours = wageConfig.standardWeeklyHours,
+            overtimeThresholdHours = stdWeekly,
             sickHours = wageConfig.week1SickHours,
             sickPayRate = wageConfig.hourlyWage
         )
     }
-    val week2RowBreakdown = remember(wageConfig, paycheckConfig.frequency) {
+    val week2RowBreakdown = remember(wageConfig, week2ClockedHours, paycheckConfig.frequency) {
         if (isWeeklySchedule) null
         else PaycheckCalculator.calculateWeeklyGrossPay(
-            workedHours = wageConfig.week2Hours,
+            workedHours = week2ClockedHours,
             hourlyRate = wageConfig.hourlyWage,
             overtimeMultiplier = wageConfig.overtimeMultiplier,
             holidayHours = wageConfig.week2HolidayHours,
             holidayPayRate = wageConfig.effectiveHolidayRate,
             holidayBonusAmount = wageConfig.week2HolidayBonusAmount,
-            overtimeThresholdHours = wageConfig.standardWeeklyHours,
+            overtimeThresholdHours = stdWeekly,
             sickHours = wageConfig.week2SickHours,
             sickPayRate = wageConfig.hourlyWage
         )
@@ -366,6 +372,7 @@ fun CashFlowWageHoursCard(
                 latestShift = recentPunches.firstOrNull(),
                 todayWorkedHours = todayWorkedHours,
                 cycleWorkedHours = cycleWorkedHours,
+                regularHours = displayCycleRegular,
                 overtimeHours = displayCycleOvertime,
                 sickHours = displayCycleSick,
                 holidayHours = displayCycleHoliday,
@@ -415,14 +422,14 @@ fun CashFlowWageHoursCard(
             }
 
             Text(
-                text = "Weekly Time Tracker (${String.format(Locale.US, "%.1f", wageEstimate.totalHours)}h total):",
+                text = "Weekly Time Tracker (${String.format(Locale.US, "%.2f", cycleWorkedHours)}h clocked):",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
             )
 
             val w1RangeLabel = "${workPeriod.week1Start.format(periodFmt)}–${workPeriod.week1InclusiveEnd.format(periodFmt)}"
             CashFlowHoursRow(
                 label = "Week 1 ($w1RangeLabel)",
-                hours = wageConfig.week1Hours,
+                hours = week1ClockedHours,
                 onDelta = onAdjustW1,
                 standardThreshold = wageConfig.standardWeeklyHours,
                 holidayHours = wageConfig.week1HolidayHours,
@@ -430,7 +437,7 @@ fun CashFlowWageHoursCard(
                 weeklyBreakdown = week1RowBreakdown,
                 currencyFormat = currencyFormat,
                 isActiveWeek = todayWeekNumber == 1,
-                onDirectWorkedHoursChange = { onSetWeekWorkedHours(1, it) },
+                onFixPunch = { onFixWeekPunch(1, minOf(today, workPeriod.week1InclusiveEnd)) },
                 onPtoInputsChange = { holHours, sickHrs -> onSetWeekPtoInputs(1, holHours, sickHrs) }
             )
 
@@ -440,9 +447,13 @@ fun CashFlowWageHoursCard(
                 } else {
                     ""
                 }
+                val w2DefaultDate = workPeriod.week2Start?.let { w2Start ->
+                    val w2End = workPeriod.week2InclusiveEnd ?: w2Start
+                    if (today.isBefore(w2Start)) w2Start else minOf(today, w2End)
+                } ?: today
                 CashFlowHoursRow(
                     label = "Week 2$w2RangeLabel",
-                    hours = wageConfig.week2Hours,
+                    hours = week2ClockedHours,
                     onDelta = onAdjustW2,
                     standardThreshold = wageConfig.standardWeeklyHours,
                     holidayHours = wageConfig.week2HolidayHours,
@@ -450,7 +461,7 @@ fun CashFlowWageHoursCard(
                     weeklyBreakdown = week2RowBreakdown ?: wageEstimate.week2Breakdown,
                     currencyFormat = currencyFormat,
                     isActiveWeek = todayWeekNumber == 2,
-                    onDirectWorkedHoursChange = { onSetWeekWorkedHours(2, it) },
+                    onFixPunch = { onFixWeekPunch(2, w2DefaultDate) },
                     onPtoInputsChange = { holHours, sickHrs -> onSetWeekPtoInputs(2, holHours, sickHrs) }
                 )
             }
@@ -491,7 +502,7 @@ fun CashFlowWageHoursCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Hours over ${String.format(Locale.US, "%.0f", wageConfig.standardWeeklyHours)}h/wk earn ${String.format(Locale.US, "%.1f", wageConfig.overtimeMultiplier)}x overtime. Sick/Vacation (${currencyFormat.format(wageConfig.hourlyWage)}/hr) & Holiday (${currencyFormat.format(wageConfig.effectiveHolidayRate)}/hr) add paid PTO without inflating your OT threshold.",
+                        text = "Regular & Overtime hours (${String.format(Locale.US, "%.0f", wageConfig.standardWeeklyHours)}h/wk threshold) track automatically from your Time Clock punches. Use Fix Punch to add a missed shift or correct an error, and enter Sick/Vacation (${currencyFormat.format(wageConfig.hourlyWage)}/hr) or Holiday (${currencyFormat.format(wageConfig.effectiveHolidayRate)}/hr) hours below.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline
                     )
@@ -502,7 +513,7 @@ fun CashFlowWageHoursCard(
 }
 
 /**
- * Shared 4-column tabular breakdown strip displaying Hours, Overtime, Sick/Vac, and Holiday hours
+ * Shared 4-column tabular breakdown strip displaying Regular, Overtime, Sick/Vac, and Holiday hours
  * cleanly on both the Clock Punch panel and each Weekly Time Tracker row.
  */
 @Composable
@@ -511,7 +522,7 @@ private fun HoursBreakdownMetricsStrip(
     overtimeHours: Double,
     sickHours: Double,
     holidayHours: Double,
-    overtimeText: String = String.format(Locale.US, "%.1fh", overtimeHours),
+    overtimeText: String = String.format(Locale.US, "%.2fh", overtimeHours),
     sickText: String = String.format(Locale.US, "%.1fh", sickHours),
     holidayText: String = String.format(Locale.US, "%.1fh", holidayHours),
     containerColor: Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
@@ -524,36 +535,45 @@ private fun HoursBreakdownMetricsStrip(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 8.dp, vertical = 6.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
             horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             listOf(
-                Triple("Hours", hoursText, MaterialTheme.colorScheme.onSurface),
+                Triple("Regular", hoursText, MaterialTheme.colorScheme.onSurface),
                 Triple("Overtime", overtimeText, if (overtimeHours > 0.0) ColorIncome else MaterialTheme.colorScheme.onSurface),
                 Triple("Sick/Vac", sickText, if (sickHours > 0.0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface),
                 Triple("Holiday", holidayText, if (holidayHours > 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
-            ).forEach { (metricLabel, metricValue, metricColor) ->
-                Column(
+            ).forEachIndexed { index, (metricLabel, metricValue, metricColor) ->
+                val isOvertimeHighlight = index == 1 && overtimeHours > 0.0
+                Surface(
                     modifier = Modifier.weight(1f),
-                    horizontalAlignment = Alignment.CenterHorizontally
+                    shape = RoundedCornerShape(6.dp),
+                    color = if (isOvertimeHighlight) ColorIncome.copy(alpha = 0.14f) else Color.Transparent
                 ) {
-                    Text(
-                        text = metricLabel,
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = metricValue,
-                        style = MaterialTheme.typography.labelMedium.copy(
-                            fontWeight = FontWeight.Bold,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = metricColor,
-                        maxLines = 1,
-                        softWrap = false
-                    )
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 3.dp, horizontal = 2.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = metricLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = if (isOvertimeHighlight) ColorIncome else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = metricValue,
+                            style = MaterialTheme.typography.labelMedium.copy(
+                                fontWeight = FontWeight.Bold,
+                                fontFeatureSettings = "tnum"
+                            ),
+                            color = metricColor,
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                    }
                 }
             }
         }
@@ -564,7 +584,7 @@ private fun HoursBreakdownMetricsStrip(
  * Draws the 4-state Time Clock panel inside [CashFlowWageHoursCard].
  * Clicking the primary button steps through:
  *   CLOCKED_OUT ("Punch In") -> WORKING ("Start Lunch") -> ON_LUNCH ("End Lunch") -> POST_LUNCH ("Clock Out").
- * Displays a 4-column Hours / Overtime / Sick/Vac / Holiday readout plus "Edit / Fix" and Reset Shift.
+ * Displays a 4-column Regular / Overtime / Sick/Vac / Holiday readout plus "Edit / Fix" and Reset Shift.
  */
 @Composable
 private fun WorkShiftClockPanel(
@@ -572,6 +592,7 @@ private fun WorkShiftClockPanel(
     latestShift: TimePunchEntity?,
     todayWorkedHours: Double,
     cycleWorkedHours: Double,
+    regularHours: Double = cycleWorkedHours,
     overtimeHours: Double = 0.0,
     sickHours: Double = 0.0,
     holidayHours: Double = 0.0,
@@ -644,7 +665,7 @@ private fun WorkShiftClockPanel(
                     }
                 }
                 Text(
-                    text = String.format(Locale.US, "Today %.2fh", todayWorkedHours),
+                    text = String.format(Locale.US, "Today %.2fh • Cycle %.2fh", todayWorkedHours, cycleWorkedHours),
                     style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -657,7 +678,7 @@ private fun WorkShiftClockPanel(
             )
 
             HoursBreakdownMetricsStrip(
-                hoursText = String.format(Locale.US, "%.2fh", cycleWorkedHours),
+                hoursText = String.format(Locale.US, "%.2fh", regularHours),
                 overtimeHours = overtimeHours,
                 sickHours = sickHours,
                 holidayHours = holidayHours,
@@ -874,10 +895,12 @@ private fun PayoutBreakdownLine(label: String, value: String) {
 }
 
 /**
- * Interactive editor row for one workweek (Week 1 or Week 2).
- * Supports quick -1h / +1h / +5h tap buttons as well as direct typing for
- * Worked Hours, Sick/Vacation Hours, and Holiday Hours, plus a live Hours /
- * Overtime / Sick/Vac / Holiday readout and gross pay summary at the bottom.
+ * Read-only weekly worked/overtime tracker + editable Sick/Vacation & Holiday PTO row
+ * for one workweek (Week 1 or Week 2).
+ *
+ * Worked Regular & Overtime hours come automatically from your clock stamps (`time_punches`);
+ * tapping "Fix Punch" lets you add a missed punch or fix an error in [CashFlowEditShiftDialog].
+ * Sick/Vacation Hours and Holiday Hours can be typed directly for either week.
  */
 @Composable
 fun CashFlowHoursRow(
@@ -890,26 +913,10 @@ fun CashFlowHoursRow(
     weeklyBreakdown: WeeklyGrossBreakdown? = null,
     currencyFormat: NumberFormat = NumberFormat.getCurrencyInstance(Locale.US),
     isActiveWeek: Boolean = false,
+    onFixPunch: () -> Unit = {},
     onDirectWorkedHoursChange: (Double) -> Unit = { onDelta(it - hours) },
     onPtoInputsChange: (Double, Double) -> Unit = { _, _ -> }
 ) {
-    // Keep a local text copy of worked hours so typing decimals like "42." feels smooth.
-    var workedText by remember { mutableStateOf(formatHoursField(hours)) }
-    // If hours change externally (e.g., from a Time Clock punch or +1h button), update the text box.
-    LaunchedEffect(hours) {
-        if (!workedText.endsWith(".") && workedText.toDoubleOrNull() != hours) {
-            workedText = formatHoursField(hours)
-        }
-    }
-    // Debounce: wait 350ms after the user stops typing before saving to `DebtsViewModel`.
-    LaunchedEffect(workedText) {
-        val parsed = workedText.toDoubleOrNull()?.takeIf { it >= 0.0 } ?: return@LaunchedEffect
-        if (kotlin.math.abs(parsed - hours) > 0.0001) {
-            delay(350L)
-            onDirectWorkedHoursChange(parsed)
-        }
-    }
-
     var holidayHoursText by remember { mutableStateOf(formatHoursField(holidayHours)) }
     LaunchedEffect(holidayHours) {
         if (!holidayHoursText.endsWith(".") && holidayHoursText.toDoubleOrNull() != holidayHours) {
@@ -936,6 +943,7 @@ fun CashFlowHoursRow(
         }
     }
 
+    val regularHours = minOf(hours, standardThreshold)
     val overtimeHours = maxOf(0.0, hours - standardThreshold)
 
     Surface(
@@ -984,72 +992,45 @@ fun CashFlowHoursRow(
                         }
                     }
                     Text(
-                        text = if (overtimeHours > 0.0) {
-                            "${String.format(Locale.US, "%.0f", standardThreshold)}.0 reg + ${String.format(Locale.US, "%.1f", overtimeHours)} OT"
-                        } else {
-                            "${String.format(Locale.US, "%.1f", hours)} regular hrs"
+                        text = when {
+                            overtimeHours > 0.0 -> String.format(
+                                Locale.US,
+                                "%.2fh clocked (%.2fh reg + %.2fh OT)",
+                                hours,
+                                regularHours,
+                                overtimeHours
+                            )
+                            hours > 0.0 -> String.format(Locale.US, "%.2fh clocked from punches", hours)
+                            else -> "No clock punches logged yet"
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = if (overtimeHours > 0.0) ColorIncome else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                TextButton(
+                    onClick = onFixPunch,
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                    modifier = Modifier.height(30.dp)
                 ) {
-                    IconButton(
-                        onClick = { onDelta(-1.0) },
-                        enabled = hours >= 1.0,
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(Icons.Default.RemoveCircleOutline, contentDescription = "Decrease 1 hour", modifier = Modifier.size(20.dp))
-                    }
-                    IconButton(
-                        onClick = { onDelta(1.0) },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Icon(Icons.Default.AddCircleOutline, contentDescription = "Increase 1 hour", modifier = Modifier.size(20.dp))
-                    }
-                    IconButton(
-                        onClick = { onDelta(5.0) },
-                        modifier = Modifier.size(32.dp)
-                    ) {
-                        Surface(
-                            shape = RoundedCornerShape(6.dp),
-                            color = MaterialTheme.colorScheme.primaryContainer,
-                            modifier = Modifier.padding(2.dp)
-                        ) {
-                            Text(
-                                text = "+5h",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold, fontSize = 10.sp),
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                            )
-                        }
-                    }
+                    Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(14.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Fix Punch", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold))
                 }
             }
 
             HoursBreakdownMetricsStrip(
-                hoursText = String.format(Locale.US, "%.1fh", hours),
+                hoursText = String.format(Locale.US, "%.2fh", regularHours),
                 overtimeHours = overtimeHours,
                 sickHours = sickHours,
-                holidayHours = holidayHours
+                holidayHours = holidayHours,
+                overtimeText = String.format(Locale.US, "%.2fh", overtimeHours)
             )
 
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                OutlinedTextField(
-                    value = workedText,
-                    onValueChange = { workedText = it },
-                    label = { Text("Worked Hrs", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(1f)
-                )
                 OutlinedTextField(
                     value = sickHoursText,
                     onValueChange = { sickHoursText = it },

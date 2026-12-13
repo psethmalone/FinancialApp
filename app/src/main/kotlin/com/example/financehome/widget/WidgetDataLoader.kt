@@ -312,6 +312,15 @@ object WidgetDataLoader {
         val todayHours = wageRepo.getTodayWorkedHoursSync(currentDate, nowMillis)
         val cycleHours = wageRepo.getCycleWorkedHoursSync(paycheckConfig, currentDate, nowMillis)
         val allPunches = wageRepo.allTimePunches.first()
+        val cycleStartEpoch = workPeriod.startDate.toEpochDay()
+        val cycleEndEpoch = workPeriod.endDate.toEpochDay()
+        val activePeriodSummary = WageCalculator.summarizePeriodPunches(
+            period = workPeriod,
+            periodPunches = allPunches.filter { it.shiftDateEpochDay in cycleStartEpoch until cycleEndEpoch },
+            wageConfig = wageConfig,
+            isWeekly = paycheckConfig.frequency == PayFrequency.WEEKLY,
+            computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
+        )
         val projectedClockEst = WageCalculator.calculateProjectedPeriodEstimate(
             period = workPeriod,
             allPunches = allPunches,
@@ -321,8 +330,6 @@ object WidgetDataLoader {
             allowManualHolidayOverrides = true,
             computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
         )
-        val manualOt = maxOf(0.0, wageConfig.week1Hours - wageConfig.standardWeeklyHours) +
-            if (paycheckConfig.frequency == PayFrequency.WEEKLY) 0.0 else maxOf(0.0, wageConfig.week2Hours - wageConfig.standardWeeklyHours)
 
         WidgetSnapshot(
             cashBuffer = cashBuffer,
@@ -340,11 +347,11 @@ object WidgetDataLoader {
                 activeTimestampMillis = activeTs,
                 todayWorkedHours = todayHours,
                 cycleWorkedHours = cycleHours,
-                week1Hours = wageConfig.week1Hours,
-                week2Hours = wageConfig.week2Hours,
+                week1Hours = activePeriodSummary.week1Hours,
+                week2Hours = activePeriodSummary.week2Hours,
                 payFrequencyLabel = paycheckConfig.frequency.displayName,
                 isWeeklyFrequency = paycheckConfig.frequency == PayFrequency.WEEKLY,
-                overtimeHours = maxOf(projectedClockEst.overtimeHours, manualOt),
+                overtimeHours = projectedClockEst.overtimeHours,
                 sickHours = projectedClockEst.sickHours,
                 holidayHours = projectedClockEst.holidayHours
             )

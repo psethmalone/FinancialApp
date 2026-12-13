@@ -636,10 +636,17 @@ class DashboardViewModel @Inject constructor(
             val workPeriod = PaycheckCalculator.getActiveWorkPeriod(pConfig, currentDate)
             val cycleStartEpoch = workPeriod.startDate.toEpochDay()
             val cycleEndEpoch = workPeriod.endDate.toEpochDay()
-            val cycleHours = (payCore.timePunches
-                .filter { it.shiftDateEpochDay in cycleStartEpoch until cycleEndEpoch }
+            val activePeriodPunches = payCore.timePunches.filter { it.shiftDateEpochDay in cycleStartEpoch until cycleEndEpoch }
+            val cycleHours = (activePeriodPunches
                 .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0)
                 .let { kotlin.math.round(it) / 100.0 }
+            val activePeriodSummary = WageCalculator.summarizePeriodPunches(
+                period = workPeriod,
+                periodPunches = activePeriodPunches,
+                wageConfig = wConfig,
+                isWeekly = pConfig.frequency == PayFrequency.WEEKLY,
+                computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
+            )
             val activeClockEstimate = WageCalculator.calculateProjectedPeriodEstimate(
                 period = workPeriod,
                 allPunches = payCore.timePunches,
@@ -649,20 +656,18 @@ class DashboardViewModel @Inject constructor(
                 allowManualHolidayOverrides = true,
                 computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
             )
-            val manualOtHours = maxOf(0.0, wConfig.week1Hours - wConfig.standardWeeklyHours) +
-                if (pConfig.frequency == PayFrequency.WEEKLY) 0.0 else maxOf(0.0, wConfig.week2Hours - wConfig.standardWeeklyHours)
             val periodFmt = java.time.format.DateTimeFormatter.ofPattern("MMM d", java.util.Locale.US)
             val timeClockState = HomeTimeClockState(
                 activeShift = activeShift,
                 latestShift = latestShift,
                 todayWorkedHours = todayHours,
                 cycleWorkedHours = cycleHours,
-                week1Hours = wConfig.week1Hours,
-                week2Hours = wConfig.week2Hours,
+                week1Hours = activePeriodSummary.week1Hours,
+                week2Hours = activePeriodSummary.week2Hours,
                 isWeeklySchedule = pConfig.frequency == PayFrequency.WEEKLY,
                 currentWeekNumber = workPeriod.weekNumberFor(currentDate) ?: 1,
                 workPeriodLabel = "${workPeriod.startDate.format(periodFmt)}–${workPeriod.inclusiveEndDate.format(periodFmt)}",
-                overtimeHours = maxOf(activeClockEstimate.overtimeHours, manualOtHours),
+                overtimeHours = activeClockEstimate.overtimeHours,
                 sickHours = activeClockEstimate.sickHours,
                 holidayHours = activeClockEstimate.holidayHours
             )

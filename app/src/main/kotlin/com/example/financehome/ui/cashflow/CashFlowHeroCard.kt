@@ -768,7 +768,9 @@ fun CashFlowQuickClockAndPayStrip(
     currencyFormat: NumberFormat,
     onPunchShift: () -> Unit,
     onOpenFullEstimator: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    week1ClockedHours: Double = 0.0,
+    week2ClockedHours: Double = 0.0
 ) {
     // Convert the database status string (or null) into one of the 4 ShiftStatus states.
     val status = ShiftStatus.fromString(activeShift?.status)
@@ -801,24 +803,17 @@ fun CashFlowQuickClockAndPayStrip(
     val activeWeekNumber = remember(workPeriod) {
         workPeriod.weekNumberFor(LocalDate.now())
     }
-    // Show Week 1 / Week 2 hours plus cycle Overtime, Sick/Vacation, and Holiday PTO tags.
+    // Drive Week 1 / Week 2 hours and Overtime directly from actual clock stamps (`time_punches`).
     val isWeekly = paycheckConfig.frequency == PayFrequency.WEEKLY
-    val manualOt = maxOf(0.0, wageConfig.week1Hours - wageConfig.standardWeeklyHours) +
-        if (isWeekly) 0.0 else maxOf(0.0, wageConfig.week2Hours - wageConfig.standardWeeklyHours)
-    val displayOt = maxOf(wageEstimate.overtimeHours, manualOt)
-    val displaySick = maxOf(
-        wageEstimate.sickHours,
-        wageConfig.week1SickHours + if (isWeekly) 0.0 else wageConfig.week2SickHours
-    )
-    val displayHoliday = maxOf(
-        wageEstimate.holidayHours,
-        wageConfig.week1HolidayHours + if (isWeekly) 0.0 else wageConfig.week2HolidayHours
-    )
+    val displayOt = maxOf(0.0, week1ClockedHours - wageConfig.standardWeeklyHours) +
+        if (isWeekly) 0.0 else maxOf(0.0, week2ClockedHours - wageConfig.standardWeeklyHours)
+    val displaySick = wageEstimate.sickHours
+    val displayHoliday = wageEstimate.holidayHours
     val hoursSummary = if (isWeekly) {
-        String.format(Locale.US, "W1 %.1fh", wageConfig.week1Hours)
+        String.format(Locale.US, "W1 %.1fh", week1ClockedHours)
     } else {
         val wkTag = activeWeekNumber?.let { " (Wk $it)" } ?: ""
-        String.format(Locale.US, "W1 %.1fh • W2 %.1fh%s", wageConfig.week1Hours, wageConfig.week2Hours, wkTag)
+        String.format(Locale.US, "W1 %.1fh • W2 %.1fh%s", week1ClockedHours, week2ClockedHours, wkTag)
     }
 
     // Combine take-home wage pay with any extra travel/per-diem income for this paycheck.
