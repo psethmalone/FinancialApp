@@ -20,6 +20,7 @@
  */
 package com.example.financehome.ui.settings
 
+import android.content.Intent
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -34,13 +35,18 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import com.example.financehome.data.repository.InstalledAppOption
 import com.example.financehome.data.repository.NotificationFilterConfig
 import com.example.financehome.data.repository.NotificationFilterRepository
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 
 /**
  * Full-height custom dialog for choosing which bank apps and SMS keywords FinanceHome monitors.
@@ -68,9 +74,43 @@ fun MonitoredAppsDialog(
     onAddCustomPackage: (String) -> Unit
 ) {
     // Temporary text-box values and active tab (0 = Apps, 1 = SMS Rules) kept while dialog is open.
+    val context = LocalContext.current
     var newKeywordText by remember { mutableStateOf("") }
     var newPackageText by remember { mutableStateOf("") }
+    var appSearchQuery by remember { mutableStateOf("") }
     var selectedSection by remember { mutableStateOf(0) } // 0 = Apps, 1 = SMS Rules
+    var installedApps by remember { mutableStateOf<List<InstalledAppOption>>(emptyList()) }
+    var isLoadingInstalledApps by remember { mutableStateOf(true) }
+    var showInstalledAppsExpanded by remember { mutableStateOf(false) }
+
+    // Query launchable apps on the device off the main thread so the dialog opens smoothly.
+    LaunchedEffect(Unit) {
+        installedApps = withContext(Dispatchers.IO) {
+            runCatching {
+                val pm = context.packageManager
+                val launcherIntent = Intent(Intent.ACTION_MAIN).apply {
+                    addCategory(Intent.CATEGORY_LAUNCHER)
+                }
+                val resolveInfos = pm.queryIntentActivities(launcherIntent, 0)
+                val popularPkgs = NotificationFilterRepository.POPULAR_APPS.map { it.packageName }.toSet()
+                resolveInfos
+                    .mapNotNull { info ->
+                        val pkg = info.activityInfo?.packageName ?: return@mapNotNull null
+                        if (pkg == context.packageName || popularPkgs.contains(pkg)) return@mapNotNull null
+                        val label = info.loadLabel(pm)?.toString()?.trim().orEmpty().ifBlank { pkg }
+                        InstalledAppOption(
+                            packageName = pkg,
+                            appName = label,
+                            isSmsApp = false,
+                            isPredefined = false
+                        )
+                    }
+                    .distinctBy { it.packageName }
+                    .sortedBy { it.appName.lowercase() }
+            }.getOrDefault(emptyList())
+        }
+        isLoadingInstalledApps = false
+    }
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -151,6 +191,31 @@ fun MonitoredAppsDialog(
 
                 // Content
                 if (selectedSection == 0) {
+                    val trimmedSearch = appSearchQuery.trim()
+                    val filteredPopularApps = remember(trimmedSearch) {
+                        if (trimmedSearch.isBlank()) NotificationFilterRepository.POPULAR_APPS
+                        else NotificationFilterRepository.POPULAR_APPS.filter {
+                            it.appName.contains(trimmedSearch, ignoreCase = true) ||
+                                it.packageName.contains(trimmedSearch, ignoreCase = true)
+                        }
+                    }
+                    val customPackages = remember(config.monitoredPackages, installedApps, trimmedSearch) {
+                        val installedPkgs = installedApps.map { it.packageName }.toSet()
+                        config.monitoredPackages.filter { pkg ->
+                            NotificationFilterRepository.POPULAR_APPS.none { it.packageName == pkg } &&
+                                !installedPkgs.contains(pkg) &&
+                                (trimmedSearch.isBlank() || pkg.contains(trimmedSearch, ignoreCase = true))
+                        }
+                    }
+                    val filteredInstalledApps = remember(installedApps, trimmedSearch) {
+                        if (trimmedSearch.isBlank()) installedApps
+                        else installedApps.filter {
+                            it.appName.contains(trimmedSearch, ignoreCase = true) ||
+                                it.packageName.contains(trimmedSearch, ignoreCase = true)
+                        }
+                    }
+                    val isInstalledExpanded = showInstalledAppsExpanded || trimmedSearch.isNotBlank()
+
                     // Apps List
                     LazyColumn(
                         modifier = Modifier
@@ -179,80 +244,125 @@ fun MonitoredAppsDialog(
                             }
                         }
 
+                        // Search box for filtering supported bank apps and installed device apps.
                         item {
-                            Text(
-                                text = "Supported Apps & Messengers",
-                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary
+                            OutlinedTextField(
+                                value = appSearchQuery,
+                                onValueChange = { appSearchQuery = it },
+                                placeholder = { Text("Search apps or package names...") },
+                                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                                trailingIcon = {
+                                    if (appSearchQuery.isNotBlank()) {
+                                        IconButton(onClick = { appSearchQuery = "" }) {
+                                            Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                        }
+                                    }
+                                },
+                                singleLine = true,
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.fillMaxWidth()
                             )
                         }
 
-                        items(NotificationFilterRepository.POPULAR_APPS, key = { it.packageName }) { app ->
-                            val isMonitored = config.monitoredPackages.contains(app.packageName)
-                            Card(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clickable { onTogglePackage(app.packageName) },
-                                shape = RoundedCornerShape(14.dp),
-                                colors = CardDefaults.cardColors(
-                                    containerColor = if (isMonitored) MaterialTheme.colorScheme.surfaceVariant
-                                    else MaterialTheme.colorScheme.surface
+                        if (filteredPopularApps.isNotEmpty()) {
+                            item {
+                                Text(
+                                    text = "Supported Apps & Messengers",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.primary
                                 )
+                            }
+
+                            items(filteredPopularApps, key = { "pop_${it.packageName}" }) { app ->
+                                val isMonitored = config.monitoredPackages.contains(app.packageName)
+                                MonitoredAppCard(
+                                    app = app,
+                                    isMonitored = isMonitored,
+                                    onToggle = { onTogglePackage(app.packageName) }
+                                )
+                            }
+                        }
+
+                        // Collapsible section of launchable apps installed on the device (auto-expanded while searching).
+                        item {
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Surface(
+                                onClick = { showInstalledAppsExpanded = !showInstalledAppsExpanded },
+                                shape = RoundedCornerShape(12.dp),
+                                color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                                modifier = Modifier.fillMaxWidth()
                             ) {
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        .padding(horizontal = 12.dp, vertical = 10.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Row(
                                         verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                                         modifier = Modifier.weight(1f)
                                     ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .size(36.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (app.isSmsApp) MaterialTheme.colorScheme.secondaryContainer
-                                                    else MaterialTheme.colorScheme.primaryContainer
-                                                ),
-                                            contentAlignment = Alignment.Center
-                                        ) {
-                                            Icon(
-                                                imageVector = if (app.isSmsApp) Icons.Default.Sms else Icons.Default.AccountBalance,
-                                                contentDescription = null,
-                                                tint = if (app.isSmsApp) MaterialTheme.colorScheme.onSecondaryContainer
-                                                else MaterialTheme.colorScheme.onPrimaryContainer,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                        Column {
-                                            Text(
-                                                text = app.appName,
-                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
-                                            )
-                                            Text(
-                                                text = app.packageName,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                                            )
-                                        }
+                                        Icon(
+                                            Icons.Default.PhoneAndroid,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp)
+                                        )
+                                        Text(
+                                            text = if (isLoadingInstalledApps) {
+                                                "Installed Apps on Device (Loading...)"
+                                            } else {
+                                                "Installed Apps on Device (${filteredInstalledApps.size})"
+                                            },
+                                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
                                     }
-                                    Switch(
-                                        checked = isMonitored,
-                                        onCheckedChange = { onTogglePackage(app.packageName) }
+                                    Icon(
+                                        imageVector = if (isInstalledExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                        contentDescription = if (isInstalledExpanded) "Collapse installed apps" else "Expand installed apps",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
                         }
 
-                        // Custom Packages not in popular list
-                        val customPackages = config.monitoredPackages.filter { pkg ->
-                            NotificationFilterRepository.POPULAR_APPS.none { it.packageName == pkg }
+                        if (isInstalledExpanded) {
+                            if (isLoadingInstalledApps) {
+                                item {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        CircularProgressIndicator(modifier = Modifier.size(22.dp), strokeWidth = 2.dp)
+                                    }
+                                }
+                            } else if (filteredInstalledApps.isEmpty()) {
+                                item {
+                                    Text(
+                                        text = if (trimmedSearch.isNotBlank()) "No installed apps match \"$trimmedSearch\"." else "No additional launchable apps found.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(horizontal = 4.dp)
+                                    )
+                                }
+                            } else {
+                                items(filteredInstalledApps, key = { "inst_${it.packageName}" }) { app ->
+                                    val isMonitored = config.monitoredPackages.contains(app.packageName)
+                                    MonitoredAppCard(
+                                        app = app,
+                                        isMonitored = isMonitored,
+                                        onToggle = { onTogglePackage(app.packageName) }
+                                    )
+                                }
+                            }
                         }
+
+                        // Custom Packages not in popular or installed launchable lists
                         if (customPackages.isNotEmpty()) {
                             item {
                                 Spacer(modifier = Modifier.height(8.dp))
@@ -262,7 +372,7 @@ fun MonitoredAppsDialog(
                                     color = MaterialTheme.colorScheme.primary
                                 )
                             }
-                            items(customPackages, key = { it }) { pkg ->
+                            items(customPackages, key = { "cust_$it" }) { pkg ->
                                 Card(
                                     modifier = Modifier.fillMaxWidth(),
                                     shape = RoundedCornerShape(14.dp),
@@ -472,6 +582,83 @@ fun MonitoredAppsDialog(
                     Text("Done")
                 }
             }
+        }
+    }
+}
+
+/**
+ * Reusable row card for toggling notification monitoring on a single Android app.
+ */
+@Composable
+private fun MonitoredAppCard(
+    app: InstalledAppOption,
+    isMonitored: Boolean,
+    onToggle: () -> Unit
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clickable(onClick = onToggle),
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = if (isMonitored) MaterialTheme.colorScheme.surfaceVariant
+            else MaterialTheme.colorScheme.surface
+        )
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 14.dp, vertical = 10.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(36.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (app.isSmsApp) MaterialTheme.colorScheme.secondaryContainer
+                            else MaterialTheme.colorScheme.primaryContainer
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = when {
+                            app.isSmsApp -> Icons.Default.Sms
+                            app.isPredefined -> Icons.Default.AccountBalance
+                            else -> Icons.Default.Apps
+                        },
+                        contentDescription = null,
+                        tint = if (app.isSmsApp) MaterialTheme.colorScheme.onSecondaryContainer
+                        else MaterialTheme.colorScheme.onPrimaryContainer,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = app.appName,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = app.packageName,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            }
+            Switch(
+                checked = isMonitored,
+                onCheckedChange = { onToggle() }
+            )
         }
     }
 }

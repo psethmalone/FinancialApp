@@ -18,6 +18,7 @@
  */
 package com.example.financehome.ui.transactions
 
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -47,8 +48,15 @@ import com.example.financehome.domain.isRefundOrCredit
 import com.example.financehome.ui.dashboard.formatTimestamp
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
+import com.example.financehome.ui.theme.financeColors
+import com.example.financehome.ui.theme.tabularFigures
 import java.text.NumberFormat
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
+import kotlin.math.abs
 
 /**
  * Standard spending/income category list shared across Add Transaction, Transaction Details,
@@ -75,6 +83,7 @@ val PREDEFINED_CATEGORIES = listOf(
  * @param viewModel Supplies the live filtered transactions list and handles search/filter taps.
  * @param onTransactionClick Called when the user taps a transaction card so the detail sheet can open.
  */
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun TransactionsContent(
     viewModel: TransactionsViewModel,
@@ -89,9 +98,31 @@ fun TransactionsContent(
     val selectedTypeFilter = uiState.selectedTypeFilter
     val transactions = uiState.filteredTransactions
     val qualifiedTotal = uiState.qualifiedSpendingTotal
-    // `remember` keeps the US dollar formatter from being recreated on every screen redraw.
+    // `remember` keeps the US dollar formatter and date formatters from being recreated on every redraw.
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
+    val zone = remember { ZoneId.systemDefault() }
+    val sameYearDateFmt = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
+    val otherYearDateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
+
+    val hasActiveFilters = searchQuery.isNotEmpty() ||
+        selectedCategory != null ||
+        selectedDateFilter != TransactionDateFilter.ALL ||
+        selectedTypeFilter != TransactionTypeFilter.ALL
+
+    val creditTotal = remember(transactions) {
+        transactions.filter { it.type == TransactionType.CREDIT }.sumOf { it.amount }
+    }
+    val onlyCredits = transactions.isNotEmpty() && transactions.all { it.type == TransactionType.CREDIT }
+    val hasMixedInflows = creditTotal > 0.0 && !onlyCredits
+
+    val groupedTransactions = remember(transactions, zone) {
+        transactions
+            .groupBy { Instant.ofEpochMilli(it.timestampMillis).atZone(zone).toLocalDate() }
+            .entries
+            .sortedByDescending { it.key }
+    }
+    val today = remember(transactions, zone) { LocalDate.now(zone) }
 
     if (showAddCategoryDialog) {
         AddCustomCategoryDialog(
@@ -200,7 +231,7 @@ fun TransactionsContent(
             }
         }
 
-        // Compact banner showing the total "qualified" spending for whatever filters are active.
+        // Compact inflow-aware summary strip showing item count, totals, and a quick Clear Filters action.
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
@@ -208,7 +239,6 @@ fun TransactionsContent(
             shape = RoundedCornerShape(10.dp),
             color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f)
         ) {
-            // `Row` places the label on the left and the dollar total on the right.
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -216,20 +246,69 @@ fun TransactionsContent(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                Text(
-                    text = "Qualified Spending Total",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-                Text(
-                    text = currencyFormat.format(qualifiedTotal),
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                    color = MaterialTheme.colorScheme.onSurface
-                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            text = if (onlyCredits) "Total Inflows" else "Qualified Spending",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (onlyCredits) MaterialTheme.financeColors.income else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Text(
+                            text = "• ${transactions.size} items",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    if (hasActiveFilters) {
+                        TextButton(
+                            onClick = { viewModel.onEvent(TransactionsUiEvent.ClearAllFilters) },
+                            contentPadding = PaddingValues(horizontal = 0.dp, vertical = 0.dp),
+                            modifier = Modifier.heightIn(min = 24.dp)
+                        ) {
+                            Text(
+                                text = "Clear Filters",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                        }
+                    }
+                }
+
+                Column(horizontalAlignment = Alignment.End) {
+                    Text(
+                        text = if (onlyCredits) {
+                            "+${currencyFormat.format(creditTotal)}"
+                        } else {
+                            currencyFormat.format(qualifiedTotal)
+                        },
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabularFigures(),
+                        color = if (onlyCredits) MaterialTheme.financeColors.income else MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false
+                    )
+                    if (hasMixedInflows) {
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Surface(
+                            shape = RoundedCornerShape(6.dp),
+                            color = MaterialTheme.financeColors.incomeContainer
+                        ) {
+                            Text(
+                                text = "+${currencyFormat.format(creditTotal)} in",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold).tabularFigures(),
+                                color = MaterialTheme.financeColors.onIncomeContainer,
+                                maxLines = 1,
+                                softWrap = false,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                }
             }
         }
 
-        // Show an empty-state message if no transactions match, otherwise render the scrolling list.
+        // Show an empty-state message if no transactions match, otherwise render the date-grouped scrolling list.
         if (transactions.isEmpty()) {
             Box(
                 modifier = Modifier
@@ -246,12 +325,7 @@ fun TransactionsContent(
                     )
                     Spacer(modifier = Modifier.height(16.dp))
                     Text(
-                        text = if (
-                            searchQuery.isNotEmpty() ||
-                            selectedCategory != null ||
-                            selectedDateFilter != TransactionDateFilter.ALL ||
-                            selectedTypeFilter != TransactionTypeFilter.ALL
-                        ) {
+                        text = if (hasActiveFilters) {
                             "No transactions match your filter"
                         } else {
                             "No transactions recorded yet"
@@ -259,23 +333,98 @@ fun TransactionsContent(
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (hasActiveFilters) {
+                        Spacer(modifier = Modifier.height(16.dp))
+                        FilledTonalButton(
+                            onClick = { viewModel.onEvent(TransactionsUiEvent.ClearAllFilters) }
+                        ) {
+                            Text("Clear All Filters")
+                        }
+                    }
                 }
             }
         } else {
-            // `LazyColumn` only builds the rows currently visible on screen, keeping scrolling fast even with thousands of rows.
+            val incomeSubtotalColor = MaterialTheme.financeColors.income
+            val neutralSubtotalColor = MaterialTheme.colorScheme.onSurfaceVariant
+            // `LazyColumn` only builds the rows currently visible on screen, grouped by day with sticky headers.
             LazyColumn(
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 80.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 80.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                items(transactions, key = { it.id }) { transaction ->
-                    TransactionRowItem(
-                        transaction = transaction,
-                        currencyFormat = currencyFormat,
-                        onClick = { onTransactionClick(transaction) }
-                    )
+                groupedTransactions.forEach { (date, dayTransactions) ->
+                    val headerLabel = when (date) {
+                        today -> "Today"
+                        today.minusDays(1) -> "Yesterday"
+                        else -> if (date.year == today.year) {
+                            date.format(sameYearDateFmt)
+                        } else {
+                            date.format(otherYearDateFmt)
+                        }
+                    }
+                    val dayNet = dayTransactions.sumOf {
+                        if (it.type == TransactionType.CREDIT) it.amount else -it.amount
+                    }
+                    val daySubtotalText = when {
+                        dayNet > 0.0 -> "+${currencyFormat.format(dayNet)}"
+                        dayNet < 0.0 -> "-${currencyFormat.format(abs(dayNet))}"
+                        else -> currencyFormat.format(0.0)
+                    }
+                    val daySubtotalColor = if (dayNet > 0.0) incomeSubtotalColor else neutralSubtotalColor
+
+                    stickyHeader(key = "header_${date.toEpochDay()}") {
+                        TransactionDateSectionHeader(
+                            dateLabel = headerLabel,
+                            subtotalText = daySubtotalText,
+                            subtotalColor = daySubtotalColor
+                        )
+                    }
+
+                    items(dayTransactions, key = { it.id }) { transaction ->
+                        TransactionRowItem(
+                            transaction = transaction,
+                            currencyFormat = currencyFormat,
+                            onClick = { onTransactionClick(transaction) }
+                        )
+                    }
                 }
             }
+        }
+    }
+}
+
+/**
+ * Sticky date section header showing the calendar day on the left and the day's net/outflow subtotal on the right.
+ */
+@Composable
+private fun TransactionDateSectionHeader(
+    dateLabel: String,
+    subtotalText: String,
+    subtotalColor: Color
+) {
+    Surface(
+        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 6.dp, bottom = 4.dp),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                text = dateLabel,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Text(
+                text = subtotalText,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold).tabularFigures(),
+                color = subtotalColor,
+                maxLines = 1,
+                softWrap = false
+            )
         }
     }
 }
@@ -389,7 +538,7 @@ fun TransactionRowItem(
                     style = MaterialTheme.typography.titleMedium.copy(
                         fontWeight = FontWeight.Bold,
                         color = if (isDebit) ColorExpense else ColorIncome
-                    ),
+                    ).tabularFigures(),
                     maxLines = 1,
                     softWrap = false,
                     textAlign = TextAlign.End

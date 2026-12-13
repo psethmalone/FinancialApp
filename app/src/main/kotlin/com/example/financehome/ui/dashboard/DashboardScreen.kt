@@ -30,9 +30,11 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -47,6 +49,7 @@ import androidx.core.app.NotificationManagerCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.Transaction
@@ -80,21 +83,26 @@ fun DashboardScreen(
     onNavigateToInvest: () -> Unit = {},
     onNavigateToTravel: () -> Unit = {},
     onNavigateToSnapTravelReceipt: () -> Unit = {},
+    onDrillDownCategory: ((String) -> Unit)? = null,
+    onDrillDownMerchant: ((String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     // Subscribe to the ViewModel's StateFlow. Whenever `uiState` emits a new snapshot,
     // Jetpack Compose automatically redraws only the parts of the screen that changed.
     val uiState by viewModel.uiState.collectAsState()
 
-    // `remember { mutableStateOf(...) }` keeps temporary on-screen UI state (like whether
-    // a popup dialog or analytics chart view is open) alive across screen redraws.
-    var showAnalyticsView by remember { mutableStateOf(false) }
-    var selectedTransactionId by remember { mutableStateOf<String?>(null) }
+    // Keep analytics view, selected detail sheet, and receipt capture across rotation/camera intents,
+    // while transient modal popups/reorder mode reset cleanly on tab change.
+    var showAnalyticsView by rememberSaveable { mutableStateOf(false) }
+    var selectedTransactionId by rememberSaveable { mutableStateOf<String?>(null) }
+    var openReceiptCaptureForSelectedTx by rememberSaveable { mutableStateOf(false) }
     var fallbackTransactionForDetail by remember { mutableStateOf<Transaction?>(null) }
     var showReconcileDialog by remember { mutableStateOf(false) }
     var showCustomizeModulesSheet by remember { mutableStateOf(false) }
     var isReorderMode by remember { mutableStateOf(false) }
     var payingDebtTarget by remember { mutableStateOf<Pair<Debt, LocalDate?>?>(null) }
+    var pendingUnmarkBillConfirm by remember { mutableStateOf<Pair<Bill, LocalDate>?>(null) }
+    var pendingUnmarkDebtConfirm by remember { mutableStateOf<Pair<Debt, LocalDate>?>(null) }
     var showConfirmDismissMissingReceipts by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
 
@@ -187,8 +195,11 @@ fun DashboardScreen(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            IconButton(onClick = { showAnalyticsView = false }) {
-                                Icon(Icons.Default.ArrowBack, contentDescription = "Back to Home")
+                            IconButton(
+                                onClick = { showAnalyticsView = false },
+                                modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back to Home")
                             }
                             Column {
                                 Text(
@@ -216,17 +227,21 @@ fun DashboardScreen(
 
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            IconButton(
+                            FilledTonalButton(
                                 onClick = { showAnalyticsView = true },
-                                modifier = Modifier.size(34.dp)
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                                shape = RoundedCornerShape(12.dp),
+                                modifier = Modifier.height(34.dp)
                             ) {
                                 Icon(
                                     Icons.Default.PieChart,
                                     contentDescription = "Charts & Trends",
-                                    tint = MaterialTheme.colorScheme.primary
+                                    modifier = Modifier.size(16.dp)
                                 )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Charts", style = MaterialTheme.typography.labelMedium)
                             }
                             if (isReorderMode) {
                                 Button(
@@ -272,6 +287,18 @@ fun DashboardScreen(
                     report = uiState.analyticsReport,
                     onSelectPeriod = { viewModel.onEvent(DashboardUiEvent.SetAnalyticsPeriod(it)) },
                     currencyFormat = currencyFormat,
+                    onDrillDownCategory = onDrillDownCategory?.let { callback ->
+                        { category ->
+                            showAnalyticsView = false
+                            callback(category)
+                        }
+                    },
+                    onDrillDownMerchant = onDrillDownMerchant?.let { callback ->
+                        { merchant ->
+                            showAnalyticsView = false
+                            callback(merchant)
+                        }
+                    },
                     modifier = Modifier.fillMaxSize()
                 )
             } else {
@@ -290,9 +317,25 @@ fun DashboardScreen(
                     onSelectTransaction = { tx ->
                         selectedTransactionId = tx.id
                         fallbackTransactionForDetail = tx
+                        openReceiptCaptureForSelectedTx = false
+                    },
+                    onScanTransactionReceipt = { tx ->
+                        selectedTransactionId = tx.id
+                        fallbackTransactionForDetail = tx
+                        openReceiptCaptureForSelectedTx = true
+                    },
+                    onRequestToggleBillPaid = { bill, date ->
+                        if (bill.isPaidForDate(date, LocalDate.now())) {
+                            pendingUnmarkBillConfirm = bill to date
+                        } else {
+                            viewModel.onEvent(DashboardUiEvent.ToggleBillPaid(bill, date))
+                        }
                     },
                     onRequestPayDebt = { debt, targetDate ->
                         payingDebtTarget = debt to targetDate
+                    },
+                    onRequestUnmarkDebt = { debt, targetDate ->
+                        pendingUnmarkDebtConfirm = debt to targetDate
                     },
                     onRequestDismissAllMissingReceipts = {
                         showConfirmDismissMissingReceipts = true
@@ -331,11 +374,13 @@ fun DashboardScreen(
             onDismiss = {
                 selectedTransactionId = null
                 fallbackTransactionForDetail = null
+                openReceiptCaptureForSelectedTx = false
             },
+            initialOpenReceiptCapture = openReceiptCaptureForSelectedTx,
+            onClearReceiptCapture = { openReceiptCaptureForSelectedTx = false },
             onUpdateCategory = { newCategory ->
                 viewModel.onEvent(DashboardUiEvent.UpdateTransactionCategory(activeTx, newCategory))
-                selectedTransactionId = null
-                fallbackTransactionForDetail = null
+                fallbackTransactionForDetail = activeTx.copy(category = newCategory)
             },
             onUpdateTransaction = { updatedTx ->
                 viewModel.onEvent(DashboardUiEvent.UpdateTransactionDetails(updatedTx))
@@ -411,6 +456,7 @@ fun DashboardScreen(
             updateInfo = info,
             downloadState = uiState.downloadState,
             onStartDownload = { viewModel.onEvent(DashboardUiEvent.StartDownload(info.downloadUrl)) },
+            onCancelDownload = { viewModel.onEvent(DashboardUiEvent.CancelUpdateDownload) },
             onDismiss = { viewModel.onEvent(DashboardUiEvent.DismissUpdateDialog) }
         )
     }
@@ -437,6 +483,45 @@ fun DashboardScreen(
             onConfirmPayment = { amount, feeAmount ->
                 viewModel.onEvent(DashboardUiEvent.PayDebt(debt, amount, targetDate, feeAmount))
                 payingDebtTarget = null
+            }
+        )
+    }
+
+    // 3b. Confirmation dialogs before un-marking already-paid bills or debts
+    pendingUnmarkBillConfirm?.let { (bill, date) ->
+        AlertDialog(
+            onDismissRequest = { pendingUnmarkBillConfirm = null },
+            title = { Text("Mark Bill as Unpaid?") },
+            text = { Text("Mark ${bill.name} unpaid for this cycle? Its linked payment transaction will also be removed.") },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.onEvent(DashboardUiEvent.ToggleBillPaid(bill, date))
+                    pendingUnmarkBillConfirm = null
+                }) {
+                    Text("Mark Unpaid")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUnmarkBillConfirm = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingUnmarkDebtConfirm?.let { (debt, date) ->
+        AlertDialog(
+            onDismissRequest = { pendingUnmarkDebtConfirm = null },
+            title = { Text("Mark Debt as Unpaid?") },
+            text = { Text("Mark ${debt.name} unpaid for this cycle? Its linked payment transaction will also be removed.") },
+            confirmButton = {
+                Button(onClick = {
+                    viewModel.onEvent(DashboardUiEvent.ToggleDebtPaid(debt, date))
+                    pendingUnmarkDebtConfirm = null
+                }) {
+                    Text("Mark Unpaid")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUnmarkDebtConfirm = null }) { Text("Cancel") }
             }
         )
     }
@@ -503,7 +588,10 @@ private fun DashboardOverviewModulesList(
     onOpenReconcileDialog: () -> Unit,
     onSelectAnalyticsTab: () -> Unit,
     onSelectTransaction: (Transaction) -> Unit,
+    onScanTransactionReceipt: (Transaction) -> Unit,
+    onRequestToggleBillPaid: (Bill, LocalDate) -> Unit,
     onRequestPayDebt: (Debt, LocalDate?) -> Unit,
+    onRequestUnmarkDebt: (Debt, LocalDate) -> Unit,
     onRequestDismissAllMissingReceipts: () -> Unit,
     onEvent: (DashboardUiEvent) -> Unit,
     onNavigateToAddTransaction: () -> Unit,
@@ -535,10 +623,10 @@ private fun DashboardOverviewModulesList(
         PaycheckObligationsSheet(
             state = uiState.billsThisCheck,
             currencyFormat = currencyFormat,
-            onToggleBillPaid = { bill, date -> onEvent(DashboardUiEvent.ToggleBillPaid(bill, date)) },
+            onToggleBillPaid = onRequestToggleBillPaid,
             onToggleDebtPaid = { debt, date ->
                 if (debt.isPaidForDate(date, today)) {
-                    onEvent(DashboardUiEvent.ToggleDebtPaid(debt, date))
+                    onRequestUnmarkDebt(debt, date)
                 } else {
                     showBillsSheet = false
                     onRequestPayDebt(debt, date)
@@ -707,7 +795,10 @@ private fun DashboardOverviewModulesList(
                         onOpenReconcileDialog = onOpenReconcileDialog,
                         onSelectAnalyticsTab = onSelectAnalyticsTab,
                         onSelectTransaction = onSelectTransaction,
+                        onScanTransactionReceipt = onScanTransactionReceipt,
+                        onRequestToggleBillPaid = onRequestToggleBillPaid,
                         onRequestPayDebt = onRequestPayDebt,
+                        onRequestUnmarkDebt = onRequestUnmarkDebt,
                         onRequestDismissAllMissingReceipts = onRequestDismissAllMissingReceipts,
                         onEvent = onEvent,
                         onNavigateToAddTransaction = onNavigateToAddTransaction,
@@ -752,7 +843,10 @@ private fun DashboardOverviewModulesList(
                                 onOpenReconcileDialog = onOpenReconcileDialog,
                                 onSelectAnalyticsTab = onSelectAnalyticsTab,
                                 onSelectTransaction = onSelectTransaction,
+                                onScanTransactionReceipt = onScanTransactionReceipt,
+                                onRequestToggleBillPaid = onRequestToggleBillPaid,
                                 onRequestPayDebt = onRequestPayDebt,
+                                onRequestUnmarkDebt = onRequestUnmarkDebt,
                                 onRequestDismissAllMissingReceipts = onRequestDismissAllMissingReceipts,
                                 onEvent = onEvent,
                                 onNavigateToAddTransaction = onNavigateToAddTransaction,
@@ -791,7 +885,10 @@ private fun DashboardOverviewModulesList(
                                     onOpenReconcileDialog = onOpenReconcileDialog,
                                     onSelectAnalyticsTab = onSelectAnalyticsTab,
                                     onSelectTransaction = onSelectTransaction,
+                                    onScanTransactionReceipt = onScanTransactionReceipt,
+                                    onRequestToggleBillPaid = onRequestToggleBillPaid,
                                     onRequestPayDebt = onRequestPayDebt,
+                                    onRequestUnmarkDebt = onRequestUnmarkDebt,
                                     onRequestDismissAllMissingReceipts = onRequestDismissAllMissingReceipts,
                                     onEvent = onEvent,
                                     onNavigateToAddTransaction = onNavigateToAddTransaction,
@@ -820,7 +917,10 @@ private fun DashboardOverviewModulesList(
                                         onOpenReconcileDialog = onOpenReconcileDialog,
                                         onSelectAnalyticsTab = onSelectAnalyticsTab,
                                         onSelectTransaction = onSelectTransaction,
+                                        onScanTransactionReceipt = onScanTransactionReceipt,
+                                        onRequestToggleBillPaid = onRequestToggleBillPaid,
                                         onRequestPayDebt = onRequestPayDebt,
+                                        onRequestUnmarkDebt = onRequestUnmarkDebt,
                                         onRequestDismissAllMissingReceipts = onRequestDismissAllMissingReceipts,
                                         onEvent = onEvent,
                                         onNavigateToAddTransaction = onNavigateToAddTransaction,
@@ -873,7 +973,10 @@ private fun DashboardModuleCardContent(
     onOpenReconcileDialog: () -> Unit,
     onSelectAnalyticsTab: () -> Unit,
     onSelectTransaction: (Transaction) -> Unit,
+    onScanTransactionReceipt: (Transaction) -> Unit,
+    onRequestToggleBillPaid: (Bill, LocalDate) -> Unit,
     onRequestPayDebt: (Debt, LocalDate?) -> Unit,
+    onRequestUnmarkDebt: (Debt, LocalDate) -> Unit,
     onRequestDismissAllMissingReceipts: () -> Unit,
     onEvent: (DashboardUiEvent) -> Unit,
     onNavigateToAddTransaction: () -> Unit,
@@ -886,11 +989,11 @@ private fun DashboardModuleCardContent(
     modifier: Modifier = Modifier
 ) {
     val today = remember { LocalDate.now() }
-    // If a debt is already marked paid for this due date, tapping unmarks it;
+    // If a debt is already marked paid for this due date, confirm before un-marking;
     // otherwise, open the Pay Debt dialog so the user can enter the exact payment amount.
     val handleDebtAction: (Debt, LocalDate) -> Unit = { debt, date ->
         if (debt.isPaidForDate(date, today)) {
-            onEvent(DashboardUiEvent.ToggleDebtPaid(debt, date))
+            onRequestUnmarkDebt(debt, date)
         } else {
             onRequestPayDebt(debt, date)
         }
@@ -909,7 +1012,10 @@ private fun DashboardModuleCardContent(
                             onNextMonth = {
                                 onEvent(DashboardUiEvent.SelectMonthOffset(uiState.monthlyOutlook.monthOffset + 1))
                             },
-                            onToggleBillPaid = { bill, date -> onEvent(DashboardUiEvent.ToggleBillPaid(bill, date)) },
+                            onResetToCurrentMonth = {
+                                onEvent(DashboardUiEvent.SelectMonthOffset(0))
+                            },
+                            onToggleBillPaid = onRequestToggleBillPaid,
                             onToggleDebtPaid = handleDebtAction,
                             onNavigateToCashFlow = { onNavigateToCashFlow(false) },
                             onReconcileCashBalance = onOpenReconcileDialog,
@@ -926,6 +1032,7 @@ private fun DashboardModuleCardContent(
                             onNavigateToSwipeCategorize = onNavigateToSwipeCategorize,
                             onDismissAllReceipts = onRequestDismissAllMissingReceipts,
                             onSelectTransaction = onSelectTransaction,
+                            onScanTransactionReceipt = onScanTransactionReceipt,
                             onMarkNoReceiptNeeded = { txId -> onEvent(DashboardUiEvent.MarkNoReceiptNeeded(txId)) }
                         )
                     }
@@ -959,7 +1066,7 @@ private fun DashboardModuleCardContent(
                             currencyFormat = currencyFormat,
                             isWide = isWide,
                             onOpenSheet = onOpenBillsSheet,
-                            onToggleBillPaid = { bill, date -> onEvent(DashboardUiEvent.ToggleBillPaid(bill, date)) },
+                            onToggleBillPaid = onRequestToggleBillPaid,
                             onToggleDebtPaid = handleDebtAction,
                             modifier = modifier
                         )

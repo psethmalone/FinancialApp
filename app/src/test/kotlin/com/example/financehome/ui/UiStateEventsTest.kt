@@ -1,6 +1,8 @@
 package com.example.financehome.ui
 
+import android.app.Notification
 import android.content.Context
+import android.os.Bundle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.ViewModelStore
@@ -18,14 +20,21 @@ import com.example.financehome.data.repository.SpendingAlertRepository
 import com.example.financehome.data.repository.TransactionRepository
 import com.example.financehome.data.repository.TravelRepository
 import com.example.financehome.data.repository.UnrecognizedNotificationRepository
+import com.example.financehome.data.repository.PaydayDepositSyncHelper
 import com.example.financehome.data.repository.WageRepository
 import com.example.financehome.domain.AnalyticsEngine
 import com.example.financehome.domain.AnalyticsPeriod
+import com.example.financehome.domain.PayFrequency
+import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.PayoffStrategy
 import com.example.financehome.domain.RefundableStatus
 import com.example.financehome.domain.TravelBonusMode
 import com.example.financehome.domain.TravelInfoType
+import com.example.financehome.service.FinanceNotificationListenerService
 import com.example.financehome.service.SpendingAlertManager
+import com.example.financehome.ui.categorize.SwipeCategorizeViewModel
+import com.example.financehome.ui.csvimport.CsvImportViewModel
+import com.example.financehome.ui.csvimport.CsvParsedRow
 import com.example.financehome.ui.debts.DebtsCashFlowUiEvent
 import com.example.financehome.ui.debts.DebtsViewModel
 import com.example.financehome.ui.transactions.TransactionsUiEvent
@@ -1029,6 +1038,343 @@ class UiStateEventsTest {
         } finally {
             txCollector.cancel()
             debtsCollector.cancel()
+            store.clear()
+        }
+    }
+
+    @Test
+    fun paydayAutoDepositAndMessagingStyleSmsExtraction_workWithoutDuplicates() = runBlocking {
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val billRepo = BillRepository(
+            db.billDao(),
+            db.billOccurrenceDao(),
+            db.merchantBillRuleDao(),
+            db.transactionDao(),
+            context
+        )
+        val wageRepo = WageRepository(context, db.wageDao())
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+
+        // 1. MessagingStyle SMS extraction pulls the newest incoming message bubble.
+        val olderMsg = Bundle().apply {
+            putCharSequence("sender", "89422")
+            putCharSequence("text", "Your verification code is 991822.")
+        }
+        val latestMsg = Bundle().apply {
+            putCharSequence("sender", "89422")
+            putCharSequence("text", "Direct deposit of $1,642.50 has posted to acct 1234.")
+        }
+        val extras = Bundle().apply {
+            putCharSequence(Notification.EXTRA_TITLE, "Chase SMS")
+            putCharSequence(Notification.EXTRA_TEXT, "2 new messages")
+            putParcelableArray(Notification.EXTRA_MESSAGES, arrayOf(olderMsg, latestMsg))
+        }
+        val extracted = FinanceNotificationListenerService.extractNotificationFields(extras)
+        assertEquals("Direct deposit of $1,642.50 has posted to acct 1234.", extracted.text)
+
+        // 2. Auto payday deposit adds expected paycheck when missing on payday and never duplicates.
+        // Use a known non-holiday weekday (Friday Dec 11, 2026) so bank-holiday weekend adjustment never shifts the date.
+        val payday = LocalDate.of(2026, 12, 11)
+        val anchorBeforePaydayMs = payday.minusDays(1).atTime(12, 0)
+            .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        billRepo.updateCurrentCashBalance(500.0, anchorTimestampMillis = anchorBeforePaydayMs)
+        wageRepo.saveWageConfig(
+            wageRepo.wageConfig.value.copy(
+                hourlyWage = 25.0,
+                estimatedDeductionPercent = 20.0,
+                standardWeeklyHours = 40.0,
+                autoSyncPaycheckPlanner = true
+            ),
+            refreshWidgets = false
+        )
+        billRepo.updatePaycheckConfig(
+            PaycheckConfig(
+                frequency = PayFrequency.BI_WEEKLY,
+                typicalTakeHomePay = 1600.0,
+                anchorPayDateEpochDay = payday.toEpochDay(),
+                anchorWorkPeriodStartEpochDay = payday.minusDays(18).toEpochDay()
+            )
+        )
+
+        val firstRun = PaydayDepositSyncHelper.syncDuePaydayDeposits(
+            billRepo = billRepo,
+            wageRepo = wageRepo,
+            travelRepo = travelRepo,
+            transactionRepo = txRepo,
+            currentDate = payday
+        )
+        assertEquals(1, firstRun.size)
+        assertEquals(1600.0, firstRun.first().amount, 0.01)
+        assertEquals("Income", firstRun.first().category)
+        assertEquals(2100.0, billRepo.getLiveCashBufferStateSync().liveBalance, 0.01)
+
+        // Second sync on same day must be a no-op (no double counting).
+        val secondRun = PaydayDepositSyncHelper.syncDuePaydayDeposits(
+            billRepo = billRepo,
+            wageRepo = wageRepo,
+            travelRepo = travelRepo,
+            transactionRepo = txRepo,
+            currentDate = payday
+        )
+        assertTrue(secondRun.isEmpty())
+        assertEquals(2100.0, billRepo.getLiveCashBufferStateSync().liveBalance, 0.01)
+    }
+
+    @Test
+    fun unrecognizedCreditLoggingAndResolveAll_workWithoutErrors() = runBlocking {
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val billRepo = BillRepository(
+            db.billDao(),
+            db.billOccurrenceDao(),
+            db.merchantBillRuleDao(),
+            db.transactionDao(),
+            context
+        )
+        val debtRepo = DebtRepository(db.debtDao())
+        val wageRepo = WageRepository(context, db.wageDao())
+        val alertRepo = SpendingAlertRepository(context)
+        val alertManager = SpendingAlertManager(
+            context,
+            alertRepo,
+            billRepo,
+            db.billDao(),
+            db.debtDao(),
+            db.transactionDao(),
+            wageRepo
+        )
+        val unrecRepo = UnrecognizedNotificationRepository(db.unrecognizedNotificationDao())
+        val store = ViewModelStore()
+        val vm = store.obtain(DebtsViewModel::class.java) {
+            DebtsViewModel(debtRepo, billRepo, wageRepo, txRepo, alertRepo, alertManager, unrecRepo, travelRepo)
+        }
+        val collector = launch(mainDispatcher) { vm.uiState.collect {} }
+
+        try {
+            unrecRepo.saveUnrecognized(
+                com.example.financehome.data.model.UnrecognizedNotification(
+                    id = "unrec_1",
+                    packageName = "com.chase.sig.android",
+                    title = "Chase",
+                    text = "Direct deposit received",
+                    rawText = "Direct deposit of $450.00",
+                    timestampMillis = 1_700_000_000_000L
+                )
+            )
+            unrecRepo.saveUnrecognized(
+                com.example.financehome.data.model.UnrecognizedNotification(
+                    id = "unrec_2",
+                    packageName = "com.chase.sig.android",
+                    title = "Chase",
+                    text = "Alert two",
+                    rawText = "Alert two",
+                    timestampMillis = 1_700_000_005_000L
+                )
+            )
+
+            // Log alert 1 as CREDIT (Income)
+            vm.onEvent(
+                DebtsCashFlowUiEvent.LogUnrecognizedAsTransaction(
+                    notificationId = "unrec_1",
+                    amount = 450.0,
+                    merchant = "Payroll",
+                    category = "Income",
+                    isDiscretionary = false,
+                    type = TransactionType.CREDIT
+                )
+            )
+            val txAfterCredit = withTimeout(10000) {
+                var match: com.example.financehome.data.model.Transaction? = null
+                while (match == null) {
+                    match = txRepo.getAllTransactions().first().firstOrNull { it.merchant == "Payroll" }
+                }
+                match
+            }
+            assertEquals(TransactionType.CREDIT, txAfterCredit.type)
+            assertEquals("Income", txAfterCredit.category)
+
+            // Resolve remaining unrecognized alerts at once
+            vm.onEvent(DebtsCashFlowUiEvent.ResolveAllUnrecognizedNotifications)
+            withTimeout(10000) {
+                while (unrecRepo.unresolvedNotifications.first().isNotEmpty()) {
+                    kotlinx.coroutines.yield()
+                }
+            }
+            assertTrue(unrecRepo.unresolvedNotifications.first().isEmpty())
+        } finally {
+            collector.cancel()
+            store.clear()
+        }
+    }
+
+    @Test
+    fun transactionsCustomTimestampAndDrillDownAndSwipeSkipUndo_workCorrectly() = runBlocking {
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val receiptRepo = ReceiptRepository(context, db.receiptDao(), db.transactionDao())
+        val billRepo = BillRepository(
+            db.billDao(),
+            db.billOccurrenceDao(),
+            db.merchantBillRuleDao(),
+            db.transactionDao(),
+            context
+        )
+        val debtRepo = DebtRepository(db.debtDao())
+        val customCatRepo = CustomCategoryRepository(context)
+        val store = ViewModelStore()
+        val txVm = store.obtain(TransactionsViewModel::class.java) {
+            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo, customCatRepo)
+        }
+        val swipeVm = store.obtain(SwipeCategorizeViewModel::class.java) {
+            SwipeCategorizeViewModel(txRepo, receiptRepo, customCatRepo)
+        }
+        val collector1 = launch(mainDispatcher) { txVm.uiState.collect {} }
+        val collector2 = launch(mainDispatcher) { swipeVm.uncategorizedTransactions.collect {} }
+
+        try {
+            val customTs = 1_760_000_000_000L
+            txVm.onEvent(
+                TransactionsUiEvent.AddTransactionWithReceipt(
+                    amount = 33.50,
+                    merchant = "Corner Coffee",
+                    category = "Uncategorized",
+                    type = TransactionType.DEBIT,
+                    notes = null,
+                    isDiscretionary = true,
+                    receiptImageUri = null,
+                    receiptItems = emptyList(),
+                    noReceiptNeeded = true,
+                    timestampMillis = customTs
+                )
+            )
+            val saved = withTimeout(10000) {
+                var found: com.example.financehome.data.model.Transaction? = null
+                while (found == null) {
+                    found = txRepo.getAllTransactions().first().firstOrNull { it.merchant == "Corner Coffee" }
+                }
+                found
+            }
+            assertEquals(customTs, saved.timestampMillis)
+
+            // Apply drill-down filter deterministically twice (must not toggle off like SelectCategory), then ClearAllFilters
+            txVm.onEvent(TransactionsUiEvent.ApplyDrillDownFilter(category = "Uncategorized", searchQuery = "Corner"))
+            txVm.onEvent(TransactionsUiEvent.ApplyDrillDownFilter(category = "Uncategorized", searchQuery = "Corner"))
+            val filteredState = withTimeout(10000) {
+                txVm.uiState.first { it.selectedCategory == "Uncategorized" && it.searchQuery == "Corner" }
+            }
+            assertEquals("Uncategorized", filteredState.selectedCategory)
+            assertEquals("Corner", filteredState.searchQuery)
+
+            txVm.onEvent(TransactionsUiEvent.ClearAllFilters)
+            val clearedState = withTimeout(10000) {
+                txVm.uiState.first { it.selectedCategory == null && it.searchQuery.isEmpty() }
+            }
+            assertEquals(null, clearedState.selectedCategory)
+            assertEquals("", clearedState.searchQuery)
+
+            // Add a second uncategorized transaction so skipping one advances to the next without wrapping immediately
+            txVm.onEvent(
+                TransactionsUiEvent.AddTransactionWithReceipt(
+                    amount = 14.00,
+                    merchant = "Second Uncat",
+                    category = "Uncategorized",
+                    type = TransactionType.DEBIT,
+                    notes = null,
+                    isDiscretionary = true,
+                    receiptImageUri = null,
+                    receiptItems = emptyList(),
+                    noReceiptNeeded = true
+                )
+            )
+            withTimeout(10000) {
+                swipeVm.uncategorizedTransactions.first { list -> list.size >= 2 }
+            }
+
+            // Swipe skip & categorize + undo
+            swipeVm.skipTransaction(saved.id)
+            assertTrue(swipeVm.skippedIds.value.contains(saved.id))
+
+            swipeVm.categorizeTransaction(
+                transaction = saved,
+                category = "Dining",
+                isDiscretionary = true,
+                rememberRule = true
+            )
+            withTimeout(10000) {
+                while (!swipeVm.canUndo.value || txRepo.getAllRules().first().isEmpty()) {
+                    kotlinx.coroutines.yield()
+                }
+            }
+            assertEquals("Dining", txRepo.getTransactionById(saved.id)?.category)
+
+            swipeVm.undoLastCategorization()
+            withTimeout(10000) {
+                while (swipeVm.canUndo.value || txRepo.getTransactionById(saved.id)?.category != "Uncategorized") {
+                    kotlinx.coroutines.yield()
+                }
+            }
+            assertEquals("Uncategorized", txRepo.getTransactionById(saved.id)?.category)
+            assertTrue(txRepo.getAllRules().first().isEmpty())
+        } finally {
+            collector1.cancel()
+            collector2.cancel()
+            store.clear()
+        }
+    }
+
+    @Test
+    fun csvSelectiveImportAndTravelUnfilteredAllInfoRecords_workCorrectly() = runBlocking {
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val receiptRepo = ReceiptRepository(context, db.receiptDao(), db.transactionDao())
+        val store = ViewModelStore()
+        val csvVm = CsvImportViewModel(txRepo)
+        val travelVm = store.obtain(TravelViewModel::class.java) { TravelViewModel(travelRepo, receiptRepo) }
+        val collector = launch(mainDispatcher) { travelVm.uiState.collect {} }
+
+        try {
+            csvVm.parsedRows.value = listOf(
+                CsvParsedRow("Store One", 12.0, TransactionType.DEBIT, "2026-12-01", 1_764_590_400_000L, "Groceries", false),
+                CsvParsedRow("Store Two", 45.0, TransactionType.DEBIT, "2026-12-02", 1_764_676_800_000L, "Dining", true)
+            )
+            csvVm.selectAllRows()
+            csvVm.toggleRowSelection(0) // Deselect row 0; only row 1 remains selected
+            csvVm.confirmImport()
+
+            val imported = withTimeout(10000) {
+                while (txRepo.getAllTransactions().first().isEmpty()) {
+                    kotlinx.coroutines.yield()
+                }
+                txRepo.getAllTransactions().first()
+            }
+            assertEquals(1, imported.size)
+            assertEquals("Store Two", imported.first().merchant)
+
+            // Travel unfiltered allInfoRecords stays populated even when search filters filteredInfoRecords
+            travelVm.onEvent(
+                TravelUiEvent.SaveTravelInfoRecord(
+                    recordType = TravelInfoType.HOTEL,
+                    title = "Marriott Dallas",
+                    providerName = "Marriott",
+                    confirmationCode = "CONF99",
+                    ticketNumber = "",
+                    travelDateText = "Dec 12",
+                    secondaryDetails = "King Suite",
+                    tripName = "Dallas Trip",
+                    yardNumber = "42"
+                )
+            )
+            withTimeout(10000) {
+                travelVm.uiState.first { it.allInfoRecords.size == 1 }
+            }
+            travelVm.onEvent(TravelUiEvent.UpdateInfoSearchQuery("NON_MATCHING_XYZ"))
+            val afterFilter = withTimeout(10000) {
+                travelVm.uiState.first { it.allInfoRecords.size == 1 && it.filteredInfoRecords.isEmpty() }
+            }
+            assertEquals(1, afterFilter.allInfoRecords.size)
+            assertEquals(0, afterFilter.filteredInfoRecords.size)
+        } finally {
+            collector.cancel()
             store.clear()
         }
     }

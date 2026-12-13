@@ -23,6 +23,8 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.ReadOnlyComposable
 import androidx.compose.ui.platform.LocalContext
 
 // Maps our dark-mode color constants from Color.kt into Material 3's standard color slots.
@@ -111,10 +113,23 @@ fun FinanceHomeTheme(
         else -> LightColorScheme
     }
 
-    // MaterialTheme makes colorScheme and Typography available to every child composable.
-    MaterialTheme(
-        colorScheme = colorScheme,
-        typography = Typography,
-        content = content
-    )
+    val semanticColors = if (darkTheme) DarkFinanceSemanticColors else LightFinanceSemanticColors
+
+    // CompositionLocalProvider + MaterialTheme shares semantic finance colors, colorScheme, and Typography.
+    CompositionLocalProvider(LocalFinanceSemanticColors provides semanticColors) {
+        MaterialTheme(
+            colorScheme = colorScheme,
+            typography = Typography,
+            content = content
+        )
+    }
 }
+
+/**
+ * Convenience accessor for FinanceHome's Light/Dark-aware semantic colors (income, expense, warning).
+ * Use `MaterialTheme.financeColors.income` in composables instead of hardcoded light-only constants.
+ */
+val MaterialTheme.financeColors: FinanceSemanticColors
+    @Composable
+    @ReadOnlyComposable
+    get() = LocalFinanceSemanticColors.current

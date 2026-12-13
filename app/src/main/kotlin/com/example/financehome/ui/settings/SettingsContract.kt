@@ -135,6 +135,8 @@ sealed interface SettingsUiEvent {
     data object OpenUpdateDialog : SettingsUiEvent
     /** Starts downloading the new APK from `downloadUrl` and tracks progress in `downloadState`. */
     data class StartDownload(val downloadUrl: String) : SettingsUiEvent
+    /** Cancels an active APK download and clears any partial installer file. */
+    data object CancelUpdateDownload : SettingsUiEvent
     /** Closes the update install popup dialog. */
     data object DismissUpdateDialog : SettingsUiEvent
     /** Saves a new GitHub `owner/repo` or custom update manifest URL. */

@@ -88,6 +88,8 @@ class CsvImportViewModel @Inject constructor(
     val state = MutableStateFlow<CsvImportState>(CsvImportState.Idle)
     /** List of non-duplicate rows parsed from the selected CSV file. */
     val parsedRows = MutableStateFlow<List<CsvParsedRow>>(emptyList())
+    /** Indices of rows currently checked for import on the Preview screen. */
+    val selectedRowIndices = MutableStateFlow<Set<Int>>(emptySet())
 
     /**
      * Opens and reads the chosen CSV file on a background I/O thread (`Dispatchers.IO`),
@@ -149,6 +151,7 @@ class CsvImportViewModel @Inject constructor(
                     // Switch back to the Main thread to publish the preview list to the screen.
                     withContext(Dispatchers.Main) {
                         parsedRows.value = parseResult.rows
+                        selectedRowIndices.value = parseResult.rows.indices.toSet()
                         state.value = CsvImportState.Preview(
                             totalRows = parseResult.rows.size,
                             duplicateCount = parseResult.duplicateCount,
@@ -331,12 +334,30 @@ class CsvImportViewModel @Inject constructor(
         return CsvParseResult(results, duplicateCount, skippedRowCount)
     }
 
+    /** Toggles whether a single previewed row at `index` will be imported. */
+    fun toggleRowSelection(index: Int) {
+        val current = selectedRowIndices.value.toMutableSet()
+        if (current.contains(index)) current.remove(index) else current.add(index)
+        selectedRowIndices.value = current
+    }
+
+    /** Checks every parsed row in the Preview list for import. */
+    fun selectAllRows() {
+        selectedRowIndices.value = parsedRows.value.indices.toSet()
+    }
+
+    /** Unchecks every parsed row in the Preview list. */
+    fun deselectAllRows() {
+        selectedRowIndices.value = emptySet()
+    }
+
     /**
-     * Converts all previewed `parsedRows` into Room `Transaction` records tagged with
+     * Converts selected `parsedRows` into Room `Transaction` records tagged with
      * `TransactionSource.CSV` and inserts them in one batch.
      */
     fun confirmImport() {
-        val rows = parsedRows.value
+        val selected = selectedRowIndices.value
+        val rows = parsedRows.value.filterIndexed { index, _ -> index in selected }
         if (rows.isEmpty()) return
 
         viewModelScope.launch {
@@ -362,9 +383,10 @@ class CsvImportViewModel @Inject constructor(
         }
     }
 
-    /** Clears preview rows and returns the importer back to the Idle file-picker screen. */
+    /** Clears preview rows, selections, and returns the importer back to the Idle file-picker screen. */
     fun reset() {
         parsedRows.value = emptyList()
+        selectedRowIndices.value = emptySet()
         state.value = CsvImportState.Idle
     }
 }

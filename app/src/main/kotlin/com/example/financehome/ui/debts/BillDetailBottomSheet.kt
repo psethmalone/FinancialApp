@@ -28,7 +28,10 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -41,6 +44,7 @@ import com.example.financehome.domain.BillCycleStatus
 import com.example.financehome.domain.BillPaymentRecord
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
+import com.example.financehome.ui.theme.tabularFigures
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -70,6 +74,7 @@ fun BillDetailBottomSheet(
     // remember { ... } creates each DateTimeFormatter once instead of rebuilding it on every screen redraw.
     val fullDateFormatter = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
     val shortDateFormatter = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+    var showAllPayments by remember(bill.id) { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -373,19 +378,28 @@ fun BillDetailBottomSheet(
                         )
                         Text(
                             text = currencyFormat.format(totalTracked),
-                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold).tabularFigures()
                         )
                     }
                 }
 
-                // Show up to the 12 most recent payments so the bottom sheet stays snappy.
-                paymentHistory.take(12).forEach { record ->
+                // Show the 12 most recent payments by default, with a toggle to view older entries.
+                val displayedPayments = if (showAllPayments) paymentHistory else paymentHistory.take(12)
+                displayedPayments.forEach { record ->
                     ObligationPaymentHistoryRow(
                         record = record,
                         referenceAmount = bill.amount,
                         currencyFormat = currencyFormat,
                         dateFormatter = fullDateFormatter
                     )
+                }
+                if (paymentHistory.size > 12) {
+                    TextButton(
+                        onClick = { showAllPayments = !showAllPayments },
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(if (showAllPayments) "Show Less" else "Show All (${paymentHistory.size})")
+                    }
                 }
             }
         }
@@ -463,7 +477,7 @@ fun ObligationPaymentHistoryRow(
         Column(horizontalAlignment = Alignment.End) {
             Text(
                 text = currencyFormat.format(record.amount),
-                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold).tabularFigures(),
                 maxLines = 1,
                 softWrap = false
             )

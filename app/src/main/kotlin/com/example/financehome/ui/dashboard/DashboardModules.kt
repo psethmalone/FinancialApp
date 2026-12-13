@@ -43,9 +43,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.changedToUpIgnoreConsumed
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -60,6 +62,10 @@ import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.SafeToSpendAlertLevel
 import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.domain.TravelDashboardSummary
+import com.example.financehome.ui.theme.ColorExpense
+import com.example.financehome.ui.theme.ColorIncome
+import com.example.financehome.ui.theme.ColorWarning
+import com.example.financehome.ui.theme.financeColors
 import com.example.financehome.ui.travel.copyToClipboard
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
@@ -1118,16 +1124,21 @@ fun WorkTimeClockHomeCard(
     modifier: Modifier = Modifier
 ) {
     val status = ShiftStatus.fromString(state.activeShift?.status)
+    val semColors = MaterialTheme.financeColors
+    val haptic = LocalHapticFeedback.current
+    var showClockOutConfirm by remember { mutableStateOf(false) }
+    var showResetShiftConfirm by remember { mutableStateOf(false) }
+
     val timeFmt = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.US) }
     fun fmtTs(millis: Long?): String = millis?.let {
         Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
     } ?: "--"
 
     val (buttonLabel, buttonColor, badgeColor) = when (status) {
-        ShiftStatus.CLOCKED_OUT -> Triple("Punch In", ColorIncome, MaterialTheme.colorScheme.outline)
-        ShiftStatus.WORKING -> Triple("Start Lunch", ColorWarning, ColorIncome)
-        ShiftStatus.ON_LUNCH -> Triple("End Lunch", ColorIncome, ColorWarning)
-        ShiftStatus.POST_LUNCH -> Triple("Clock Out", ColorExpense, ColorIncome)
+        ShiftStatus.CLOCKED_OUT -> Triple("Punch In", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.outline)
+        ShiftStatus.WORKING -> Triple("Start Lunch", semColors.warning, semColors.income)
+        ShiftStatus.ON_LUNCH -> Triple("End Lunch", semColors.income, semColors.warning)
+        ShiftStatus.POST_LUNCH -> Triple("Clock Out", semColors.expense, semColors.income)
     }
 
     val punchSummary = when (status) {
@@ -1225,7 +1236,14 @@ fun WorkTimeClockHomeCard(
                 }
 
                 Button(
-                    onClick = onPunchShift,
+                    onClick = {
+                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                        if (status == ShiftStatus.POST_LUNCH) {
+                            showClockOutConfirm = true
+                        } else {
+                            onPunchShift()
+                        }
+                    },
                     colors = ButtonDefaults.buttonColors(containerColor = buttonColor),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp)
@@ -1244,9 +1262,9 @@ fun WorkTimeClockHomeCard(
             ) {
                 if (state.activeShift != null) {
                     TextButton(
-                        onClick = onResetActiveShift,
+                        onClick = { showResetShiftConfirm = true },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 2.dp),
-                        colors = ButtonDefaults.textButtonColors(contentColor = ColorExpense)
+                        colors = ButtonDefaults.textButtonColors(contentColor = semColors.expense)
                     ) {
                         Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(14.dp))
                         Spacer(modifier = Modifier.width(4.dp))
@@ -1262,6 +1280,50 @@ fun WorkTimeClockHomeCard(
                 )
             }
         }
+    }
+
+    if (showClockOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClockOutConfirm = false },
+            title = { Text("Clock Out Shift?") },
+            text = { Text("End your current shift now and record today's worked hours?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClockOutConfirm = false
+                        onPunchShift()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = semColors.expense)
+                ) {
+                    Text("Clock Out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClockOutConfirm = false }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showResetShiftConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetShiftConfirm = false },
+            title = { Text("Reset Active Shift?") },
+            text = { Text("Discard the current active clock-in without logging worked hours?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetShiftConfirm = false
+                        onResetActiveShift()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = semColors.expense)
+                ) {
+                    Text("Reset Shift")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetShiftConfirm = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 
@@ -1286,6 +1348,7 @@ fun HomeModulesCustomizeSheet(
 ) {
     // Only show modules in "Available to Add" that aren't already on the Home screen.
     val availableToAdd = HomeModuleType.entries.filterNot { activeModules.contains(it) }
+    var showResetModulesConfirm by remember { mutableStateOf(false) }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -1324,7 +1387,7 @@ fun HomeModulesCustomizeSheet(
                             Text("Reorder")
                         }
                     }
-                    TextButton(onClick = onResetDefaults) {
+                    TextButton(onClick = { showResetModulesConfirm = true }) {
                         Text("Reset")
                     }
                     Button(
@@ -1375,20 +1438,20 @@ fun HomeModulesCustomizeSheet(
                                 IconButton(
                                     onClick = { onMoveUp(module) },
                                     enabled = idx > 0,
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                                 ) {
                                     Icon(Icons.Default.KeyboardArrowUp, contentDescription = "Move Up")
                                 }
                                 IconButton(
                                     onClick = { onMoveDown(module) },
                                     enabled = idx < activeModules.lastIndex,
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                                 ) {
                                     Icon(Icons.Default.KeyboardArrowDown, contentDescription = "Move Down")
                                 }
                                 IconButton(
                                     onClick = { onRemoveModule(module) },
-                                    modifier = Modifier.size(30.dp)
+                                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                                 ) {
                                     Icon(Icons.Default.RemoveCircleOutline, contentDescription = "Remove", tint = MaterialTheme.colorScheme.error)
                                 }
@@ -1511,6 +1574,25 @@ fun HomeModulesCustomizeSheet(
                 }
             }
         }
+    }
+
+    if (showResetModulesConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetModulesConfirm = false },
+            title = { Text("Reset Home Modules?") },
+            text = { Text("Restore the default Home dashboard layout and module order?") },
+            confirmButton = {
+                Button(onClick = {
+                    showResetModulesConfirm = false
+                    onResetDefaults()
+                }) {
+                    Text("Reset")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetModulesConfirm = false }) { Text("Cancel") }
+            }
+        )
     }
 }
 

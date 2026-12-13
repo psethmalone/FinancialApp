@@ -136,10 +136,10 @@ class StartupCrashReproTest {
             }
             composeRule.waitForIdle()
 
-            // Navigate through Invest -> verify Fake Portfolio benchmark selector and Projections index-fund controls
+            // Navigate through Invest -> verify What-If benchmark selector and Projections index-fund controls
             composeRule.onNodeWithText("Invest").performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithText("Fake Portfolio ('What If')").performClick()
+            composeRule.onNodeWithText("What-If").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithText("Opportunity Cost Benchmark").assertExists()
             composeRule.onNodeWithText("Fake Portfolio (SPY)").assertExists()

@@ -24,9 +24,12 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -34,6 +37,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.financehome.data.model.CategoryRule
+import com.example.financehome.domain.CustomCategory
 import com.example.financehome.ui.transactions.AddCustomCategoryDialog
 import com.example.financehome.ui.transactions.PREDEFINED_CATEGORIES
 
@@ -52,6 +56,8 @@ fun ManageRulesScreen(
     val customCategories by viewModel.customCategories.collectAsState()
     val availableCategories by viewModel.availableCategories.collectAsState()
     var showAddDialog by remember { mutableStateOf(false) }
+    var editingRule by remember { mutableStateOf<CategoryRule?>(null) }
+    var pendingDeleteCategory by remember { mutableStateOf<CustomCategory?>(null) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
     var searchQuery by remember { mutableStateOf("") }
 
@@ -77,7 +83,7 @@ fun ManageRulesScreen(
                 title = { Text("Auto-Categorize Rules", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 },
                 actions = {
@@ -86,7 +92,10 @@ fun ManageRulesScreen(
                             Text("Purge (${malformedRules.size})", color = MaterialTheme.colorScheme.error)
                         }
                     }
-                    IconButton(onClick = { showAddDialog = true }) {
+                    IconButton(onClick = {
+                        editingRule = null
+                        showAddDialog = true
+                    }) {
                         Icon(Icons.Default.Add, contentDescription = "Add Rule")
                     }
                 }
@@ -94,7 +103,10 @@ fun ManageRulesScreen(
         },
         floatingActionButton = {
             FloatingActionButton(
-                onClick = { showAddDialog = true },
+                onClick = {
+                    editingRule = null
+                    showAddDialog = true
+                },
                 containerColor = MaterialTheme.colorScheme.primary,
                 contentColor = MaterialTheme.colorScheme.onPrimary
             ) {
@@ -207,13 +219,13 @@ fun ManageRulesScreen(
                                         label = { Text("${custom.icon} ${custom.name}") },
                                         trailingIcon = {
                                             IconButton(
-                                                onClick = { viewModel.deleteCustomCategory(custom.name) },
-                                                modifier = Modifier.size(18.dp)
+                                                onClick = { pendingDeleteCategory = custom },
+                                                modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                                             ) {
                                                 Icon(
                                                     imageVector = Icons.Default.Delete,
                                                     contentDescription = "Delete ${custom.name}",
-                                                    modifier = Modifier.size(14.dp)
+                                                    modifier = Modifier.size(16.dp)
                                                 )
                                             }
                                         }
@@ -225,12 +237,23 @@ fun ManageRulesScreen(
                 }
             }
 
-            if (rules.size > 5) {
+            if (rules.isNotEmpty()) {
                 item {
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         placeholder = { Text("Search rules by keyword or category...") },
+                        leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                        trailingIcon = {
+                            if (searchQuery.isNotBlank()) {
+                                IconButton(
+                                    onClick = { searchQuery = "" },
+                                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                                ) {
+                                    Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                                }
+                            }
+                        },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
@@ -256,6 +279,10 @@ fun ManageRulesScreen(
                 items(filteredRules, key = { it.id }) { rule ->
                     val isMalformed = malformedRules.contains(rule)
                     Card(
+                        onClick = {
+                            editingRule = rule
+                            showAddDialog = true
+                        },
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
                         colors = CardDefaults.cardColors(
@@ -300,18 +327,60 @@ fun ManageRulesScreen(
                                 }
                             }
 
-                            IconButton(onClick = { viewModel.deleteRule(rule) }) {
-                                Icon(
-                                    Icons.Default.Delete,
-                                    contentDescription = "Delete",
-                                    tint = MaterialTheme.colorScheme.error
-                                )
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                IconButton(
+                                    onClick = {
+                                        editingRule = rule
+                                        showAddDialog = true
+                                    },
+                                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Edit,
+                                        contentDescription = "Edit Rule",
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                                IconButton(
+                                    onClick = { viewModel.deleteRule(rule) },
+                                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                                ) {
+                                    Icon(
+                                        Icons.Default.Delete,
+                                        contentDescription = "Delete",
+                                        tint = MaterialTheme.colorScheme.error
+                                    )
+                                }
                             }
                         }
                     }
                 }
             }
         }
+    }
+
+    pendingDeleteCategory?.let { custom ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteCategory = null },
+            title = { Text("Delete Custom Category?") },
+            text = { Text("Remove \"${custom.name}\" from your custom category list?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.deleteCustomCategory(custom.name)
+                        pendingDeleteCategory = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteCategory = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showAddCategoryDialog) {
@@ -327,34 +396,51 @@ fun ManageRulesScreen(
 
     if (showAddDialog) {
         AddRuleDialog(
+            initialRule = editingRule,
             availableCategories = availableCategories,
             onAddCustomCategory = { name, icon, defaultDisc ->
                 viewModel.addCustomCategory(name, icon, defaultDisc)
             },
-            onDismiss = { showAddDialog = false },
-            onAddRule = { keyword, category, isDiscretionary, isRent ->
-                viewModel.addRule(keyword, category, isDiscretionary, isRent)
+            onDismiss = {
                 showAddDialog = false
+                editingRule = null
+            },
+            onAddRule = { keyword, category, isDiscretionary, isRent ->
+                val target = editingRule
+                if (target != null) {
+                    viewModel.updateRule(target, keyword, category, isDiscretionary, isRent)
+                } else {
+                    viewModel.addRule(keyword, category, isDiscretionary, isRent)
+                }
+                showAddDialog = false
+                editingRule = null
             }
         )
     }
 }
 
 /**
- * Pop-up dialog for creating a new `CategoryRule` (merchant keyword, category, Need/Want switch,
- * and optional "Monthly Rent" flag). Blocks generic/too-short keywords before allowing Save.
+ * Pop-up dialog for creating or editing a `CategoryRule` (merchant keyword, category, Need/Want
+ * switch, and optional "Monthly Rent" flag). Blocks generic/too-short keywords before allowing Save.
  */
 @Composable
 fun AddRuleDialog(
+    initialRule: CategoryRule? = null,
     availableCategories: List<String> = PREDEFINED_CATEGORIES,
     onAddCustomCategory: ((name: String, icon: String, defaultIsDiscretionary: Boolean) -> Unit)? = null,
     onDismiss: () -> Unit,
     onAddRule: (keyword: String, category: String, isDiscretionary: Boolean, isRent: Boolean) -> Unit
 ) {
-    var keyword by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf(availableCategories.firstOrNull() ?: PREDEFINED_CATEGORIES.first()) }
-    var isDiscretionary by remember { mutableStateOf(false) }
-    var isRent by remember { mutableStateOf(false) }
+    var keyword by remember(initialRule) { mutableStateOf(initialRule?.keyword.orEmpty()) }
+    var selectedCategory by remember(initialRule) {
+        mutableStateOf(
+            initialRule?.category
+                ?: availableCategories.firstOrNull()
+                ?: PREDEFINED_CATEGORIES.first()
+        )
+    }
+    var isDiscretionary by remember(initialRule) { mutableStateOf(initialRule?.isDiscretionary ?: false) }
+    var isRent by remember(initialRule) { mutableStateOf(initialRule?.isRecurringRent ?: false) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
 
     if (showAddCategoryDialog && onAddCustomCategory != null) {
@@ -377,7 +463,7 @@ fun AddRuleDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Add Categorization Rule") },
+        title = { Text(if (initialRule == null) "Add Categorization Rule" else "Edit Categorization Rule") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 OutlinedTextField(
@@ -455,7 +541,7 @@ fun AddRuleDialog(
                 onClick = { onAddRule(keyword, selectedCategory, isDiscretionary, isRent) },
                 enabled = isValid
             ) {
-                Text("Save Rule")
+                Text(if (initialRule == null) "Save Rule" else "Update Rule")
             }
         },
         dismissButton = {

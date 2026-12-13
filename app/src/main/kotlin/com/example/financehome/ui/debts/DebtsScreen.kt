@@ -31,9 +31,11 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Sort
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -57,6 +59,14 @@ import kotlin.math.roundToInt
 
 /** Filter tabs across the top of the Bills & Debt screen. */
 private enum class ObligationFilter { ALL, BEFORE_PAYDAY, BILLS, DEBTS }
+
+/** Sort order options for the Bills & Debt checklist. */
+private enum class ObligationSortOption(val label: String) {
+    DUE_DATE("Due Date"),
+    AMOUNT_DESC("Amount: High → Low"),
+    APR_DESC("Highest APR"),
+    NAME("Name (A–Z)")
+}
 
 /**
  * Wrapper ("sealed class") that lets bills and debts sit together in one combined sorted list
@@ -96,6 +106,57 @@ sealed class UnifiedObligation {
             is BillObligation -> status.bill.name
             is DebtObligation -> status.debt.name
         }
+
+    /** Primary dollar amount shown on the card (used when sorting high-to-low). */
+    val sortAmount: Double
+        get() = when (this) {
+            is BillObligation -> status.bill.amount
+            is DebtObligation -> status.debt.currentBalance
+        }
+
+    /** Annual interest rate for debts, or -1.0 so bills sort after debts when sorting by APR. */
+    val aprForSort: Double
+        get() = when (this) {
+            is BillObligation -> -1.0
+            is DebtObligation -> status.debt.apr
+        }
+
+    /** Returns true if the obligation's name or category/type matches [query]. */
+    fun matchesQuery(query: String): Boolean {
+        val q = query.trim()
+        if (q.isEmpty()) return true
+        return when (this) {
+            is BillObligation -> status.bill.name.contains(q, ignoreCase = true) ||
+                status.bill.category.contains(q, ignoreCase = true)
+            is DebtObligation -> status.debt.name.contains(q, ignoreCase = true) ||
+                status.debt.type.name.replace('_', ' ').contains(q, ignoreCase = true)
+        }
+    }
+}
+
+/** Sorts an active or settled list of obligations according to the user's chosen [option]. */
+private fun sortObligations(
+    items: List<UnifiedObligation>,
+    option: ObligationSortOption
+): List<UnifiedObligation> {
+    return when (option) {
+        ObligationSortOption.DUE_DATE -> items.sortedWith(
+            compareBy<UnifiedObligation>({ it.displayDueDate }, { it.name.lowercase(Locale.US) })
+        )
+        ObligationSortOption.AMOUNT_DESC -> items.sortedWith(
+            compareByDescending<UnifiedObligation> { it.sortAmount }
+                .thenBy { it.displayDueDate }
+                .thenBy { it.name.lowercase(Locale.US) }
+        )
+        ObligationSortOption.APR_DESC -> items.sortedWith(
+            compareByDescending<UnifiedObligation> { it.aprForSort }
+                .thenBy { it.displayDueDate }
+                .thenBy { it.name.lowercase(Locale.US) }
+        )
+        ObligationSortOption.NAME -> items.sortedWith(
+            compareBy<UnifiedObligation>({ it.name.lowercase(Locale.US) }, { it.displayDueDate })
+        )
+    }
 }
 
 /**
@@ -114,10 +175,18 @@ fun DebtsScreen(
     // Collects live updates from DebtsViewModel whenever bills, debts, occurrences, or paychecks change.
     val uiState by viewModel.uiState.collectAsState()
 
-    // Local screen-only UI states (which filter tab is active, whether What-If mode is open, and which popup is visible).
-    var activeFilter by remember { mutableStateOf(ObligationFilter.ALL) }
+    // Local screen-only UI states (saved across configuration changes/navigation for filter, search, sort, and settled collapse).
+    var activeFilter by rememberSaveable { mutableStateOf(ObligationFilter.ALL) }
     var showProjectionsView by remember { mutableStateOf(false) }
-    var showSettledSection by remember { mutableStateOf(true) }
+    var showSettledSection by rememberSaveable { mutableStateOf(true) }
+    var searchQuery by rememberSaveable { mutableStateOf("") }
+    var sortOption by rememberSaveable { mutableStateOf(ObligationSortOption.DUE_DATE) }
+    var expandOptimizerOnAll by rememberSaveable { mutableStateOf(false) }
+    var showSortMenu by remember { mutableStateOf(false) }
+
+    // Confirmation state when the user taps an already-paid obligation to unmark it.
+    var pendingUnmarkBillStatus by remember { mutableStateOf<BillCycleStatus?>(null) }
+    var pendingUnmarkDebtStatus by remember { mutableStateOf<DebtCycleStatus?>(null) }
 
     var showAddDebtDialog by remember { mutableStateOf(false) }
     var showAddBillDialog by remember { mutableStateOf(false) }
@@ -158,6 +227,22 @@ fun DebtsScreen(
 
     val beforePaydayItems = remember(allObligations) {
         allObligations.filter { it.isDueBeforeNextPaycheck }
+    }
+
+    val baseItemsForTab = when (activeFilter) {
+        ObligationFilter.ALL -> allObligations
+        ObligationFilter.BEFORE_PAYDAY -> beforePaydayItems
+        ObligationFilter.BILLS -> uiState.billStatuses.map { UnifiedObligation.BillObligation(it) }
+        ObligationFilter.DEBTS -> uiState.debtStatuses.map { UnifiedObligation.DebtObligation(it) }
+    }
+    val filteredItems = remember(baseItemsForTab, searchQuery) {
+        if (searchQuery.isBlank()) baseItemsForTab else baseItemsForTab.filter { it.matchesQuery(searchQuery) }
+    }
+    val activeItems = remember(filteredItems, sortOption) {
+        sortObligations(filteredItems.filter { !it.isPaidOrSettled }, sortOption)
+    }
+    val settledItems = remember(filteredItems, sortOption) {
+        sortObligations(filteredItems.filter { it.isPaidOrSettled }, sortOption)
     }
 
     // Resolve the live BillCycleStatus for the open bottom sheet so paying/marking it updates the sheet immediately.
@@ -293,7 +378,74 @@ fun DebtsScreen(
                     }
                 }
 
+                // Search bar + Sort dropdown row below the filter chips.
+                item {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = searchQuery,
+                            onValueChange = { searchQuery = it },
+                            placeholder = { Text("Search bills & debts...", style = MaterialTheme.typography.bodySmall) },
+                            leadingIcon = {
+                                Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(18.dp))
+                            },
+                            trailingIcon = {
+                                if (searchQuery.isNotEmpty()) {
+                                    IconButton(onClick = { searchQuery = "" }) {
+                                        Icon(Icons.Default.Close, contentDescription = "Clear Search", modifier = Modifier.size(18.dp))
+                                    }
+                                }
+                            },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            textStyle = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.weight(1f)
+                        )
+
+                        Box {
+                            FilterChip(
+                                selected = sortOption != ObligationSortOption.DUE_DATE,
+                                onClick = { showSortMenu = true },
+                                leadingIcon = {
+                                    Icon(Icons.AutoMirrored.Filled.Sort, contentDescription = "Sort Obligations", modifier = Modifier.size(16.dp))
+                                },
+                                label = {
+                                    Text(
+                                        text = sortOption.label,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            )
+                            DropdownMenu(
+                                expanded = showSortMenu,
+                                onDismissRequest = { showSortMenu = false }
+                            ) {
+                                ObligationSortOption.entries.forEach { option ->
+                                    DropdownMenuItem(
+                                        text = { Text(option.label) },
+                                        leadingIcon = {
+                                            if (sortOption == option) {
+                                                Icon(Icons.Default.Check, contentDescription = null, tint = MaterialTheme.colorScheme.primary)
+                                            }
+                                        },
+                                        onClick = {
+                                            sortOption = option
+                                            showSortMenu = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 // Local helper composable to draw either a BillCardItem or a DebtCardItem cleanly.
+                // Guard un-marking already-paid obligations behind a confirmation dialog.
                 @Composable
                 fun ObligationRow(item: UnifiedObligation) {
                     when (item) {
@@ -302,7 +454,11 @@ fun DebtsScreen(
                             currencyFormat = currencyFormat,
                             onClick = { selectedBillIdForSheet = item.status.bill.id },
                             onTogglePaid = {
-                                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.status.bill, item.status.actionTargetDate))
+                                if (item.status.isPaidThisCycle) {
+                                    pendingUnmarkBillStatus = item.status
+                                } else {
+                                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.status.bill, item.status.actionTargetDate))
+                                }
                             },
                             onPayBill = { billStatusToPay = item.status },
                             onEdit = { billToEdit = item.status.bill },
@@ -323,43 +479,113 @@ fun DebtsScreen(
                             onEdit = { debtToEdit = item.status.debt },
                             onPay = { debtToPay = item.status.debt },
                             onTogglePaid = {
-                                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.status.debt, item.status.actionTargetDate))
+                                if (item.status.isPaidThisCycle) {
+                                    pendingUnmarkDebtStatus = item.status
+                                } else {
+                                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.status.debt, item.status.actionTargetDate))
+                                }
                             },
                             onDelete = { debtToDelete = item.status.debt }
                         )
                     }
                 }
 
-                val filteredItems = when (activeFilter) {
-                    ObligationFilter.ALL -> allObligations
-                    ObligationFilter.BEFORE_PAYDAY -> beforePaydayItems
-                    ObligationFilter.BILLS -> uiState.billStatuses.map { UnifiedObligation.BillObligation(it) }
-                    ObligationFilter.DEBTS -> uiState.debtStatuses.map { UnifiedObligation.DebtObligation(it) }
-                }
-
                 if (filteredItems.isEmpty()) {
-                    when (activeFilter) {
-                        ObligationFilter.ALL -> item { EmptyAllObligationsCard(onAddObligation = { showAddObligationChoiceDialog = true }) }
-                        ObligationFilter.BILLS -> item { EmptyBillsCard(onAddBill = { showAddBillDialog = true }) }
-                        ObligationFilter.DEBTS -> item { EmptyDebtsCard(onAddDebt = { showAddDebtDialog = true }) }
-                        ObligationFilter.BEFORE_PAYDAY -> {
-                            if (allObligations.isEmpty()) {
-                                item { EmptyAllObligationsCard(onAddObligation = { showAddObligationChoiceDialog = true }) }
-                            } else {
-                                val payDateStr = summary.nextPaydayDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
-                                item {
-                                    EmptyObligationPlaceholder(
-                                        icon = Icons.Default.CheckCircle,
-                                        title = "All caught up before $payDateStr!",
-                                        body = "You have no unpaid bills or debt minimums due before your next paycheck.",
-                                        ctaLabel = "View All Obligations",
-                                        onClick = { activeFilter = ObligationFilter.ALL }
-                                    )
+                    if (baseItemsForTab.isNotEmpty() && searchQuery.isNotBlank()) {
+                        item {
+                            EmptyObligationPlaceholder(
+                                icon = Icons.Default.SearchOff,
+                                title = "No matching obligations",
+                                body = "No bills or debts matched \"${searchQuery.trim()}\".",
+                                ctaLabel = "Clear Search",
+                                onClick = { searchQuery = "" }
+                            )
+                        }
+                    } else {
+                        when (activeFilter) {
+                            ObligationFilter.ALL -> item { EmptyAllObligationsCard(onAddObligation = { showAddObligationChoiceDialog = true }) }
+                            ObligationFilter.BILLS -> item { EmptyBillsCard(onAddBill = { showAddBillDialog = true }) }
+                            ObligationFilter.DEBTS -> item { EmptyDebtsCard(onAddDebt = { showAddDebtDialog = true }) }
+                            ObligationFilter.BEFORE_PAYDAY -> {
+                                if (allObligations.isEmpty()) {
+                                    item { EmptyAllObligationsCard(onAddObligation = { showAddObligationChoiceDialog = true }) }
+                                } else {
+                                    val payDateStr = summary.nextPaydayDate.format(DateTimeFormatter.ofPattern("MMM d", Locale.US))
+                                    item {
+                                        EmptyObligationPlaceholder(
+                                            icon = Icons.Default.CheckCircle,
+                                            title = "All caught up before $payDateStr!",
+                                            body = "You have no unpaid bills or debt minimums due before your next paycheck.",
+                                            ctaLabel = "View All Obligations",
+                                            onClick = { activeFilter = ObligationFilter.ALL }
+                                        )
+                                    }
                                 }
                             }
                         }
                     }
                 } else {
+                    // On the All filter when active debts exist, show a compact collapsible Debt Payoff Strategy card.
+                    if (activeFilter == ObligationFilter.ALL && uiState.debtStatuses.any { !it.isSettledInFull }) {
+                        item(key = "all_payoff_strategy_card") {
+                            val priorityDebt = uiState.debtStatuses.firstOrNull { it.isPriorityTarget && !it.isSettledInFull }
+                                ?: uiState.debtStatuses.firstOrNull { !it.isSettledInFull }
+                            val strategyLabel = if (uiState.selectedPayoffStrategy == com.example.financehome.domain.PayoffStrategy.AVALANCHE) {
+                                "Avalanche"
+                            } else {
+                                "Snowball"
+                            }
+                            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(14.dp),
+                                    colors = CardDefaults.cardColors(
+                                        containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+                                    )
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "Debt Payoff Strategy",
+                                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                            )
+                                            Text(
+                                                text = priorityDebt?.let {
+                                                    "$strategyLabel • #1 ${it.debt.name} (${String.format(Locale.US, "%.2f%%", it.debt.apr * 100.0)} APR)"
+                                                } ?: strategyLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        TextButton(onClick = { expandOptimizerOnAll = !expandOptimizerOnAll }) {
+                                            Text(if (expandOptimizerOnAll) "Hide" else "Show Optimizer")
+                                        }
+                                    }
+                                }
+                                if (expandOptimizerOnAll) {
+                                    DebtPayoffOptimizerCard(
+                                        comparison = uiState.multiDebtComparison,
+                                        selectedStrategy = uiState.selectedPayoffStrategy,
+                                        priorityDebtStatus = uiState.debtStatuses.firstOrNull { it.isPriorityTarget },
+                                        currentExtra = uiState.extraMonthlyPayoffBudget,
+                                        availableFreeCashHint = maxOf(0.0, uiState.safeToSpendStatus.remainingSafeToSpend),
+                                        currencyFormat = currencyFormat,
+                                        onExtraChanged = { viewModel.onEvent(DebtsCashFlowUiEvent.SetExtraMonthlyPayoffBudget(it)) },
+                                        onStrategySelected = { viewModel.onEvent(DebtsCashFlowUiEvent.SetPayoffStrategy(it)) }
+                                    )
+                                }
+                            }
+                        }
+                    }
+
                     // On the Debts filter, show the interactive Snowball vs. Avalanche optimizer card at the top.
                     if (activeFilter == ObligationFilter.DEBTS) {
                         item {
@@ -376,10 +602,8 @@ fun DebtsScreen(
                         }
                     }
 
-                    // Split visible items into unpaid active obligations and already-settled items.
+                    // Split visible items into unpaid active obligations and already-settled items, sorted by sortOption.
                     val keyPrefix = activeFilter.name.lowercase(Locale.US)
-                    val activeItems = filteredItems.filter { !it.isPaidOrSettled }
-                    val settledItems = filteredItems.filter { it.isPaidOrSettled }
 
                     items(activeItems, key = { "${keyPrefix}_${it.id}" }) { item ->
                         ObligationRow(item)
@@ -483,7 +707,11 @@ fun DebtsScreen(
                 billStatusToPay = status
             },
             onTogglePaid = {
-                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(status.bill, status.actionTargetDate))
+                if (status.isPaidThisCycle) {
+                    pendingUnmarkBillStatus = status
+                } else {
+                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(status.bill, status.actionTargetDate))
+                }
             },
             onEditBill = {
                 selectedBillIdForSheet = null
@@ -660,6 +888,60 @@ fun DebtsScreen(
             onConfirmPayment = { amount, feeAmount ->
                 viewModel.onEvent(DebtsCashFlowUiEvent.PayDebt(debt, amount, feeAmount = feeAmount))
                 debtToPay = null
+            }
+        )
+    }
+
+    // Confirmation dialog before un-marking an already-paid recurring bill.
+    pendingUnmarkBillStatus?.let { status ->
+        AlertDialog(
+            onDismissRequest = { pendingUnmarkBillStatus = null },
+            title = { Text("Mark as Unpaid?") },
+            text = {
+                Text(
+                    "Are you sure you want to mark \"${status.bill.name}\" as unpaid for this cycle? Any linked payment transaction will also be reverted."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(status.bill, status.actionTargetDate))
+                        pendingUnmarkBillStatus = null
+                    }
+                ) {
+                    Text("Mark Unpaid")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUnmarkBillStatus = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Confirmation dialog before un-marking an already-paid debt cycle.
+    pendingUnmarkDebtStatus?.let { status ->
+        AlertDialog(
+            onDismissRequest = { pendingUnmarkDebtStatus = null },
+            title = { Text("Mark as Unpaid?") },
+            text = {
+                Text("Are you sure you want to mark \"${status.debt.name}\" as unpaid for this cycle?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(status.debt, status.actionTargetDate))
+                        pendingUnmarkDebtStatus = null
+                    }
+                ) {
+                    Text("Mark Unpaid")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUnmarkDebtStatus = null }) {
+                    Text("Cancel")
+                }
             }
         )
     }

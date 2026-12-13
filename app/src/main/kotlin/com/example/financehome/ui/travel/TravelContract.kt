@@ -53,8 +53,8 @@ import java.time.LocalDate
  * - `vaultExpensesByRecordId`: For each Travel Vault card, the qualifying receipted expenses matching its
  *   Deployment/Trip Name or Yard #.
  * - `isScanningReceipt`: True while OCR is reading a receipt photo.
- * - `infoSearchQuery` / `selectedInfoType` / `filteredInfoRecords`: Search bar, category chip, and filtered
- *   booking cards in the Travel Vault tab.
+ * - `infoSearchQuery` / `selectedInfoType` / `allInfoRecords` / `filteredInfoRecords`: Search bar,
+ *   category chip, full list, and filtered booking cards in the Travel Vault tab.
  */
 @Immutable
 data class TravelUiState(
@@ -72,6 +72,7 @@ data class TravelUiState(
     val isScanningReceipt: Boolean = false,
     val infoSearchQuery: String = "",
     val selectedInfoType: TravelInfoType? = null,
+    val allInfoRecords: List<TravelInfoRecordEntity> = emptyList(),
     val filteredInfoRecords: List<TravelInfoRecordEntity> = emptyList()
 )
 

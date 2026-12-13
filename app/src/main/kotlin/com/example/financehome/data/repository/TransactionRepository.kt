@@ -140,6 +140,9 @@ class TransactionRepository @Inject constructor(
     /** Saves a new or updated merchant [rule]. */
     suspend fun insertRule(rule: CategoryRule) = categoryRuleDao.insertRule(rule)
 
+    /** Updates an existing merchant [rule] in place. */
+    suspend fun updateRule(rule: CategoryRule) = categoryRuleDao.updateRule(rule)
+
     /** Deletes a custom [rule]. */
     suspend fun deleteRule(rule: CategoryRule) = categoryRuleDao.deleteRule(rule)
 

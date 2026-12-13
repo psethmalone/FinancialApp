@@ -863,14 +863,8 @@ object PaycheckCalculator {
             )
         }
 
-        // Find the nominal payday corresponding to the start of the active check-to-check spending window.
-        val (_, upcomingPayDate) = calculateNextEffectivePayDate(anchorPayDate, paycheckConfig.frequency, currentDate)
-        if (!spendingCycle.startDate.isBefore(upcomingPayDate)) {
-            return FundedCycleCheckResult(
-                activeWorkPeriod = activeWorkPeriod,
-                obligationsInSpendingCycle = obligationsInSpendingCycle
-            )
-        }
+        // Resolve the work period corresponding to spendingCycle.startDate (the check funding this cycle),
+        // including ON payday itself when spendingCycle.startDate == currentDate.
         val prevNominalEntry = getPayDateEntriesForMonth(
             year = spendingCycle.startDate.year,
             month = spendingCycle.startDate.monthValue,
@@ -887,7 +881,7 @@ object PaycheckCalculator {
             wageConfig.verifiedNetPay > 0.0 &&
             verifiedEpoch != null &&
             verifiedEpoch >= spendingCycle.startDate.minusDays(4).toEpochDay() &&
-            verifiedEpoch < upcomingPayDate.toEpochDay()
+            verifiedEpoch < spendingCycle.endDate.toEpochDay()
 
         val fundedTravel = TravelCalculator.calculatePayPeriodCompensation(
             weeks = travelWeeks,
@@ -1625,6 +1619,34 @@ object PaycheckCalculator {
      *    outstanding reimbursements, avoiding double-counting any `Transaction` already linked to a
      *    [RefundableExpenseEntity].
      */
+    /**
+     * Checks whether a paycheck deposit (either an automatic `auto_payday_` deposit or a bank
+     * direct-deposit / matching `CREDIT` transaction) has already landed within +-2 days of [payDate].
+     * Prevents payday deposits from being counted twice (once in `Balance` and again in `expectedInflows`).
+     */
+    fun hasSettledDepositForPayDate(
+        payDate: LocalDate,
+        expectedAmount: Double,
+        transactions: List<Transaction>,
+        zoneId: ZoneId = ZoneId.systemDefault()
+    ): Boolean {
+        val windowStart = payDate.minusDays(2)
+        val windowEnd = payDate.plusDays(2)
+        val autoId = "auto_payday_${payDate.toEpochDay()}"
+        val noteTag = "payday_epoch:${payDate.toEpochDay()}"
+
+        return transactions.any { tx ->
+            if (tx.id == autoId || tx.notes?.contains(noteTag) == true) return@any true
+            if (tx.type != TransactionType.CREDIT || tx.isInternalTransfer() || tx.isExplicitRefundOrReimbursement()) {
+                return@any false
+            }
+            val txDate = Instant.ofEpochMilli(tx.timestampMillis).atZone(zoneId).toLocalDate()
+            if (txDate.isBefore(windowStart) || txDate.isAfter(windowEnd)) return@any false
+            tx.isPayrollOrIncomeDeposit() ||
+                (expectedAmount > 0.0 && tx.amount in (expectedAmount * 0.65)..(expectedAmount * 1.50))
+        }
+    }
+
     fun calculateMonthlyIncomeBreakdown(
         yearMonth: YearMonth,
         paycheckConfig: PaycheckConfig,
@@ -1669,8 +1691,7 @@ object PaycheckCalculator {
         val payCycles = payDateEntries.map { (nominalPayDate, effectivePayDate) ->
             val period = getWorkPeriodForPayDate(paycheckConfig, nominalPayDate, effectivePayDate)
             val isActiveCycle = period.startDate == activeWorkPeriod.startDate && period.endDate == activeWorkPeriod.endDate
-            // A paycheck on or after today hasn't settled yet (or is arriving today), so it still counts toward remaining inflows.
-            val isRemaining = !effectivePayDate.isBefore(currentDate)
+            val dateBeforeToday = effectivePayDate.isBefore(currentDate)
 
             val startEpoch = period.startDate.toEpochDay()
             val endEpoch = period.endDate.toEpochDay()
@@ -1693,7 +1714,7 @@ object PaycheckCalculator {
                     val allowVerified = if (isActiveCycle) {
                         !isArrears || !currentDate.isBefore(period.endDate.minusDays(2))
                     } else {
-                        !isRemaining &&
+                        dateBeforeToday &&
                             wageConfig.lastVerifiedEpochDay != null &&
                             wageConfig.lastVerifiedEpochDay >= startEpoch &&
                             wageConfig.lastVerifiedEpochDay <= effectivePayDate.plusDays(3).toEpochDay()
@@ -1718,6 +1739,12 @@ object PaycheckCalculator {
                 includePaidOut = true,
                 currentDate = currentDate
             )
+            val expectedCycleTotal = wageTakeHome + fullTravel.totalExtraIncome
+            // If this check has already landed (via notification or auto payday sync), Balance already
+            // reflects it so it should not remain in `remainingInflows`.
+            val hasLandedDeposit = !effectivePayDate.isAfter(currentDate.plusDays(2)) &&
+                hasSettledDepositForPayDate(effectivePayDate, expectedCycleTotal, transactions, zoneId)
+            val isRemaining = !dateBeforeToday && !hasLandedDeposit
             val remainingTravel = if (isRemaining) {
                 TravelCalculator.calculatePayPeriodCompensation(
                     weeks = travelWeeks,
@@ -1746,7 +1773,8 @@ object PaycheckCalculator {
             )
         }
 
-        // Settled reimbursements in this month (Travel Vault expenses marked REIMBURSED + any unlinked refund credits).
+        // Settled reimbursements in this month (Travel Vault expenses marked REIMBURSED + explicit refund credits only).
+        val compactFmt = NumberFormat.getCurrencyInstance(Locale.US).apply { maximumFractionDigits = 0 }
         val reimbursedExpensesInMonth = refundableExpenses.filter { expense ->
             if (expense.status != RefundableStatus.REIMBURSED) return@filter false
             val dateMillis = expense.reimbursedDateMillis ?: expense.expenseDateMillis
@@ -1757,33 +1785,56 @@ object PaycheckCalculator {
         val reimbursedExpenseTotal = reimbursedExpensesInMonth.sumOf {
             if (it.reimbursedAmount > 0.0) it.reimbursedAmount else it.amount
         }
-        val unlinkedRefundCreditTotal = transactions.filter { tx ->
-            if (tx.type != TransactionType.CREDIT || tx.isInternalTransfer() || !tx.isRefundOrCredit()) {
+        val unlinkedRefundCredits = transactions.filter { tx ->
+            if (tx.type != TransactionType.CREDIT || tx.isInternalTransfer() || !tx.isExplicitRefundOrReimbursement()) {
                 return@filter false
             }
             val txYm = YearMonth.from(Instant.ofEpochMilli(tx.timestampMillis).atZone(zoneId).toLocalDate())
             txYm == yearMonth && (tx.linkedTravelExpenseId == null || tx.linkedTravelExpenseId !in countedExpenseIds)
-        }.sumOf { it.amount }
+        }
+        val unlinkedRefundCreditTotal = unlinkedRefundCredits.sumOf { it.amount }
         val settledRefunds = reimbursedExpenseTotal + unlinkedRefundCreditTotal
 
         // Pending work reimbursements (only included for the active current month so future months aren't overstated).
         val isCurrentMonth = yearMonth == YearMonth.from(currentDate)
-        val pendingRefunds = if (isCurrentMonth) {
-            val outstandingExpenses = refundableExpenses
-                .filter { RefundableStatus.isOutstanding(it.status) }
-                .sumOf { it.amount }
-            val unlinkedReimbursableDebits = transactions.filter { tx ->
+        val outstandingExpenses = if (isCurrentMonth) {
+            refundableExpenses.filter { RefundableStatus.isOutstanding(it.status) }
+        } else {
+            emptyList()
+        }
+        val unlinkedReimbursableDebits = if (isCurrentMonth) {
+            transactions.filter { tx ->
                 tx.type == TransactionType.DEBIT &&
                     tx.isWorkReimbursable() &&
                     tx.linkedTravelExpenseId == null &&
                     (tx.reimbursementStatus == RefundableStatus.PENDING ||
                         tx.reimbursementStatus == RefundableStatus.SUBMITTED ||
                         tx.reimbursementStatus == RefundableStatus.NONE)
-            }.sumOf { it.amount }
-            outstandingExpenses + unlinkedReimbursableDebits
+            }
         } else {
-            0.0
+            emptyList()
         }
+        val pendingRefunds = outstandingExpenses.sumOf { it.amount } + unlinkedReimbursableDebits.sumOf { it.amount }
+
+        val refundSources = buildList {
+            reimbursedExpensesInMonth.forEach { exp ->
+                val amt = if (exp.reimbursedAmount > 0.0) exp.reimbursedAmount else exp.amount
+                val label = exp.tripName.trim().ifBlank { exp.category.ifBlank { "Travel Expense" } }
+                add("$label (${compactFmt.format(amt)} • Reimbursed)")
+            }
+            unlinkedRefundCredits.forEach { tx ->
+                val label = tx.merchant.trim().ifBlank { "Refund" }
+                add("$label (${compactFmt.format(tx.amount)} • Refund)")
+            }
+            outstandingExpenses.forEach { exp ->
+                val label = exp.tripName.trim().ifBlank { exp.category.ifBlank { "Travel Expense" } }
+                add("$label (${compactFmt.format(exp.amount)} • Pending)")
+            }
+            unlinkedReimbursableDebits.forEach { tx ->
+                val label = tx.merchant.trim().ifBlank { "Reimbursable Charge" }
+                add("$label (${compactFmt.format(tx.amount)} • Pending)")
+            }
+        }.take(6)
 
         return MonthlyIncomeBreakdown(
             yearMonth = yearMonth,
@@ -1792,7 +1843,8 @@ object PaycheckCalculator {
             totalTravelPerDiem = payCycles.sumOf { it.travelPerDiem },
             totalTravelBonus = payCycles.sumOf { it.travelBonus },
             settledRefunds = settledRefunds,
-            pendingRefunds = pendingRefunds
+            pendingRefunds = pendingRefunds,
+            refundSourceLabels = refundSources
         )
     }
 

@@ -77,6 +77,20 @@ class DailySyncWorker(
             // Always refresh SPY price cache
             refreshSpyPrice()
 
+            // Post expected payday deposit if today is payday and no bank SMS already recorded it.
+            runCatching {
+                val entry = EntryPointAccessors.fromApplication(
+                    applicationContext,
+                    WidgetEntryPoint::class.java
+                )
+                com.example.financehome.data.repository.PaydayDepositSyncHelper.syncDuePaydayDeposits(
+                    billRepo = entry.billRepository(),
+                    wageRepo = entry.wageRepository(),
+                    travelRepo = entry.travelRepository(),
+                    transactionRepo = entry.transactionRepository()
+                )
+            }
+
             // Sync to Firestore only if enabled
             if (cloudSyncEnabled) {
                 syncToFirestore()

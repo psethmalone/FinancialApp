@@ -38,7 +38,9 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -46,8 +48,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.core.content.FileProvider
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -124,36 +129,57 @@ fun TravelScreen(
     val refundableExpenses = uiState.refundableExpenses
     val infoSearchQuery = uiState.infoSearchQuery
     val selectedInfoType = uiState.selectedInfoType
+    val allInfoRecords = uiState.allInfoRecords
     val filteredInfoRecords = uiState.filteredInfoRecords
 
-    // Build suggestion chip lists for Trip/Deployment Names and Yard #s across existing expenses & vault cards.
-    val availableTripNames = remember(refundableExpenses, filteredInfoRecords) {
+    // Build suggestion chip lists for Trip/Deployment Names and Yard #s across all expenses & vault cards.
+    val availableTripNames = remember(refundableExpenses, allInfoRecords) {
         (refundableExpenses.map { it.tripName.trim() } +
-            filteredInfoRecords.mapNotNull { it.tripName?.trim() })
+            allInfoRecords.mapNotNull { it.tripName?.trim() })
             .filter { it.isNotBlank() }
             .distinct()
     }
-    val availableYardNumbers = remember(refundableExpenses, filteredInfoRecords) {
+    val availableYardNumbers = remember(refundableExpenses, allInfoRecords) {
         (refundableExpenses.mapNotNull { it.yardNumber?.trim() } +
-            filteredInfoRecords.mapNotNull { it.yardNumber?.trim() })
+            allInfoRecords.mapNotNull { it.yardNumber?.trim() })
             .filter { it.isNotBlank() }
             .distinct()
     }
 
-    // Temporary on-screen UI state (active tab, open dialogs, active detail sheet IDs, status filter).
-    var activeTab by remember { mutableStateOf(TravelTab.PER_DIEM_BONUS) }
+    // Saveable UI state preserves the active tab and open detail sheets across rotation/recreation.
+    var activeTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    val activeTab = TravelTab.entries[activeTabIndex.coerceIn(0, TravelTab.entries.lastIndex)]
     var showEditRatesDialog by remember { mutableStateOf(false) }
     var editingWeek by remember { mutableStateOf<TravelWeekEntity?>(null) }
     var showNewWeekDialog by remember { mutableStateOf(false) }
     var showAddRefundableDialog by remember { mutableStateOf(false) }
-    var inspectingExpenseId by remember { mutableStateOf<String?>(null) }
-    var inspectingVaultRecordId by remember { mutableStateOf<String?>(null) }
+    var inspectingExpenseId by rememberSaveable { mutableStateOf<String?>(null) }
+    var inspectingVaultRecordId by rememberSaveable { mutableStateOf<String?>(null) }
+    var returnToVaultRecordId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingDeleteWeek by remember { mutableStateOf<TravelWeekEntity?>(null) }
+    var pendingDeleteExpense by remember { mutableStateOf<RefundableExpenseEntity?>(null) }
+    var pendingDeleteInfoRecord by remember { mutableStateOf<TravelInfoRecordEntity?>(null) }
     var reimbursingExpense by remember { mutableStateOf<RefundableExpenseEntity?>(null) }
     var batchReimbursingTarget by remember { mutableStateOf<Triple<String?, Int, Double>?>(null) }
     var trackingUnlinkedTx by remember { mutableStateOf<Transaction?>(null) }
-    var refundableFilter by remember { mutableStateOf<String?>(null) }
+    var refundableFilter by rememberSaveable { mutableStateOf<String?>(null) }
     var editingInfoRecord by remember { mutableStateOf<TravelInfoRecordEntity?>(null) }
     var showNewInfoDialog by remember { mutableStateOf(false) }
+
+    // Keep independent scroll positions per tab so scrolling collapses the ExtendedFAB smoothly.
+    val perDiemListState = rememberLazyListState()
+    val refundableListState = rememberLazyListState()
+    val vaultListState = rememberLazyListState()
+    val activeListState = when (activeTab) {
+        TravelTab.PER_DIEM_BONUS -> perDiemListState
+        TravelTab.REFUNDABLE -> refundableListState
+        TravelTab.VAULT -> vaultListState
+    }
+    val isFabExpanded by remember(activeListState) {
+        derivedStateOf {
+            activeListState.firstVisibleItemIndex == 0 && activeListState.firstVisibleItemScrollOffset < 40
+        }
+    }
 
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
     val context = LocalContext.current
@@ -186,6 +212,7 @@ fun TravelScreen(
         },
         floatingActionButton = {
             ExtendedFloatingActionButton(
+                expanded = isFabExpanded,
                 onClick = {
                     when (activeTab) {
                         TravelTab.PER_DIEM_BONUS -> {
@@ -281,7 +308,7 @@ fun TravelScreen(
                 TravelTab.entries.forEach { tab ->
                     Tab(
                         selected = activeTab == tab,
-                        onClick = { activeTab = tab },
+                        onClick = { activeTabIndex = tab.ordinal },
                         text = {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
@@ -301,6 +328,7 @@ fun TravelScreen(
                         config = config,
                         schedulePartition = schedulePartition,
                         currencyFormat = currencyFormat,
+                        listState = perDiemListState,
                         onAdjustDays = { week, delta ->
                             viewModel.onEvent(TravelUiEvent.AdjustWeekDaysOut(week, delta))
                         },
@@ -321,7 +349,7 @@ fun TravelScreen(
                             viewModel.onEvent(TravelUiEvent.ToggleWeekPaidOut(week))
                         },
                         onDeleteWeek = { week ->
-                            viewModel.onEvent(TravelUiEvent.DeleteTravelWeek(week))
+                            pendingDeleteWeek = week
                         }
                     )
                 }
@@ -334,8 +362,10 @@ fun TravelScreen(
                         selectedStatusFilter = refundableFilter,
                         onSelectStatusFilter = { refundableFilter = it },
                         currencyFormat = currencyFormat,
+                        listState = refundableListState,
                         onSnapTravelReceipt = onSnapTravelReceipt,
                         onOpenExpenseDetail = { expense ->
+                            returnToVaultRecordId = null
                             inspectingExpenseId = expense.id
                         },
                         onTrackUnlinkedTransaction = { tx ->
@@ -360,8 +390,8 @@ fun TravelScreen(
                         onBatchMarkReimbursedClick = { tripName, count, totalAmount ->
                             batchReimbursingTarget = Triple(tripName, count, totalAmount)
                         },
-                        // Builds a comma-separated (CSV) expense report for the chosen trip (or all trips)
-                        // and opens Android's native Share sheet so you can email, text, or save it.
+                        // Builds a valid RFC-4180 CSV expense report file in cache and shares it via FileProvider,
+                        // falling back cleanly to plain-text CSV sharing if FileProvider fails.
                         onExportTripSummary = { selectedTrip ->
                             val exportList = refundableExpenses.filter { exp ->
                                 selectedTrip == null || exp.tripName.trim().ifBlank { "Work Trip" }.equals(selectedTrip, ignoreCase = true)
@@ -371,38 +401,57 @@ fun TravelScreen(
                             } else {
                                 val fmt = SimpleDateFormat("yyyy-MM-dd", Locale.US)
                                 val title = selectedTrip ?: "All Work Travel"
-                                val totalAmt = exportList.sumOf { it.amount }
                                 val csv = buildString {
-                                    appendLine("Expense Summary: $title (Total: ${currencyFormat.format(totalAmt)})")
                                     appendLine("Date,Merchant,Category,Amount,Trip,Yard #,Status,ReceiptAttached,Conf #,Ticket #")
                                     exportList.forEach { e ->
                                         val hasRec = if (!e.receiptImageUri.isNullOrBlank()) "Yes" else "No"
                                         appendLine(
                                             listOf(
-                                                fmt.format(Date(e.expenseDateMillis)),
-                                                "\"${e.merchant.replace("\"", "'")}\"",
-                                                e.category,
-                                                String.format(Locale.US, "%.2f", e.amount),
-                                                "\"${e.tripName.replace("\"", "'")}\"",
-                                                e.yardNumber.orEmpty(),
-                                                e.status,
-                                                hasRec,
-                                                e.confirmationCode.orEmpty(),
-                                                e.ticketNumber.orEmpty()
+                                                escapeCsvField(fmt.format(Date(e.expenseDateMillis))),
+                                                escapeCsvField(e.merchant),
+                                                escapeCsvField(e.category),
+                                                escapeCsvField(String.format(Locale.US, "%.2f", e.amount)),
+                                                escapeCsvField(e.tripName),
+                                                escapeCsvField(e.yardNumber.orEmpty()),
+                                                escapeCsvField(e.status),
+                                                escapeCsvField(hasRec),
+                                                escapeCsvField(e.confirmationCode.orEmpty()),
+                                                escapeCsvField(e.ticketNumber.orEmpty())
                                             ).joinToString(",")
                                         )
                                     }
                                 }
-                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
-                                    type = "text/plain"
-                                    putExtra(Intent.EXTRA_SUBJECT, "Expense Report - $title")
-                                    putExtra(Intent.EXTRA_TEXT, csv)
+                                val safeSlug = title.lowercase(Locale.US)
+                                    .replace(Regex("[^a-z0-9]+"), "_")
+                                    .trim('_')
+                                    .ifBlank { "work_travel" }
+                                try {
+                                    val exportFile = File(context.cacheDir, "expense_report_${safeSlug}_${System.currentTimeMillis()}.csv")
+                                    exportFile.writeText(csv)
+                                    val uri = FileProvider.getUriForFile(
+                                        context,
+                                        "${context.packageName}.fileprovider",
+                                        exportFile
+                                    )
+                                    val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/csv"
+                                        putExtra(Intent.EXTRA_SUBJECT, "Expense Report - $title")
+                                        putExtra(Intent.EXTRA_STREAM, uri)
+                                        addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    }
+                                    context.startActivity(Intent.createChooser(sendIntent, "Export Expense Report"))
+                                } catch (_: Exception) {
+                                    val fallbackIntent = Intent(Intent.ACTION_SEND).apply {
+                                        type = "text/csv"
+                                        putExtra(Intent.EXTRA_SUBJECT, "Expense Report - $title")
+                                        putExtra(Intent.EXTRA_TEXT, csv)
+                                    }
+                                    context.startActivity(Intent.createChooser(fallbackIntent, "Export Expense Report"))
                                 }
-                                context.startActivity(Intent.createChooser(sendIntent, "Export Expense Report"))
                             }
                         },
                         onDeleteExpense = { expense ->
-                            viewModel.onEvent(TravelUiEvent.DeleteRefundableExpense(expense))
+                            pendingDeleteExpense = expense
                         }
                     )
                 }
@@ -419,6 +468,7 @@ fun TravelScreen(
                         onSelectType = {
                             viewModel.onEvent(TravelUiEvent.SelectInfoType(it))
                         },
+                        listState = vaultListState,
                         onRecordClick = { rec ->
                             inspectingVaultRecordId = rec.id
                         },
@@ -433,7 +483,7 @@ fun TravelScreen(
                             showNewInfoDialog = true
                         },
                         onDeleteRecord = { rec ->
-                            viewModel.onEvent(TravelUiEvent.DeleteTravelInfo(rec))
+                            pendingDeleteInfoRecord = rec
                         }
                     )
                 }
@@ -538,7 +588,13 @@ fun TravelScreen(
             currencyFormat = currencyFormat,
             availableTripNames = availableTripNames,
             availableYardNumbers = availableYardNumbers,
-            onDismiss = { inspectingExpenseId = null },
+            onDismiss = {
+                inspectingExpenseId = null
+                returnToVaultRecordId?.let { vaultId ->
+                    inspectingVaultRecordId = vaultId
+                    returnToVaultRecordId = null
+                }
+            },
             onCopy = { label, value -> copyToClipboard(context, label, value) },
             onUpdateDetails = { merchant, amount, category, expenseDateMillis, tripName, yardNumber, notes, confirmationCode, ticketNumber ->
                 viewModel.onEvent(
@@ -587,8 +643,7 @@ fun TravelScreen(
                 viewModel.onEvent(TravelUiEvent.CreateBankTransactionForExpense(inspectingExpense))
             },
             onDeleteExpense = {
-                viewModel.onEvent(TravelUiEvent.DeleteRefundableExpense(inspectingExpense))
-                inspectingExpenseId = null
+                pendingDeleteExpense = inspectingExpense
             }
         )
     }
@@ -709,9 +764,9 @@ fun TravelScreen(
         )
     }
 
-    // Look up the selected Travel Vault card by ID and open `TravelVaultRecordDetailSheet` with its matching receipts.
-    val inspectingVaultRecord = remember(inspectingVaultRecordId, filteredInfoRecords) {
-        inspectingVaultRecordId?.let { id -> filteredInfoRecords.firstOrNull { it.id == id } }
+    // Look up the selected Travel Vault card by ID from unfiltered records so search filters never blank out the sheet.
+    val inspectingVaultRecord = remember(inspectingVaultRecordId, allInfoRecords) {
+        inspectingVaultRecordId?.let { id -> allInfoRecords.firstOrNull { it.id == id } }
     }
     if (inspectingVaultRecord != null) {
         val qualifyingExpenses = uiState.vaultExpensesByRecordId[inspectingVaultRecord.id].orEmpty()
@@ -726,7 +781,86 @@ fun TravelScreen(
                 showNewInfoDialog = true
             },
             onInspectExpense = { expense ->
+                // Close Vault sheet before opening Expense sheet so two ModalBottomSheets never stack.
+                returnToVaultRecordId = inspectingVaultRecordId
+                inspectingVaultRecordId = null
                 inspectingExpenseId = expense.id
+            }
+        )
+    }
+
+    // Confirmation dialogs before deleting travel weeks, refundable expenses, or Travel Vault records.
+    pendingDeleteWeek?.let { week ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteWeek = null },
+            title = { Text("Delete Travel Week?") },
+            text = { Text("Remove ${week.weekLabel} and its per diem / bonus tracking?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.onEvent(TravelUiEvent.DeleteTravelWeek(week))
+                        pendingDeleteWeek = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteWeek = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingDeleteExpense?.let { expense ->
+        AlertDialog(
+            onDismissRequest = { pendingDeleteExpense = null },
+            title = { Text("Delete Refundable Expense?") },
+            text = {
+                Text(
+                    "Remove ${expense.merchant} (${currencyFormat.format(expense.amount)}) from refundable travel tracking? Any linked bank transaction will stay intact."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.onEvent(TravelUiEvent.DeleteRefundableExpense(expense))
+                        if (inspectingExpenseId == expense.id) {
+                            inspectingExpenseId = null
+                            returnToVaultRecordId?.let { vaultId ->
+                                inspectingVaultRecordId = vaultId
+                                returnToVaultRecordId = null
+                            }
+                        }
+                        pendingDeleteExpense = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteExpense = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    pendingDeleteInfoRecord?.let { rec ->
+        val recordLabel = rec.title.ifBlank { rec.providerName.ifBlank { "Travel Info" } }
+        AlertDialog(
+            onDismissRequest = { pendingDeleteInfoRecord = null },
+            title = { Text("Delete Travel Vault Card?") },
+            text = { Text("Permanently remove \"$recordLabel\" from Travel Vault?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.onEvent(TravelUiEvent.DeleteTravelInfo(rec))
+                        if (inspectingVaultRecordId == rec.id) {
+                            inspectingVaultRecordId = null
+                        }
+                        pendingDeleteInfoRecord = null
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) { Text("Delete") }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingDeleteInfoRecord = null }) { Text("Cancel") }
             }
         )
     }
@@ -770,6 +904,7 @@ private fun PerDiemBonusTab(
     config: TravelPayConfig,
     schedulePartition: TravelSchedulePartition,
     currencyFormat: NumberFormat,
+    listState: LazyListState,
     onAdjustDays: (TravelWeekEntity, Int) -> Unit,
     onToggleAutoIncrement: (TravelWeekEntity) -> Unit,
     onToggleCatSupport: (TravelWeekEntity) -> Unit,
@@ -782,6 +917,7 @@ private fun PerDiemBonusTab(
     val expandedHistoryPeriods = remember { mutableStateMapOf<Long, Boolean>() }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
@@ -1122,7 +1258,7 @@ private fun TravelWeekCard(
                     OutlinedIconButton(
                         onClick = { onAdjustDays(week, -1) },
                         enabled = item.clampedDaysOut > 0,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp).size(40.dp)
                     ) {
                         Icon(Icons.Default.Remove, contentDescription = "Decrease days out", modifier = Modifier.size(16.dp))
                     }
@@ -1133,7 +1269,7 @@ private fun TravelWeekCard(
                     OutlinedIconButton(
                         onClick = { onAdjustDays(week, 1) },
                         enabled = item.clampedDaysOut < 7,
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp).size(40.dp)
                     ) {
                         Icon(Icons.Default.Add, contentDescription = "Increase days out", modifier = Modifier.size(16.dp))
                     }
@@ -1242,7 +1378,10 @@ private fun TravelWeekCard(
                     Spacer(modifier = Modifier.width(4.dp))
                     Text("Edit Bonus")
                 }
-                IconButton(onClick = { onDeleteWeek(week) }) {
+                IconButton(
+                    onClick = { onDeleteWeek(week) },
+                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                ) {
                     Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Travel Week", tint = MaterialTheme.colorScheme.error)
                 }
             }
@@ -1266,6 +1405,7 @@ private fun RefundableExpensesTab(
     selectedStatusFilter: String?,
     onSelectStatusFilter: (String?) -> Unit,
     currencyFormat: NumberFormat,
+    listState: LazyListState,
     onSnapTravelReceipt: (() -> Unit)?,
     onOpenExpenseDetail: (RefundableExpenseEntity) -> Unit,
     onTrackUnlinkedTransaction: (Transaction) -> Unit,
@@ -1318,6 +1458,7 @@ private fun RefundableExpensesTab(
     }
 
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -1523,7 +1664,7 @@ private fun RefundableExpensesTab(
                             }
                             IconButton(
                                 onClick = { onExportTripSummary(selectedBatchTrip) },
-                                modifier = Modifier.size(36.dp)
+                                modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                             ) {
                                 Icon(
                                     Icons.Default.IosShare,
@@ -1813,7 +1954,10 @@ private fun RefundableExpensesTab(
                                 }
                             }
                             Spacer(modifier = Modifier.weight(1f))
-                            IconButton(onClick = { onDeleteExpense(expense) }) {
+                            IconButton(
+                                onClick = { onDeleteExpense(expense) },
+                                modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                            ) {
                                 Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Refundable Expense", tint = MaterialTheme.colorScheme.error)
                             }
                         }
@@ -2638,6 +2782,7 @@ private fun TravelInfoVaultTab(
     onSearchQueryChange: (String) -> Unit,
     selectedType: TravelInfoType?,
     onSelectType: (TravelInfoType?) -> Unit,
+    listState: LazyListState,
     onRecordClick: (TravelInfoRecordEntity) -> Unit,
     onCopy: (String, String) -> Unit,
     onTogglePin: (TravelInfoRecordEntity) -> Unit,
@@ -2645,6 +2790,7 @@ private fun TravelInfoVaultTab(
     onDeleteRecord: (TravelInfoRecordEntity) -> Unit
 ) {
     LazyColumn(
+        state = listState,
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 96.dp),
         verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -2771,24 +2917,38 @@ private fun TravelInfoVaultTab(
                                 }
                             }
                             Row {
-                                IconButton(onClick = { onTogglePin(rec) }, modifier = Modifier.size(32.dp)) {
+                                IconButton(
+                                    onClick = { onTogglePin(rec) },
+                                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                                ) {
                                     Icon(
-                                        imageVector = if (rec.isPinned) Icons.Default.PushPin else Icons.Default.OutlinedFlag,
+                                        imageVector = if (rec.isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
                                         contentDescription = if (rec.isPinned) "Unpin from Home" else "Pin to Home",
                                         tint = if (rec.isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                                        modifier = Modifier.size(17.dp)
+                                        modifier = Modifier.size(18.dp)
                                     )
                                 }
-                                IconButton(onClick = { onEditRecord(rec) }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Default.Edit, contentDescription = "Edit Info", modifier = Modifier.size(17.dp))
+                                IconButton(
+                                    onClick = { onEditRecord(rec) },
+                                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                                ) {
+                                    Icon(Icons.Default.Edit, contentDescription = "Edit Info", modifier = Modifier.size(18.dp))
                                 }
-                                IconButton(onClick = { onDeleteRecord(rec) }, modifier = Modifier.size(32.dp)) {
-                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Info", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(17.dp))
+                                IconButton(
+                                    onClick = { onDeleteRecord(rec) },
+                                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                                ) {
+                                    Icon(Icons.Default.DeleteOutline, contentDescription = "Delete Info", tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(18.dp))
                                 }
                             }
                         }
 
-                        if (!rec.tripName.isNullOrBlank() || !rec.yardNumber.isNullOrBlank()) {
+                        // Deployment badge plus compact 1-tap copy chips for Conf #, ID/Ticket #, and Yard #.
+                        if (!rec.tripName.isNullOrBlank() ||
+                            !rec.yardNumber.isNullOrBlank() ||
+                            rec.confirmationCode.isNotBlank() ||
+                            rec.ticketNumber.isNotBlank()
+                        ) {
                             FlowRow(
                                 horizontalArrangement = Arrangement.spacedBy(6.dp),
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
@@ -2802,21 +2962,45 @@ private fun TravelInfoVaultTab(
                                             text = "Deployment: $trip",
                                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
                                             color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
                                         )
                                     }
                                 }
+                                rec.confirmationCode.takeIf { it.isNotBlank() }?.let { conf ->
+                                    VaultCopyChip(
+                                        label = "Conf: $conf",
+                                        onClick = { onCopy("Confirmation", conf) }
+                                    )
+                                }
+                                rec.ticketNumber.takeIf { it.isNotBlank() }?.let { tkt ->
+                                    VaultCopyChip(
+                                        label = "ID/Tkt: $tkt",
+                                        onClick = { onCopy("Ticket / ID", tkt) }
+                                    )
+                                }
                                 rec.yardNumber?.takeIf { it.isNotBlank() }?.let { yard ->
                                     Surface(
+                                        onClick = { onCopy("Yard #", yard) },
                                         shape = RoundedCornerShape(6.dp),
                                         color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.7f)
                                     ) {
-                                        Text(
-                                            text = "Yard #$yard",
-                                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.onTertiaryContainer,
-                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
-                                        )
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(3.dp)
+                                        ) {
+                                            Text(
+                                                text = "Yard #$yard",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                                                color = MaterialTheme.colorScheme.onTertiaryContainer
+                                            )
+                                            Icon(
+                                                imageVector = Icons.Default.ContentCopy,
+                                                contentDescription = "Copy Yard #",
+                                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
+                                                modifier = Modifier.size(11.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -2849,6 +3033,45 @@ private fun TravelInfoVaultTab(
             }
         }
     }
+}
+
+/** Compact 1-tap copyable pill shown on Travel Vault cards for confirmation/ticket/ID numbers. */
+@Composable
+private fun VaultCopyChip(
+    label: String,
+    onClick: () -> Unit
+) {
+    Surface(
+        onClick = onClick,
+        shape = RoundedCornerShape(6.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.85f)
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.SemiBold),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Icon(
+                imageVector = Icons.Default.ContentCopy,
+                contentDescription = "Copy $label",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(11.dp)
+            )
+        }
+    }
+}
+
+/** Escapes a single CSV field following RFC-4180 (quotes fields with commas, quotes, or newlines). */
+private fun escapeCsvField(value: String): String {
+    val needsQuoting = value.contains(',') || value.contains('"') || value.contains('\n') || value.contains('\r')
+    return if (needsQuoting) "\"${value.replace("\"", "\"\"")}\"" else value
 }
 
 /** Reusable row showing a label + bold value + one-tap "Copy" button (shared with `TravelVaultRecordSheet.kt`). */

@@ -41,13 +41,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.financehome.data.model.Debt
 import com.example.financehome.domain.AmortizationRow
 import com.example.financehome.domain.PayoffStrategy
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
+import com.example.financehome.ui.theme.tabularFigures
 import java.text.NumberFormat
 import java.time.Instant
 import java.time.ZoneId
@@ -88,9 +91,10 @@ fun DebtDetailScreen(
     val shortDateFormatter = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
     val fullDateFormatter = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
 
-    // Temporary UI states for the simulator slider, table expand toggle, and confirmation popups.
+    // Temporary UI states for the simulator slider, table/history expand toggles, and confirmation popups.
     var extraMonthlyPayment by remember { mutableStateOf(50.0) }
     var showAllAmortization by remember { mutableStateOf(false) }
+    var showAllPayments by remember { mutableStateOf(false) }
     var showEditDialog by remember { mutableStateOf(false) }
     var showPayDialog by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -513,7 +517,7 @@ fun DebtDetailScreen(
                     if (paymentHistory.isNotEmpty()) {
                         Text(
                             text = "Total ${currencyFormat.format(paymentHistory.sumOf { it.amount })}",
-                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold).tabularFigures(),
                             color = ColorIncome
                         )
                     }
@@ -536,13 +540,24 @@ fun DebtDetailScreen(
                     }
                 }
             } else {
-                items(paymentHistory.take(6), key = { it.id }) { record ->
+                val displayedPayments = if (showAllPayments) paymentHistory else paymentHistory.take(6)
+                items(displayedPayments, key = { it.id }) { record ->
                     ObligationPaymentHistoryRow(
                         record = record,
                         referenceAmount = liveDebt.minimumPayment,
                         currencyFormat = currencyFormat,
                         dateFormatter = fullDateFormatter
                     )
+                }
+                if (paymentHistory.size > 6) {
+                    item {
+                        TextButton(
+                            onClick = { showAllPayments = !showAllPayments },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Text(if (showAllPayments) "Show Less" else "Show All (${paymentHistory.size})")
+                        }
+                    }
                 }
             }
 
@@ -565,19 +580,7 @@ fun DebtDetailScreen(
 
             // Table Columns Header
             item {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Text("Mo", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(0.7f))
-                    Text("Payment", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(1.3f))
-                    Text("Principal", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(1.3f))
-                    Text("Interest", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(1.3f))
-                    Text("Balance", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), modifier = Modifier.weight(1.4f))
-                }
+                AmortizationHeader()
             }
 
             // Show only the first 12 months by default so the screen stays compact unless "Show All" is tapped.
@@ -648,6 +651,79 @@ fun DebtDetailScreen(
 }
 
 /**
+ * Draws the aligned column headers for the Amortization Breakdown table.
+ */
+@Composable
+private fun AmortizationHeader() {
+    val headerStyle = MaterialTheme.typography.labelSmall.copy(
+        fontWeight = FontWeight.Bold,
+        fontSize = 11.sp
+    ).tabularFigures()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceVariant, RoundedCornerShape(8.dp))
+            .padding(horizontal = 12.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text = "Mo",
+            style = headerStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.55f)
+        )
+        Text(
+            text = "Payment",
+            style = headerStyle,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.1f)
+        )
+        Text(
+            text = "Principal",
+            style = headerStyle,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.1f)
+        )
+        Text(
+            text = "Interest",
+            style = headerStyle,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.0f)
+        )
+        Text(
+            text = "Balance",
+            style = headerStyle,
+            textAlign = TextAlign.End,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.25f)
+        )
+    }
+}
+
+/**
+ * Formats dollar amounts compactly for narrow amortization columns:
+ * `$1,000+` rounds to whole dollars (e.g. `$1,250`) and `< $1,000` shows 2 decimals (e.g. `$245.50`).
+ */
+private fun formatCompactAmortizationDollar(amount: Double): String {
+    val absVal = abs(amount)
+    val prefix = if (amount < -0.005) "-" else ""
+    return if (absVal >= 1000.0) {
+        "${prefix}$${String.format(Locale.US, "%,.0f", absVal)}"
+    } else {
+        "${prefix}$${String.format(Locale.US, "%,.2f", absVal)}"
+    }
+}
+
+/**
  * Draws one month's row in the Amortization Breakdown table: month number, total payment,
  * principal reduction (green), interest charged (red), and ending balance.
  */
@@ -656,6 +732,7 @@ fun AmortizationTableRow(
     row: AmortizationRow,
     currencyFormat: NumberFormat
 ) {
+    val cellStyle = MaterialTheme.typography.bodySmall.copy(fontSize = 11.sp).tabularFigures()
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -665,36 +742,42 @@ fun AmortizationTableRow(
     ) {
         Text(
             text = "#${row.month}",
-            style = MaterialTheme.typography.bodySmall,
-            modifier = Modifier.weight(0.7f)
+            style = cellStyle,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(0.55f)
         )
         Text(
-            text = currencyFormat.format(row.payment),
-            style = MaterialTheme.typography.bodySmall,
+            text = formatCompactAmortizationDollar(row.payment),
+            style = cellStyle,
+            textAlign = TextAlign.End,
             maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.weight(1.3f)
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.1f)
         )
         Text(
-            text = currencyFormat.format(row.principal),
-            style = MaterialTheme.typography.bodySmall.copy(color = ColorIncome),
+            text = formatCompactAmortizationDollar(row.principal),
+            style = cellStyle.copy(color = ColorIncome),
+            textAlign = TextAlign.End,
             maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.weight(1.3f)
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.1f)
         )
         Text(
-            text = currencyFormat.format(row.interest),
-            style = MaterialTheme.typography.bodySmall.copy(color = ColorExpense),
+            text = formatCompactAmortizationDollar(row.interest),
+            style = cellStyle.copy(color = ColorExpense),
+            textAlign = TextAlign.End,
             maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.weight(1.3f)
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.0f)
         )
         Text(
-            text = currencyFormat.format(row.remainingBalance),
-            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+            text = formatCompactAmortizationDollar(row.remainingBalance),
+            style = cellStyle.copy(fontWeight = FontWeight.SemiBold),
+            textAlign = TextAlign.End,
             maxLines = 1,
-            softWrap = false,
-            modifier = Modifier.weight(1.4f)
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1.25f)
         )
     }
 }

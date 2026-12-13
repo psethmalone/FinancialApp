@@ -399,6 +399,46 @@ class NotificationParser {
         RegexOption.IGNORE_CASE
     )
 
+    private val smsDebitOfAt = Regex(
+        """(?:debit|withdrawal|charge|purchase|pos(?:\s+purchase)?)\s*(?:of|:)?\s*(?:\$|USD\s*)(?<amount>[\d,]+(?:\.\d{1,2})?)\s+(?:at|to|from)\s+(?<merchant>[^.\n\r$]+)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val smsAcctAmountAt = Regex(
+        """(?:acct|account|card)\b[^$\n\r]{0,35}(?:\$|USD\s*)(?<amount>[\d,]+(?:\.\d{1,2})?)\s+(?:at|to)\s+(?<merchant>[^.\n\r$]+)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val smsZelleSent = Regex(
+        """(?:you\s+sent|zelle[^.\n\r]{0,25}sent)\s+(?:\$|USD\s*)(?<amount>[\d,]+(?:\.\d{1,2})?)\s+to\s+(?<merchant>[^.\n\r$]+)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val smsZelleReceived = Regex(
+        """(?:received|sent\s+you)\s+(?:\$|USD\s*)(?<amount>[\d,]+(?:\.\d{1,2})?)(?:\s+from\s+(?<merchant>[^.\n\r$]+))?""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val smsDirectDeposit = Regex(
+        """(?:direct\s+deposit|payroll(?:\s+deposit)?|paycheck|ach\s+(?:credit|deposit))(?:[^$\d]{0,40})(?:\$|USD\s*)(?<amount>[\d,]+(?:\.\d{1,2})?)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val smsAmountDirectDeposit = Regex(
+        """(?:\$|USD\s*)(?<amount>[\d,]+(?:\.\d{1,2})?)\s+(?:direct\s+deposit|payroll|paycheck|ach\s+(?:credit|deposit)|(?:was\s+)?deposited)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val smsDepositedOrCredited = Regex(
+        """(?:deposited|credited)(?:\s+(?:to|into)\s+your\s+account)?[:\s]+(?:\$|USD\s*)(?<amount>[\d,]+(?:\.\d{1,2})?)""",
+        RegexOption.IGNORE_CASE
+    )
+
+    private val smsWithdrawalOf = Regex(
+        """(?:atm\s+)?withdrawal\s+of\s+(?:\$|USD\s*)(?<amount>[\d,]+(?:\.\d{1,2})?)""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val genericChargedAt = Regex(
         """(?:was\s+)?charged\s+\${'$'}(?<amount>[\d,]+(?:\.\d{1,2})?)\s+at\s+(?<merchant>[^.\n\r]+)""",
         RegexOption.IGNORE_CASE
@@ -420,22 +460,22 @@ class NotificationParser {
     )
 
     private val genericAmountAt = Regex(
-        """\${'$'}(?<amount>[\d,]+(?:\.\d{1,2})?)\s+(?:charged|spent)?\s*at\s+(?<merchant>[^.\n\r]+)""",
+        """(?:\$|USD\s*)(?<amount>[\d,]+(?:\.\d{1,2})?)\s+(?:charged|spent|purchase|debited)?\s*at\s+(?<merchant>[^.\n\r]+)""",
         RegexOption.IGNORE_CASE
     )
 
     private val genericDepositOf = Regex(
-        """(?:deposit|refund|credit)\s+of\s+\${'$'}(?<amount>[\d,]+(?:\.\d{1,2})?)""",
+        """(?<kind>direct\s+deposit|payroll\s+deposit|deposit|refund|reimbursement|credit)\s+of\s+(?:\$|USD\s*)(?<amount>[\d,]+(?:\.\d{1,2})?)""",
         RegexOption.IGNORE_CASE
     )
 
     private val genericDebit = Regex(
-        """\${'$'}(?<amount>[\d,]+(?:\.\d{1,2})?)\s+debit\b""",
+        """(?:\$|USD\s*)(?<amount>[\d,]+(?:\.\d{1,2})?)\s+debit\b""",
         RegexOption.IGNORE_CASE
     )
 
     private val genericCredit = Regex(
-        """\${'$'}(?<amount>[\d,]+(?:\.\d{1,2})?)\s+credit\b""",
+        """(?:\$|USD\s*)(?<amount>[\d,]+(?:\.\d{1,2})?)\s+credit\b""",
         RegexOption.IGNORE_CASE
     )
 
@@ -476,6 +516,15 @@ class NotificationParser {
         smsAmountAuthorizedAt.find(text)?.let { m ->
             return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), cleanMerchant(m.groups["merchant"]!!.value), TransactionType.DEBIT, text)
         }
+        smsDebitOfAt.find(text)?.let { m ->
+            return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), cleanMerchant(m.groups["merchant"]!!.value), TransactionType.DEBIT, text)
+        }
+        smsAcctAmountAt.find(text)?.let { m ->
+            return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), cleanMerchant(m.groups["merchant"]!!.value), TransactionType.DEBIT, text)
+        }
+        smsZelleSent.find(text)?.let { m ->
+            return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), cleanMerchant(m.groups["merchant"]!!.value), TransactionType.DEBIT, text)
+        }
 
         // General notifications (broader patterns if none of the specific bank templates matched)
         genericChargedAt.find(text)?.let { m ->
@@ -493,15 +542,51 @@ class NotificationParser {
         genericAmountAt.find(text)?.let { m ->
             return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), cleanMerchant(m.groups["merchant"]!!.value), TransactionType.DEBIT, text)
         }
-        // Deposits and refunds count as CREDIT (money coming in)
+        smsWithdrawalOf.find(text)?.let { m ->
+            return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), "ATM Withdrawal", TransactionType.DEBIT, text)
+        }
+        // Deposits, payroll, Zelle incoming, and refunds count as CREDIT (money coming in)
+        smsDirectDeposit.find(text)?.let { m ->
+            return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), "Direct Deposit", TransactionType.CREDIT, text)
+        }
+        smsAmountDirectDeposit.find(text)?.let { m ->
+            val lower = text.lowercase(Locale.US)
+            val label = if (lower.contains("direct") || lower.contains("payroll") || lower.contains("paycheck") || lower.contains("ach")) {
+                "Direct Deposit"
+            } else {
+                "Deposit"
+            }
+            return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), label, TransactionType.CREDIT, text)
+        }
+        smsDepositedOrCredited.find(text)?.let { m ->
+            val lower = text.lowercase(Locale.US)
+            val label = when {
+                lower.contains("direct") || lower.contains("payroll") || lower.contains("paycheck") || lower.contains("ach") -> "Direct Deposit"
+                lower.contains("refund") || lower.contains("reimburs") -> "Refund"
+                else -> "Deposit"
+            }
+            return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), label, TransactionType.CREDIT, text)
+        }
         genericDepositOf.find(text)?.let { m ->
-            return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), "Deposit / Refund", TransactionType.CREDIT, text)
+            val kind = m.groups["kind"]?.value?.lowercase(Locale.US).orEmpty()
+            val lower = text.lowercase(Locale.US)
+            val label = when {
+                kind.contains("refund") || kind.contains("reimbursement") -> "Refund"
+                kind.contains("direct") || kind.contains("payroll") || lower.contains("direct deposit") || lower.contains("payroll") -> "Direct Deposit"
+                else -> "Deposit"
+            }
+            return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), label, TransactionType.CREDIT, text)
+        }
+        smsZelleReceived.find(text)?.let { m ->
+            val rawMerch = m.groups["merchant"]?.value
+            val label = if (!rawMerch.isNullOrBlank()) cleanMerchant(rawMerch) else "Transfer Received"
+            return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), label, TransactionType.CREDIT, text)
         }
         genericDebit.find(text)?.let { m ->
             return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), "Unknown", TransactionType.DEBIT, text)
         }
         genericCredit.find(text)?.let { m ->
-            return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), "Unknown", TransactionType.CREDIT, text)
+            return ParsedTransaction(parseAmount(m.groups["amount"]!!.value), "Deposit", TransactionType.CREDIT, text)
         }
         return null
     }

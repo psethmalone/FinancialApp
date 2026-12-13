@@ -201,4 +201,44 @@ class TransactionSpendingRulesTest {
         assertEquals(17.50, report.categorySlices.first { it.category == "Fees" }.amount, 0.01)
         assertFalse(report.categorySlices.any { it.category == "Debt Payment" })
     }
+
+    @Test
+    fun testPayrollDepositsAndLegacyCreditsDoNotCountAsRefunds_explicitRefundsDo() {
+        val paycheckCredit = createTx(
+            id = "tx_pay",
+            amount = 1500.0,
+            merchant = "Employer Payroll",
+            category = "Income",
+            type = TransactionType.CREDIT
+        )
+        val directDepositUnknownCat = createTx(
+            id = "tx_dd",
+            amount = 1500.0,
+            merchant = "Direct Deposit",
+            category = "Uncategorized",
+            type = TransactionType.CREDIT
+        )
+        val legacyDepositCredit = createTx(
+            id = "tx_legacy",
+            amount = 500.0,
+            merchant = "Deposit / Refund",
+            category = "Uncategorized",
+            type = TransactionType.CREDIT
+        )
+        val actualRefundCredit = createTx(
+            id = "tx_refund",
+            amount = 65.0,
+            merchant = "Expense Reimbursement",
+            category = "Refund",
+            type = TransactionType.CREDIT
+        )
+
+        assertTrue(paycheckCredit.isPayrollOrIncomeDeposit())
+        assertFalse(paycheckCredit.isExplicitRefundOrReimbursement())
+        assertTrue(directDepositUnknownCat.isPayrollOrIncomeDeposit())
+        assertFalse(directDepositUnknownCat.isExplicitRefundOrReimbursement())
+        assertFalse(legacyDepositCredit.isExplicitRefundOrReimbursement())
+        assertFalse(actualRefundCredit.isPayrollOrIncomeDeposit())
+        assertTrue(actualRefundCredit.isExplicitRefundOrReimbursement())
+    }
 }

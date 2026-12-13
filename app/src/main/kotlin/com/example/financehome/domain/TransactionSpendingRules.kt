@@ -50,6 +50,11 @@ private val REFUND_CATEGORIES = setOf(
     "refund", "refunds", "return", "returns", "reimbursement", "reimbursements"
 )
 
+// Exact category names (lowercased) that represent wages, payroll, or direct-deposit income.
+private val INCOME_OR_PAYROLL_CATEGORIES = setOf(
+    "income", "paycheck", "payroll", "salary", "direct deposit", "wages", "deposit"
+)
+
 /**
  * Checks if a [Transaction] represents an internal transfer between the user's own accounts
  * (e.g., Checking -> Savings). Transfers are excluded from both income and spending so moving
@@ -143,6 +148,74 @@ fun Transaction.isRefundOrCredit(): Boolean = try {
         } else {
             val merch = (this.merchant as String?).orEmpty().trim().lowercase(Locale.US)
             merch.contains("refund") || merch.contains("return credit") || merch.contains("reimbursement")
+        }
+    }
+} catch (_: Throwable) {
+    false
+}
+
+/**
+ * Returns `true` if this `CREDIT` transaction is payroll, direct deposit, or regular wage income
+ * (NOT an expense refund or work reimbursement). Used so paychecks deposited into checking are
+ * never mistakenly summed into "Received Refunds & Reimbursements".
+ */
+fun Transaction.isPayrollOrIncomeDeposit(): Boolean = try {
+    if ((this.type as TransactionType?) != TransactionType.CREDIT || this.isInternalTransfer()) {
+        false
+    } else if (this.isWorkReimbursable() || !(this.linkedTravelExpenseId as String?).isNullOrBlank()) {
+        false
+    } else {
+        val cat = (this.category as String?).orEmpty().trim().lowercase(Locale.US)
+        if (cat in INCOME_OR_PAYROLL_CATEGORIES) {
+            true
+        } else {
+            val merch = (this.merchant as String?).orEmpty().trim().lowercase(Locale.US)
+            val note = (this.notes as String?).orEmpty().trim().lowercase(Locale.US)
+            merch.contains("direct deposit") ||
+                merch.contains("payroll") ||
+                merch.contains("paycheck") ||
+                merch.contains("salary") ||
+                merch.contains("employer deposit") ||
+                merch.contains("ach credit") ||
+                merch.contains("ach deposit") ||
+                note.contains("direct deposit") ||
+                note.contains("payroll") ||
+                note.contains("paycheck") ||
+                note.contains("auto-added") ||
+                note.contains("expected paycheck")
+        }
+    }
+} catch (_: Throwable) {
+    false
+}
+
+/**
+ * Returns `true` ONLY when a transaction is an explicit refund, return credit, or work expense
+ * reimbursement (NOT an ordinary `CREDIT` paycheck/deposit).
+ */
+fun Transaction.isExplicitRefundOrReimbursement(): Boolean = try {
+    if (this.isInternalTransfer() || this.isPayrollOrIncomeDeposit()) {
+        false
+    } else {
+        val linkedExp = (this.linkedTravelExpenseId as String?).isNullOrBlank().not()
+        if (this.isWorkReimbursable() || linkedExp) {
+            true
+        } else {
+            val merch = (this.merchant as String?).orEmpty().trim().lowercase(Locale.US)
+            if (merch == "deposit / refund") {
+                // Legacy parser label used on generic deposits; do not treat as a work refund unless flagged above.
+                false
+            } else {
+                val cat = (this.category as String?).orEmpty().trim().lowercase(Locale.US)
+                val note = (this.notes as String?).orEmpty().trim().lowercase(Locale.US)
+                (cat in REFUND_CATEGORIES) ||
+                    merch.contains("refund") ||
+                    merch.contains("return credit") ||
+                    merch.contains("reimburs") ||
+                    merch.contains("expense report") ||
+                    note.contains("refund") ||
+                    note.contains("reimburs")
+            }
         }
     }
 } catch (_: Throwable) {

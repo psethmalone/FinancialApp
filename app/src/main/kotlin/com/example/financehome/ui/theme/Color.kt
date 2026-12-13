@@ -18,6 +18,8 @@
  */
 package com.example.financehome.ui.theme
 
+import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.Color
 
 // ── Primary palette – deep teal ──────────────────────────────────────────────
@@ -56,9 +58,10 @@ val GreenContainer  = Color(0xFFE8F5E9)
 
 // ── Semantic: Warning / Approaching Budget Limit ──────────────────────────────
 val Amber80         = Color(0xFFFFCC80)
-val Amber40         = Color(0xFFFFA000)   // warning / near-limit
-val Amber20         = Color(0xFFE65100)
+val Amber40         = Color(0xFFD97706)   // high-contrast amber warning on light surfaces
+val Amber20         = Color(0xFF92400E)
 val AmberContainer  = Color(0xFFFFF8E1)
+val AmberContainer30 = Color(0xFF5C2800)
 
 // ── Neutrals ──────────────────────────────────────────────────────────────────
 val Neutral99       = Color(0xFFF5FAF9)   // background (light)
@@ -162,6 +165,52 @@ val ColorExpenseLight = Red80
 /** Use for approaching-budget-limit warnings */
 val ColorWarning      = Amber40
 val ColorWarningLight = Amber80
+
+/**
+ * Theme-adaptive semantic colors so financial gains, expenses, and warnings stay high-contrast in
+ * both Light Mode and Dark Mode.
+ */
+@Immutable
+data class FinanceSemanticColors(
+    val income: Color,
+    val incomeContainer: Color,
+    val onIncomeContainer: Color,
+    val expense: Color,
+    val expenseContainer: Color,
+    val onExpenseContainer: Color,
+    val warning: Color,
+    val warningContainer: Color,
+    val onWarningContainer: Color
+)
+
+/** Light-mode semantic palette: deeper tones for crisp readability on light cards. */
+val LightFinanceSemanticColors = FinanceSemanticColors(
+    income = Green40,
+    incomeContainer = GreenContainer,
+    onIncomeContainer = Green20,
+    expense = Red40,
+    expenseContainer = RedContainer80,
+    onExpenseContainer = Red20,
+    warning = Amber40,
+    warningContainer = AmberContainer,
+    onWarningContainer = Amber20
+)
+
+/** Dark-mode semantic palette: softer luminous tones that read cleanly without halation. */
+val DarkFinanceSemanticColors = FinanceSemanticColors(
+    income = Green80,
+    incomeContainer = Color(0xFF133A19),
+    onIncomeContainer = Green80,
+    expense = Red80,
+    expenseContainer = RedContainer30,
+    onExpenseContainer = RedContainer80,
+    warning = Amber80,
+    warningContainer = AmberContainer30,
+    onWarningContainer = Amber80
+)
+
+/** CompositionLocal providing the active [FinanceSemanticColors] inside [FinanceHomeTheme]. */
+val LocalFinanceSemanticColors = staticCompositionLocalOf { LightFinanceSemanticColors }
 
 /** Fully-opaque scrim tint over hero cards */
 val ScrimDark = Color(0x99000000)

@@ -301,7 +301,8 @@ data class MonthlyIncomeBreakdown(
     val totalTravelPerDiem: Double = 0.0,
     val totalTravelBonus: Double = 0.0,
     val settledRefunds: Double = 0.0,
-    val pendingRefunds: Double = 0.0
+    val pendingRefunds: Double = 0.0,
+    val refundSourceLabels: List<String> = emptyList()
 ) {
     val totalRefunds: Double get() = settledRefunds + pendingRefunds
     val totalEstimatedIncome: Double get() = totalWages + totalTravelPerDiem + totalTravelBonus + totalRefunds

@@ -64,6 +64,14 @@ class UnrecognizedNotificationRepository @Inject constructor(
     }
 
     /**
+     * Marks every currently unresolved notification as resolved at once ("Dismiss All").
+     * Runs in the background (`suspend`) via the Room DAO.
+     */
+    suspend fun markAllResolved() {
+        dao.markAllResolved()
+    }
+
+    /**
      * Permanently removes one unrecognized notification row by its unique `id`.
      * Runs in the background (`suspend`).
      */

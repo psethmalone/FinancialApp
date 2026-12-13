@@ -46,6 +46,7 @@ import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.os.Build
+import android.os.Bundle
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import android.util.Log
@@ -56,8 +57,11 @@ import com.example.financehome.data.local.AppDatabase
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.data.repository.NotificationFilterRepository
 import com.example.financehome.data.repository.NotificationLogRepository
+import com.example.financehome.data.repository.PaydayDepositSyncHelper
 import com.example.financehome.domain.AutoCategorizer
+import com.example.financehome.domain.isPayrollOrIncomeDeposit
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -66,6 +70,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.UUID
 import java.time.LocalDate
@@ -113,16 +118,74 @@ class FinanceNotificationListenerService : NotificationListenerService() {
     // Wait window (30,000 ms = 30 seconds) used to ignore duplicate alerts for the same charge
     private val deduplicationWindowMs = 30_000L   // 30 seconds
 
+    /** Structured holder for text extracted from standard and MessagingStyle notifications. */
+    data class ExtractedNotificationFields(
+        val title: String?,
+        val text: String?,
+        val bigText: String?,
+        val subText: String?
+    )
+
     /**
      * Shared constants and connection state visible to the rest of the app
      * (for example, Settings watches `isConnected` to show whether Android is listening).
      */
     companion object {
         private const val TAG = "FinanceNotification"
+        private val SMS_USD_AMOUNT_REGEX = Regex("""\bUSD\s*[\d,]+""", RegexOption.IGNORE_CASE)
+
         // MutableStateFlow holds a live boolean that pushes updates whenever the service connects/disconnects
         private val _isConnected = MutableStateFlow(false)
         // Read-only StateFlow exposed to screens so they can observe connection status safely
         val isConnected: StateFlow<Boolean> = _isConnected.asStateFlow()
+
+        /**
+         * Reads title, body, MessagingStyle message bundles (`EXTRA_MESSAGES`), and InboxStyle
+         * lines (`EXTRA_TEXT_LINES`) so modern Google/Samsung SMS & RCS notifications are captured
+         * even when the primary `EXTRA_TEXT` field is collapsed or blank.
+         */
+        @Suppress("DEPRECATION")
+        fun extractNotificationFields(extras: Bundle): ExtractedNotificationFields {
+            val rawTitle = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+            val conversationTitle = extras.getCharSequence("android.conversationTitle")?.toString()
+            val title = rawTitle?.takeIf { it.isNotBlank() } ?: conversationTitle
+
+            val rawText = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+            val rawBigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+            val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+
+            val msgBundles = extras.getParcelableArray(Notification.EXTRA_MESSAGES)
+            val latestMessagePair = msgBundles
+                ?.mapNotNull { it as? Bundle }
+                ?.lastOrNull { bundle ->
+                    !bundle.getCharSequence("text")?.toString().isNullOrBlank()
+                }
+            val latestMessageText = latestMessagePair?.getCharSequence("text")?.toString()
+            val latestMessageSender = latestMessagePair?.getCharSequence("sender")?.toString()
+
+            val inboxLatestLine = extras.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+                ?.lastOrNull { !it.isNullOrBlank() }
+                ?.toString()
+
+            val effectiveText = when {
+                !latestMessageText.isNullOrBlank() -> latestMessageText
+                !rawText.isNullOrBlank() -> rawText
+                !inboxLatestLine.isNullOrBlank() -> inboxLatestLine
+                else -> null
+            }
+            val effectiveBigText = when {
+                !latestMessageText.isNullOrBlank() && !rawBigText.isNullOrBlank() && rawBigText != latestMessageText -> rawBigText
+                else -> rawBigText
+            }
+            val effectiveTitle = title?.takeIf { it.isNotBlank() } ?: latestMessageSender?.takeIf { it.isNotBlank() }
+
+            return ExtractedNotificationFields(
+                title = effectiveTitle,
+                text = effectiveText,
+                bigText = effectiveBigText,
+                subText = subText
+            )
+        }
 
         /**
          * Requests a listener rebind only when OS listener permission is granted and the
@@ -180,6 +243,13 @@ class FinanceNotificationListenerService : NotificationListenerService() {
             status = "CONNECTED",
             isSuccess = true
         )
+        // Inspect notifications currently sitting in the tray in case an SMS/bank alert arrived while disconnected.
+        serviceScope.launch {
+            val active = runCatching { activeNotifications }.getOrNull().orEmpty()
+            active.forEach { sbn ->
+                runCatching { processStatusBarNotification(sbn, isCatchUp = true) }
+            }
+        }
     }
 
     /**
@@ -247,6 +317,10 @@ class FinanceNotificationListenerService : NotificationListenerService() {
      */
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         sbn ?: return
+        processStatusBarNotification(sbn, isCatchUp = false)
+    }
+
+    private fun processStatusBarNotification(sbn: StatusBarNotification, isCatchUp: Boolean) {
         val notification = sbn.notification ?: return
         // Android posts a "group summary" wrapper when an app bundles 2+ alerts (e.g. "2 new messages").
         // Ignoring FLAG_GROUP_SUMMARY stops us from parsing a vague header or double-counting.
@@ -255,14 +329,13 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         val packageName = sbn.packageName ?: return
         val extras = notification.extras ?: return
 
-        // Extract using CharSequence to prevent nulls from styled SpannableStrings (bold/colored text)
-        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-        val text = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
-        val bigText = extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
-        val subText = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+        val fields = extractNotificationFields(extras)
+        val title = fields.title
+        val text = fields.text
+        val bigText = fields.bigText
+        val subText = fields.subText
 
         val entryPoint = getEntryPoint()
-
         val logRepo = entryPoint?.logRepository()
         val filterRepo = entryPoint?.filterRepository()
 
@@ -270,13 +343,13 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         if (filterRepo != null) {
             val config = filterRepo.config.value
             val isSms = filterRepo.isSmsApp(packageName)
-
             val isMonitored = filterRepo.isPackageMonitored(packageName)
 
             if (!isMonitored) {
                 // If it contains financial signs, log why it was skipped so user has visibility in diagnostics!
                 val sampleText = listOfNotNull(title, text, bigText).joinToString(" ")
                 if (sampleText.contains("$") ||
+                    SMS_USD_AMOUNT_REGEX.containsMatchIn(sampleText) ||
                     packageName.contains("bank", ignoreCase = true) ||
                     packageName.contains("pay", ignoreCase = true) ||
                     packageName.contains("card", ignoreCase = true) ||
@@ -297,20 +370,30 @@ class FinanceNotificationListenerService : NotificationListenerService() {
             // If it's an SMS/text messaging app, apply smart bank text filtering
             // so personal texts from friends ("I owe you $10") are ignored unless they contain bank keywords.
             if (isSms) {
-                if (!config.isSmsEnabled) return
+                val combinedText = listOfNotNull(title, text, bigText, subText).joinToString(" ")
+                val hasCurrencyMarker = combinedText.contains("$") || SMS_USD_AMOUNT_REGEX.containsMatchIn(combinedText)
 
-                val combinedText = listOfNotNull(title, text, bigText).joinToString(" ")
-
-                if (config.requireDollarSignForSms && !combinedText.contains("$")) {
+                if (!config.isSmsEnabled) {
+                    if (hasCurrencyMarker) {
+                        logRepo?.logEvent(packageName, combinedText.take(120), "Skipped SMS: SMS scanning disabled in Settings", false)
+                    }
                     return
                 }
 
-                // Must match at least one bank/financial keyword to avoid personal text messages
-                val hasBankKeyword = config.smsKeywords.any { keyword ->
+                if (config.requireDollarSignForSms && !hasCurrencyMarker) {
+                    return
+                }
+
+                // Match against saved keywords plus built-in defaults so upgraded users aren't missing deposit/acct triggers.
+                val effectiveKeywords = config.smsKeywords + NotificationFilterRepository.DEFAULT_SMS_KEYWORDS
+                val hasBankKeyword = effectiveKeywords.any { keyword ->
                     combinedText.contains(keyword, ignoreCase = true)
                 }
 
                 if (!hasBankKeyword) {
+                    if (hasCurrencyMarker) {
+                        logRepo?.logEvent(packageName, combinedText.take(120), "Skipped SMS: No matching bank keyword", false)
+                    }
                     return
                 }
             }
@@ -328,11 +411,11 @@ class FinanceNotificationListenerService : NotificationListenerService() {
             // Launch background coroutine to save the stock/ETF trade into PortfolioRepository
             serviceScope.launch {
                 try {
-                    val entryPoint = EntryPointAccessors.fromApplication(
+                    val entry = EntryPointAccessors.fromApplication(
                         applicationContext,
                         ServiceEntryPoint::class.java
                     )
-                    entryPoint.portfolioRepository().recordBrokerageNotificationTrade(brokerageTrade)
+                    entry.portfolioRepository().recordBrokerageNotificationTrade(brokerageTrade)
                 } catch (e: Exception) {
                     Log.e(TAG, "Failed to persist brokerage trade", e)
                 }
@@ -355,9 +438,10 @@ class FinanceNotificationListenerService : NotificationListenerService() {
                 packageName.contains("capitalone", ignoreCase = true) ||
                 packageName.contains("citi", ignoreCase = true) ||
                 packageName.contains("wells", ignoreCase = true) ||
-                combinedSummary.contains("$")
+                combinedSummary.contains("$") ||
+                SMS_USD_AMOUNT_REGEX.containsMatchIn(combinedSummary)
 
-            if (isFinancialApp) {
+            if (isFinancialApp && !isCatchUp) {
                 logRepo?.logEvent(
                     packageName = packageName,
                     summaryText = combinedSummary.take(120),
@@ -386,33 +470,28 @@ class FinanceNotificationListenerService : NotificationListenerService() {
         }
 
         // Hand off the parsed transaction to our background coroutine to check duplicates & save
+        val dupWindow = if (isCatchUp) 24L * 60L * 60L * 1000L else deduplicationWindowMs
         serviceScope.launch {
-            persistIfNotDuplicate(parsed, packageName, logRepo)
+            persistIfNotDuplicate(parsed, packageName, logRepo, dupWindow)
         }
     }
 
     /**
      * Saves a parsed bank/card transaction to the local Room database if the exact same
-     * amount + merchant hasn't already been saved in the last 30 seconds.
-     *
-     * Marked `suspend` so it can pause cleanly while waiting on database queries without
-     * blocking Android's main thread.
-     *
-     * Also checks if this merchant matches one of your saved recurring Bills or Debts:
-     * if so, it marks that bill/debt paid and flags `isDiscretionary = false` so your
-     * Safe-to-Spend paycheck cushion isn't double-subtracted.
+     * amount + merchant hasn't already been saved within [dupWindowMs].
      */
     private suspend fun persistIfNotDuplicate(
         parsed: ParsedTransaction,
         packageName: String,
-        logRepo: NotificationLogRepository?
+        logRepo: NotificationLogRepository?,
+        dupWindowMs: Long = deduplicationWindowMs
     ) {
         val db = AppDatabase.getDatabase(applicationContext)
         val transactionDao = db.transactionDao()
         val ruleDao = db.categoryRuleDao()
 
         val nowMs = System.currentTimeMillis()
-        val windowStart = nowMs - deduplicationWindowMs
+        val windowStart = nowMs - dupWindowMs
 
         // Query Room database to see if this same amount + merchant arrived in the last 30s
         val isDuplicate = transactionDao.existsRecentTransaction(
@@ -551,10 +630,27 @@ class FinanceNotificationListenerService : NotificationListenerService() {
             rawNotificationText = parsed.rawText,
             notes = if (match.isRecurringRent) "Monthly Rent / Fixed Obligation" else null,
             isSynced = false,
-            noReceiptNeeded = (matchedBillId != null || matchedDebtId != null),
+            noReceiptNeeded = (parsed.type == TransactionType.CREDIT || matchedBillId != null || matchedDebtId != null),
             linkedBillId = matchedBillId,
             linkedDebtId = matchedDebtId
         )
+
+        // If a real bank deposit notification arrives on/near payday, replace any automatic payday
+        // placeholder (`auto_payday_...`) in the +-2 day window so Balance doesn't double-count.
+        val isPayrollCredit = transaction.type == TransactionType.CREDIT &&
+            (transaction.isPayrollOrIncomeDeposit() || parsed.merchant.contains("Deposit", ignoreCase = true))
+        if (isPayrollCredit) {
+            val zone = java.time.ZoneId.systemDefault()
+            val rangeStartMs = txDate.minusDays(2).atStartOfDay(zone).toInstant().toEpochMilli()
+            val rangeEndMs = txDate.plusDays(3).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+            val nearbyTxs = transactionDao.getTransactionsByDateRange(rangeStartMs, rangeEndMs).first()
+            nearbyTxs.filter { existing ->
+                existing.id.startsWith(PaydayDepositSyncHelper.AUTO_PAYDAY_TX_PREFIX) ||
+                    existing.notes?.contains(PaydayDepositSyncHelper.PAYDAY_EPOCH_NOTE_TAG) == true
+            }.forEach { placeholder ->
+                transactionDao.deleteTransaction(placeholder)
+            }
+        }
 
         transactionDao.insertTransaction(transaction)
         // Tell all home-screen widgets to refresh with the new transaction

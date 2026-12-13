@@ -43,6 +43,7 @@ import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.PayFrequency
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
+import com.example.financehome.ui.theme.financeColors
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -121,7 +122,10 @@ fun ProjectedHeroCard(
                         Spacer(modifier = Modifier.height(2.dp))
                         Text(
                             text = if (isSurplus) currencyFormat.format(summary.savingsPerPaycheck) else "-${currencyFormat.format(summary.deficitPerPaycheck)}",
-                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold, color = if (isSurplus) ColorIncome else ColorExpense)
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = if (isSurplus) MaterialTheme.financeColors.income else contentColor
+                            )
                         )
                     }
                 }
@@ -262,7 +266,11 @@ fun ProjectedScenarioItemCard(
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                     val badgeText = when {
-                        item.isHypothetical -> item.type.name
+                        item.isHypothetical -> if (item.type == ObligationType.BILL) {
+                            "What-If Bill • Day ${item.dueDayOfMonth}"
+                        } else {
+                            "What-If Debt • Day ${item.dueDayOfMonth}"
+                        }
                         item.type == ObligationType.BILL -> "Bill • Day ${item.dueDayOfMonth}"
                         else -> "Debt Min • Day ${item.dueDayOfMonth}"
                     }

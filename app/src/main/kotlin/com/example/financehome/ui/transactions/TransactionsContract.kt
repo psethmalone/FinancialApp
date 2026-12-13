@@ -93,6 +93,10 @@ sealed interface TransactionsUiEvent {
     data class SelectDateFilter(val filter: TransactionDateFilter) : TransactionsUiEvent
     /** User tapped a transaction type filter chip. */
     data class SelectTypeFilter(val filter: TransactionTypeFilter) : TransactionsUiEvent
+    /** Resets search query, category filter, date filter, and type filter at once. */
+    data object ClearAllFilters : TransactionsUiEvent
+    /** Applies an explicit category or merchant search filter (used for Analytics drill-down). */
+    data class ApplyDrillDownFilter(val category: String? = null, val searchQuery: String = "") : TransactionsUiEvent
     /** User changed a transaction's category inside the detail sheet (also syncs to linked Travel if any). */
     data class UpdateTransactionCategory(val transaction: Transaction, val newCategory: String) : TransactionsUiEvent
     /** User edited merchant, amount, date, notes, or yard number in the detail sheet. */
@@ -132,7 +136,8 @@ sealed interface TransactionsUiEvent {
         val isReimbursable: Boolean = false,
         val tripName: String = "Work Trip",
         val yardNumber: String? = null,
-        val feeAmount: Double = 0.0
+        val feeAmount: Double = 0.0,
+        val timestampMillis: Long? = null
     ) : TransactionsUiEvent
     /** User attached a new receipt photo to an existing transaction; triggers OCR scanning. */
     data class AttachReceipt(

@@ -173,6 +173,12 @@ class DebtsViewModel @Inject constructor(
         viewModelScope.launch {
             billRepo.paycheckConfig.collect { pConfig ->
                 wageRepo.ensurePeriodRollover(pConfig)
+                com.example.financehome.data.repository.PaydayDepositSyncHelper.syncDuePaydayDeposits(
+                    billRepo = billRepo,
+                    wageRepo = wageRepo,
+                    travelRepo = travelRepo,
+                    transactionRepo = transactionRepo
+                )
             }
         }
     }
@@ -712,6 +718,9 @@ class DebtsViewModel @Inject constructor(
             is DebtsCashFlowUiEvent.ResolveUnrecognizedNotification -> viewModelScope.launch {
                 unrecognizedNotificationRepo.markResolved(event.id)
             }
+            DebtsCashFlowUiEvent.ResolveAllUnrecognizedNotifications -> viewModelScope.launch {
+                unrecognizedNotificationRepo.markAllResolved()
+            }
             is DebtsCashFlowUiEvent.DeleteUnrecognizedNotification -> viewModelScope.launch {
                 unrecognizedNotificationRepo.delete(event.id)
             }
@@ -720,7 +729,7 @@ class DebtsViewModel @Inject constructor(
                     amount = event.amount,
                     merchant = event.merchant,
                     category = event.category,
-                    type = TransactionType.DEBIT,
+                    type = event.type,
                     notes = event.notes,
                     isDiscretionary = event.isDiscretionary
                 )

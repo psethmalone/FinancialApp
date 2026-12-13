@@ -37,7 +37,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -55,6 +57,7 @@ import com.example.financehome.domain.TravelDashboardSummary
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
+import com.example.financehome.ui.theme.financeColors
 import com.example.financehome.ui.travel.copyToClipboard
 import java.text.NumberFormat
 import java.time.Instant
@@ -545,13 +548,32 @@ fun WorkTimeClockBentoTile(
     onOpenCashFlow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Map the current shift status to the next action button text & color.
+    // Map the current shift status consistently across Light/Dark themes and ask before Clock Out.
     val status = ShiftStatus.fromString(state.activeShift?.status)
-    val (buttonLabel, statusColor) = when (status) {
-        ShiftStatus.CLOCKED_OUT -> "Punch In" to MaterialTheme.colorScheme.primary
-        ShiftStatus.WORKING -> "Lunch" to ColorIncome
-        ShiftStatus.ON_LUNCH -> "Return" to ColorWarning
-        ShiftStatus.POST_LUNCH -> "Clock Out" to ColorExpense
+    val semColors = MaterialTheme.financeColors
+    val haptic = LocalHapticFeedback.current
+    var showClockOutConfirm by remember { mutableStateOf(false) }
+
+    val statusColor = when (status) {
+        ShiftStatus.CLOCKED_OUT -> MaterialTheme.colorScheme.onSurfaceVariant
+        ShiftStatus.WORKING -> semColors.income
+        ShiftStatus.ON_LUNCH -> semColors.warning
+        ShiftStatus.POST_LUNCH -> semColors.income
+    }
+    val (buttonLabel, buttonColor, buttonTextColor) = when (status) {
+        ShiftStatus.CLOCKED_OUT -> Triple("Punch In", MaterialTheme.colorScheme.primary, MaterialTheme.colorScheme.onPrimary)
+        ShiftStatus.WORKING -> Triple("Lunch", semColors.warningContainer, semColors.onWarningContainer)
+        ShiftStatus.ON_LUNCH -> Triple("Return", semColors.incomeContainer, semColors.onIncomeContainer)
+        ShiftStatus.POST_LUNCH -> Triple("Clock Out", semColors.expense, MaterialTheme.colorScheme.onError)
+    }
+
+    val triggerPunch: () -> Unit = {
+        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+        if (status == ShiftStatus.POST_LUNCH) {
+            showClockOutConfirm = true
+        } else {
+            onPunchShift()
+        }
     }
 
     BentoTileSurface(
@@ -598,11 +620,11 @@ fun WorkTimeClockBentoTile(
 
             if (isWide) {
                 Button(
-                    onClick = onPunchShift,
-                    colors = ButtonDefaults.buttonColors(containerColor = statusColor),
+                    onClick = triggerPunch,
+                    colors = ButtonDefaults.buttonColors(containerColor = buttonColor, contentColor = buttonTextColor),
                     shape = RoundedCornerShape(10.dp),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp)
+                    modifier = Modifier.height(34.dp)
                 ) {
                     Text(buttonLabel, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold))
                 }
@@ -611,17 +633,42 @@ fun WorkTimeClockBentoTile(
 
         if (!isWide) {
             Spacer(modifier = Modifier.height(6.dp))
-            FilledTonalButton(
-                onClick = onPunchShift,
+            Button(
+                onClick = triggerPunch,
+                colors = ButtonDefaults.buttonColors(containerColor = buttonColor, contentColor = buttonTextColor),
                 shape = RoundedCornerShape(8.dp),
                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(28.dp)
+                    .height(30.dp)
             ) {
                 Text(buttonLabel, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold))
             }
         }
+    }
+
+    if (showClockOutConfirm) {
+        AlertDialog(
+            onDismissRequest = { showClockOutConfirm = false },
+            title = { Text("Clock Out Shift?") },
+            text = { Text("End your current shift now and record today's worked hours?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showClockOutConfirm = false
+                        onPunchShift()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = semColors.expense)
+                ) {
+                    Text("Clock Out")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showClockOutConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

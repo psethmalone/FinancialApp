@@ -64,7 +64,8 @@ data class OnboardingDebtItem(
     val balance: Double,
     val aprPercent: Double,
     val minPayment: Double,
-    val type: DebtType = DebtType.CREDIT_CARD
+    val type: DebtType = DebtType.CREDIT_CARD,
+    val dueDayOfMonth: Int = 15
 )
 
 /**
@@ -164,7 +165,8 @@ class OnboardingViewModel @Inject constructor(
                         balance = it.currentBalance,
                         aprPercent = it.apr * 100.0,
                         minPayment = it.minimumPayment,
-                        type = it.type
+                        type = it.type,
+                        dueDayOfMonth = it.dueDayOfMonth
                     )
                 }
             } else {
@@ -235,9 +237,25 @@ class OnboardingViewModel @Inject constructor(
     }
 
     // Debts
-    fun addDebt(name: String, balance: Double, aprPercent: Double, minPayment: Double, type: DebtType) {
+    fun addDebt(
+        name: String,
+        balance: Double,
+        aprPercent: Double,
+        minPayment: Double,
+        type: DebtType,
+        dueDayOfMonth: Int = 15
+    ) {
         val list = _uiState.value.debts.toMutableList()
-        list.add(OnboardingDebtItem(name = name, balance = balance, aprPercent = aprPercent, minPayment = minPayment, type = type))
+        list.add(
+            OnboardingDebtItem(
+                name = name,
+                balance = balance,
+                aprPercent = aprPercent,
+                minPayment = minPayment,
+                type = type,
+                dueDayOfMonth = dueDayOfMonth.coerceIn(1, 31)
+            )
+        )
         _uiState.value = _uiState.value.copy(debts = list)
     }
 
@@ -371,6 +389,7 @@ class OnboardingViewModel @Inject constructor(
                 }
             }
             s.debts.forEach { d ->
+                val safeDueDay = d.dueDayOfMonth.coerceIn(1, 31)
                 val existing = existingDebtsById[d.id]
                 if (existing != null) {
                     debtRepo.updateDebt(
@@ -380,6 +399,7 @@ class OnboardingViewModel @Inject constructor(
                             apr = d.aprPercent / 100.0,
                             minimumPayment = d.minPayment,
                             type = d.type,
+                            dueDayOfMonth = safeDueDay,
                             isSynced = false
                         )
                     )
@@ -389,7 +409,8 @@ class OnboardingViewModel @Inject constructor(
                         balance = d.balance,
                         apr = d.aprPercent / 100.0,
                         minimumPayment = d.minPayment,
-                        type = d.type
+                        type = d.type,
+                        dueDayOfMonth = safeDueDay
                     )
                 }
             }

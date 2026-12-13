@@ -1596,6 +1596,92 @@ class PaycheckCalculatorTest {
         assertEquals(200.0 / 7.0, otAndTravelMonth.totalTravelBonus, 0.05)
         assertEquals(3380.0 + 90.0 + (200.0 / 7.0), otAndTravelMonth.totalEstimatedIncome, 0.05)
     }
+
+    @Test
+    fun testCalculateMonthlyIncomeBreakdown_excludesPaychecksFromRefundsAndAvoidsPaydayDoubleCount() {
+        val paydayDec10 = LocalDate.of(2026, 12, 10)
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            typicalTakeHomePay = 1500.0,
+            anchorPayDateEpochDay = paydayDec10.toEpochDay(),
+            anchorWorkPeriodStartEpochDay = LocalDate.of(2026, 12, 6).toEpochDay()
+        )
+        val wageConfig = WageConfig(
+            hourlyWage = 25.0,
+            estimatedDeductionPercent = 25.0,
+            standardWeeklyHours = 40.0,
+            autoSyncPaycheckPlanner = true
+        )
+        val zone = ZoneId.systemDefault()
+        val dec10PaycheckTx = Transaction(
+            id = "auto_payday_${paydayDec10.toEpochDay()}",
+            amount = 1500.0,
+            merchant = "Paycheck Deposit",
+            category = "Income",
+            type = TransactionType.CREDIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = paydayDec10.atTime(9, 0).atZone(zone).toInstant().toEpochMilli(),
+            rawNotificationText = null,
+            notes = "Auto-added expected payday deposit (payday_epoch:${paydayDec10.toEpochDay()})",
+            isDiscretionary = false
+        )
+        val directDepositUnlinked = Transaction(
+            id = "tx_dd_prior",
+            amount = 1500.0,
+            merchant = "Direct Deposit",
+            category = "Uncategorized",
+            type = TransactionType.CREDIT,
+            source = TransactionSource.NOTIFICATION,
+            timestampMillis = LocalDate.of(2026, 12, 3).atTime(8, 0).atZone(zone).toInstant().toEpochMilli(),
+            rawNotificationText = null,
+            notes = null,
+            isDiscretionary = false
+        )
+        val realRefundTx = Transaction(
+            id = "tx_real_refund",
+            amount = 45.0,
+            merchant = "United Airlines Refund",
+            category = "Refund",
+            type = TransactionType.CREDIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = LocalDate.of(2026, 12, 5).atTime(10, 0).atZone(zone).toInstant().toEpochMilli(),
+            rawNotificationText = null,
+            notes = null,
+            isDiscretionary = false
+        )
+
+        // Evaluated ON Dec 10 payday after the $1,500 check already landed in transactions:
+        val breakdown = PaycheckCalculator.calculateMonthlyIncomeBreakdown(
+            yearMonth = YearMonth.of(2026, 12),
+            paycheckConfig = config,
+            wageConfig = wageConfig,
+            transactions = listOf(dec10PaycheckTx, directDepositUnlinked, realRefundTx),
+            currentDate = paydayDec10,
+            zoneId = zone
+        )
+        // Paychecks must NOT inflate settledRefunds ($3,000); only the real $45 refund counts!
+        assertEquals(45.0, breakdown.settledRefunds, 0.01)
+        assertTrue(breakdown.refundSourceLabels.any { it.contains("United Airlines Refund") })
+        // Dec 10 check already landed -> isRemaining = false; only Dec 24 ($1,500) remains!
+        assertFalse(breakdown.payCycles.first { it.payDate == paydayDec10 }.isRemaining)
+        assertEquals(1500.0, breakdown.remainingInflows, 0.01)
+
+        // On Dec 24 payday (Dec 6-19 work period), resolveCurrentFundedCheck must fund from Dec 24 check.
+        val paydayDec24 = LocalDate.of(2026, 12, 24)
+        val onDec24Funded = PaycheckCalculator.resolveCurrentFundedCheck(
+            bills = emptyList(),
+            debts = emptyList(),
+            paycheckConfig = config,
+            wageConfig = wageConfig,
+            timePunches = emptyList(),
+            travelWeeks = emptyList(),
+            travelPayConfig = TravelPayConfig(),
+            currentDate = paydayDec24
+        )
+        assertEquals(paydayDec24, onDec24Funded.fundedPayDate)
+        assertEquals(1500.0, onDec24Funded.fundedTakeHomePay ?: 0.0, 0.01)
+        assertEquals(LocalDate.of(2026, 12, 6), onDec24Funded.fundedWorkPeriod?.startDate)
+    }
 }
 
 

@@ -307,4 +307,56 @@ class NotificationParserTest {
         assertEquals("TACOS EL REY", parser.cleanMerchant("TST* TACOS EL REY"))
         assertEquals("NETFLIX", parser.cleanMerchant("PAYPAL *NETFLIX.COM"))
     }
+
+    @Test
+    fun testSmsDepositsAndModernBankAlerts_parseCleanlyWithoutRefundFalsePositives() {
+        val dd = parser.parse(
+            packageName = "com.google.android.apps.messaging",
+            title = "Chase Alert",
+            text = "Direct deposit of $1,642.50 has been posted to your checking account."
+        )
+        assertNotNull(dd)
+        assertEquals(TransactionType.CREDIT, dd!!.type)
+        assertEquals(1642.50, dd.amount, 0.001)
+        assertEquals("Direct Deposit", dd.merchant)
+        assertEquals("Income", com.example.financehome.domain.AutoCategorizer.categorize(dd.merchant).category)
+
+        val genericDep = parser.parse(
+            packageName = "com.samsung.android.app.message",
+            title = "Bank SMS",
+            text = "A deposit of $450.00 was credited to acct ending 1234."
+        )
+        assertNotNull(genericDep)
+        assertEquals(TransactionType.CREDIT, genericDep!!.type)
+        assertEquals("Deposit", genericDep.merchant)
+
+        val refund = parser.parse(
+            packageName = "com.chase.sig.android",
+            title = "Chase Alert",
+            text = "A refund of $42.10 was posted to your card."
+        )
+        assertNotNull(refund)
+        assertEquals(TransactionType.CREDIT, refund!!.type)
+        assertEquals("Refund", refund.merchant)
+
+        val zelleOut = parser.parse(
+            packageName = "com.google.android.apps.messaging",
+            title = "Bank SMS",
+            text = "Zelle: You sent $75.00 to Alex Morgan"
+        )
+        assertNotNull(zelleOut)
+        assertEquals(TransactionType.DEBIT, zelleOut!!.type)
+        assertEquals(75.0, zelleOut.amount, 0.001)
+        assertEquals("Alex Morgan", zelleOut.merchant)
+
+        val usdCharge = parser.parse(
+            packageName = "com.google.android.apps.messaging",
+            title = "Bank SMS",
+            text = "Debit of USD 18.90 at CHIPOTLE"
+        )
+        assertNotNull(usdCharge)
+        assertEquals(TransactionType.DEBIT, usdCharge!!.type)
+        assertEquals(18.90, usdCharge.amount, 0.001)
+        assertEquals("CHIPOTLE", usdCharge.merchant)
+    }
 }

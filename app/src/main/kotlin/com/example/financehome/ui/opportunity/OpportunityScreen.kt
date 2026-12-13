@@ -20,6 +20,8 @@
  */
 package com.example.financehome.ui.opportunity
 
+import android.content.Intent
+import android.provider.Settings
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -35,16 +37,22 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.core.app.NotificationManagerCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.financehome.data.model.PortfolioHolding
 import com.example.financehome.data.model.PortfolioTrade
 import com.example.financehome.data.model.TradeAction
@@ -52,8 +60,8 @@ import com.example.financehome.data.model.TradeSource
 import com.example.financehome.data.repository.HoldingPerformance
 import com.example.financehome.data.repository.PortfolioSummary
 import com.example.financehome.ui.dashboard.formatTimestamp
-import com.example.financehome.ui.theme.ColorExpense
-import com.example.financehome.ui.theme.ColorIncome
+import com.example.financehome.ui.theme.financeColors
+import com.example.financehome.ui.theme.tabularFigures
 import java.text.NumberFormat
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -71,13 +79,13 @@ fun OpportunityScreen(
 ) {
     // Subscribes to the ViewModel's StateFlow so the screen redraws automatically when data changes.
     val uiState by viewModel.uiState.collectAsState()
-    // `remember { mutableIntStateOf(0) }` keeps temporary UI state (which tab is open, which dialog is open)
-    // across screen redraws while staying on this screen.
-    var selectedTabIndex by remember { mutableIntStateOf(0) }
-    val tabTitles = listOf("Real Portfolio", "Fake Portfolio ('What If')", "Projections")
+    // Saveable tab index preserves the selected tab across configuration changes.
+    var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    val tabTitles = listOf("Portfolio", "What-If", "Projections")
 
     var showAddTradeDialog by remember { mutableStateOf(false) }
     var showSetHoldingDialog by remember { mutableStateOf(false) }
+    var editingHolding by remember { mutableStateOf<PortfolioHolding?>(null) }
 
     val portfolioHoldings = uiState.portfolioHoldings
     val portfolioSummary = uiState.portfolioSummary
@@ -130,7 +138,14 @@ fun OpportunityScreen(
                     Tab(
                         selected = selectedTabIndex == index,
                         onClick = { selectedTabIndex = index },
-                        text = { Text(title, fontWeight = FontWeight.SemiBold, maxLines = 1) }
+                        text = {
+                            Text(
+                                text = title,
+                                fontWeight = FontWeight.SemiBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
                     )
                 }
             }
@@ -204,10 +219,18 @@ fun OpportunityScreen(
                     holdings = portfolioHoldings,
                     trades = portfolioTrades,
                     isRefreshing = isRefreshingPortfolio,
+                    isFidelityPackageMonitored = uiState.isFidelityPackageMonitored,
                     currencyFormat = currencyFormat,
                     onRefresh = { viewModel.onEvent(OpportunityUiEvent.RefreshPortfolioPrices()) },
                     onAddTrade = { showAddTradeDialog = true },
-                    onSetHolding = { showSetHoldingDialog = true },
+                    onSetHolding = {
+                        editingHolding = null
+                        showSetHoldingDialog = true
+                    },
+                    onEditHolding = { holding ->
+                        editingHolding = holding
+                        showSetHoldingDialog = true
+                    },
                     onDeleteHolding = { viewModel.onEvent(OpportunityUiEvent.DeleteHolding(it)) },
                     onDeleteTrade = { viewModel.onEvent(OpportunityUiEvent.DeleteTrade(it)) }
                 )
@@ -319,11 +342,16 @@ fun OpportunityScreen(
 
     if (showSetHoldingDialog) {
         SetHoldingDialog(
+            initialHolding = editingHolding,
             currencyFormat = currencyFormat,
-            onDismiss = { showSetHoldingDialog = false },
+            onDismiss = {
+                showSetHoldingDialog = false
+                editingHolding = null
+            },
             onConfirm = { ticker, shares, avgCost ->
                 viewModel.onEvent(OpportunityUiEvent.SetManualHolding(ticker, shares, avgCost))
                 showSetHoldingDialog = false
+                editingHolding = null
             }
         )
     }
@@ -341,14 +369,34 @@ fun RealPortfolioTab(
     holdings: List<HoldingPerformance>,
     trades: List<PortfolioTrade>,
     isRefreshing: Boolean,
+    isFidelityPackageMonitored: Boolean = true,
     currencyFormat: NumberFormat,
     onRefresh: () -> Unit,
     onAddTrade: () -> Unit,
     onSetHolding: () -> Unit,
+    onEditHolding: (PortfolioHolding) -> Unit = {},
     onDeleteHolding: (PortfolioHolding) -> Unit,
     onDeleteTrade: (PortfolioTrade) -> Unit
 ) {
+    val semColors = MaterialTheme.financeColors
     val isPositive = summary.totalGainLoss >= 0.0
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    // Check Notification Access live and refresh whenever the user returns from Android Settings.
+    var hasNotificationAccess by remember {
+        mutableStateOf(NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                hasNotificationAccess =
+                    NotificationManagerCompat.getEnabledListenerPackages(context).contains(context.packageName)
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
 
     // `LazyColumn` is a scrollable vertical list that only draws cards currently visible on screen.
     LazyColumn(
@@ -358,13 +406,41 @@ fun RealPortfolioTab(
         contentPadding = PaddingValues(top = 16.dp, bottom = 80.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp)
     ) {
-        // Fidelity Integration Banner
+        // Fidelity Integration Status Banner (reflects Android listener permission + Fidelity package filter).
         item {
+            val statusReady = hasNotificationAccess && isFidelityPackageMonitored
+            val bannerContainer = when {
+                !hasNotificationAccess -> MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.55f)
+                !isFidelityPackageMonitored -> semColors.warning.copy(alpha = 0.16f)
+                else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
+            }
+            val bannerIcon = when {
+                !hasNotificationAccess -> Icons.Default.NotificationsOff
+                !isFidelityPackageMonitored -> Icons.Default.NotificationsPaused
+                else -> Icons.Default.NotificationsActive
+            }
+            val bannerIconTint = when {
+                !hasNotificationAccess -> MaterialTheme.colorScheme.error
+                !isFidelityPackageMonitored -> semColors.warning
+                else -> semColors.income
+            }
+            val bannerTitle = when {
+                !hasNotificationAccess -> "Notification Access Off"
+                !isFidelityPackageMonitored -> "Fidelity Filter Disabled"
+                else -> "Fidelity Auto-Sync Ready"
+            }
+            val bannerBody = when {
+                !hasNotificationAccess ->
+                    "Enable Android Notification Access so Fidelity trade confirmations automatically sync into your portfolio."
+                !isFidelityPackageMonitored ->
+                    "Notification Access is on, but Fidelity (com.fidelity.android) is disabled in Settings > Monitored Apps & SMS Rules."
+                else ->
+                    "Stock purchases & sales received via Fidelity notifications are automatically parsed and recorded into your portfolio."
+            }
+
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.4f)
-                ),
+                colors = CardDefaults.cardColors(containerColor = bannerContainer),
                 shape = RoundedCornerShape(12.dp)
             ) {
                 Row(
@@ -375,22 +451,32 @@ fun RealPortfolioTab(
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Icon(
-                        Icons.Default.NotificationsActive,
+                        bannerIcon,
                         contentDescription = null,
-                        tint = MaterialTheme.colorScheme.primary,
+                        tint = bannerIconTint,
                         modifier = Modifier.size(24.dp)
                     )
                     Column(modifier = Modifier.weight(1f)) {
                         Text(
-                            text = "Fidelity Auto-Sync Active",
+                            text = bannerTitle,
                             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
                             color = MaterialTheme.colorScheme.onSurface
                         )
                         Text(
-                            text = "Stock purchases & sales received via Fidelity notifications are automatically parsed and recorded into your portfolio.",
+                            text = bannerBody,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
+                    }
+                    if (!hasNotificationAccess) {
+                        Button(
+                            onClick = {
+                                context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                            },
+                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            Text("Enable")
+                        }
                     }
                 }
             }
@@ -459,7 +545,7 @@ fun RealPortfolioTab(
                         style = MaterialTheme.typography.headlineLarge.copy(
                             fontWeight = FontWeight.ExtraBold,
                             letterSpacing = (-0.5).sp
-                        )
+                        ).tabularFigures()
                     )
 
                     Divider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -476,7 +562,7 @@ fun RealPortfolioTab(
                             )
                             Text(
                                 text = currencyFormat.format(summary.totalCostBasis),
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabularFigures()
                             )
                         }
 
@@ -491,8 +577,8 @@ fun RealPortfolioTab(
                                 text = "$sign${currencyFormat.format(summary.totalGainLoss)} (${String.format(Locale.US, "%+.2f", summary.totalGainLossPercent)}%)",
                                 style = MaterialTheme.typography.titleSmall.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isPositive) ColorIncome else ColorExpense
-                                )
+                                    color = if (isPositive) semColors.income else semColors.expense
+                                ).tabularFigures()
                             )
                         }
                     }
@@ -588,6 +674,7 @@ fun RealPortfolioTab(
                 PortfolioHoldingCard(
                     perf = item,
                     currencyFormat = currencyFormat,
+                    onEdit = { onEditHolding(item.holding) },
                     onDelete = { onDeleteHolding(item.holding) }
                 )
             }
@@ -617,14 +704,16 @@ fun RealPortfolioTab(
 /**
  * Card for a single real stock/ETF position (`perf`).
  * Shows ticker, share count, current market value, gain/loss ($ and %), plus a bottom row
- * comparing Current Price, Average Cost Basis, and Total Invested. Includes a delete confirmation popup.
+ * comparing Current Price, Average Cost Basis, and Total Invested. Tapping opens the edit dialog.
  */
 @Composable
 fun PortfolioHoldingCard(
     perf: HoldingPerformance,
     currencyFormat: NumberFormat,
+    onEdit: () -> Unit = {},
     onDelete: () -> Unit
 ) {
+    val semColors = MaterialTheme.financeColors
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val isGain = perf.totalGainLoss >= 0.0
     // Format whole share counts cleanly (e.g. "2" instead of "2.0000"), while keeping fractional shares up to 4 decimals.
@@ -635,6 +724,7 @@ fun PortfolioHoldingCard(
     }
 
     Card(
+        onClick = onEdit,
         modifier = Modifier.fillMaxWidth(),
         shape = RoundedCornerShape(14.dp),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface)
@@ -680,21 +770,33 @@ fun PortfolioHoldingCard(
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
                             text = currencyFormat.format(perf.currentMarketValue),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold)
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold).tabularFigures()
                         )
                         val sign = if (isGain) "+" else ""
                         Text(
                             text = "$sign${currencyFormat.format(perf.totalGainLoss)} (${String.format(Locale.US, "%+.2f", perf.totalGainLossPercent)}%)",
                             style = MaterialTheme.typography.labelSmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = if (isGain) ColorIncome else ColorExpense
-                            )
+                                color = if (isGain) semColors.income else semColors.expense
+                            ).tabularFigures()
+                        )
+                    }
+
+                    IconButton(
+                        onClick = onEdit,
+                        modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                    ) {
+                        Icon(
+                            Icons.Default.Edit,
+                            contentDescription = "Edit ${perf.holding.ticker}",
+                            tint = MaterialTheme.colorScheme.outline,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
 
                     IconButton(
                         onClick = { showDeleteConfirm = true },
-                        modifier = Modifier.size(32.dp)
+                        modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                     ) {
                         Icon(
                             Icons.Default.Delete,
@@ -720,7 +822,7 @@ fun PortfolioHoldingCard(
                     )
                     Text(
                         text = currencyFormat.format(perf.currentPrice),
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold).tabularFigures()
                     )
                 }
 
@@ -732,7 +834,7 @@ fun PortfolioHoldingCard(
                     )
                     Text(
                         text = currencyFormat.format(perf.holding.averageBuyPrice),
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold).tabularFigures()
                     )
                 }
 
@@ -744,7 +846,7 @@ fun PortfolioHoldingCard(
                     )
                     Text(
                         text = currencyFormat.format(perf.holding.totalCostBasis),
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold)
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold).tabularFigures()
                     )
                 }
             }
@@ -786,6 +888,7 @@ fun PortfolioTradeItem(
     currencyFormat: NumberFormat,
     onDelete: () -> Unit
 ) {
+    val semColors = MaterialTheme.financeColors
     var showDeleteConfirm by remember { mutableStateOf(false) }
     val isBuy = trade.action == TradeAction.BUY
     val sharesStr = if (trade.shares % 1.0 == 0.0) {
@@ -813,13 +916,13 @@ fun PortfolioTradeItem(
                 Box(
                     modifier = Modifier
                         .clip(RoundedCornerShape(6.dp))
-                        .background(if (isBuy) ColorIncome.copy(alpha = 0.15f) else ColorExpense.copy(alpha = 0.15f))
+                        .background(if (isBuy) semColors.income.copy(alpha = 0.15f) else semColors.expense.copy(alpha = 0.15f))
                         .padding(horizontal = 8.dp, vertical = 4.dp)
                 ) {
                     Text(
                         text = trade.action.name,
                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                        color = if (isBuy) ColorIncome else ColorExpense
+                        color = if (isBuy) semColors.income else semColors.expense
                     )
                 }
 
@@ -834,7 +937,7 @@ fun PortfolioTradeItem(
                         )
                         Text(
                             text = "$sharesStr @ ${currencyFormat.format(trade.pricePerShare)}",
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.tabularFigures(),
                             color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
@@ -867,11 +970,11 @@ fun PortfolioTradeItem(
             ) {
                 Text(
                     text = currencyFormat.format(trade.totalAmount),
-                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold).tabularFigures()
                 )
                 IconButton(
                     onClick = { showDeleteConfirm = true },
-                    modifier = Modifier.size(28.dp)
+                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                 ) {
                     Icon(
                         Icons.Default.Close,
@@ -919,6 +1022,7 @@ fun AddTradeDialog(
     onDismiss: () -> Unit,
     onConfirm: (ticker: String, action: TradeAction, shares: Double, price: Double, notes: String?) -> Unit
 ) {
+    val semColors = MaterialTheme.financeColors
     var ticker by remember { mutableStateOf("") }
     var action by remember { mutableStateOf(TradeAction.BUY) }
     var sharesText by remember { mutableStateOf("") }
@@ -948,8 +1052,8 @@ fun AddTradeDialog(
                         label = { Text("BUY") },
                         modifier = Modifier.weight(1f),
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = ColorIncome.copy(alpha = 0.2f),
-                            selectedLabelColor = ColorIncome
+                            selectedContainerColor = semColors.income.copy(alpha = 0.2f),
+                            selectedLabelColor = semColors.income
                         )
                     )
                     FilterChip(
@@ -958,8 +1062,8 @@ fun AddTradeDialog(
                         label = { Text("SELL") },
                         modifier = Modifier.weight(1f),
                         colors = FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = ColorExpense.copy(alpha = 0.2f),
-                            selectedLabelColor = ColorExpense
+                            selectedContainerColor = semColors.expense.copy(alpha = 0.2f),
+                            selectedLabelColor = semColors.expense
                         )
                     )
                 }
@@ -993,7 +1097,7 @@ fun AddTradeDialog(
                 if (total > 0.0) {
                     Text(
                         text = "Total Order Amount: ${currencyFormat.format(total)}",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold).tabularFigures(),
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -1029,17 +1133,29 @@ fun AddTradeDialog(
 
 /**
  * Modal popup dialog for directly setting or overwriting a holding's total shares and average cost basis
- * (useful when importing an existing brokerage balance without logging every past trade).
+ * (or editing an existing holding when `initialHolding` is provided).
  */
 @Composable
 fun SetHoldingDialog(
+    initialHolding: PortfolioHolding? = null,
     currencyFormat: NumberFormat,
     onDismiss: () -> Unit,
     onConfirm: (ticker: String, totalShares: Double, averageCost: Double) -> Unit
 ) {
-    var ticker by remember { mutableStateOf("") }
-    var sharesText by remember { mutableStateOf("") }
-    var avgCostText by remember { mutableStateOf("") }
+    var ticker by remember(initialHolding) { mutableStateOf(initialHolding?.ticker.orEmpty()) }
+    var sharesText by remember(initialHolding) {
+        mutableStateOf(
+            initialHolding?.totalShares?.let { sharesVal ->
+                if (sharesVal % 1.0 == 0.0) sharesVal.toLong().toString()
+                else String.format(Locale.US, "%.4f", sharesVal).trimEnd('0').trimEnd('.')
+            }.orEmpty()
+        )
+    }
+    var avgCostText by remember(initialHolding) {
+        mutableStateOf(
+            initialHolding?.averageBuyPrice?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
+        )
+    }
 
     val shares = sharesText.toDoubleOrNull()
     val avgCost = avgCostText.toDoubleOrNull()
@@ -1048,7 +1164,7 @@ fun SetHoldingDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Set Direct Position") },
+        title = { Text(if (initialHolding != null) "Edit ${initialHolding.ticker} Position" else "Set Direct Position") },
         text = {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -1064,6 +1180,7 @@ fun SetHoldingDialog(
                     value = ticker,
                     onValueChange = { ticker = it.uppercase().trim() },
                     label = { Text("Ticker (e.g. VOO, AAPL)") },
+                    enabled = initialHolding == null,
                     singleLine = true,
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -1089,7 +1206,7 @@ fun SetHoldingDialog(
                 if (totalInvested > 0.0) {
                     Text(
                         text = "Total Cost Basis: ${currencyFormat.format(totalInvested)}",
-                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold).tabularFigures(),
                         color = MaterialTheme.colorScheme.primary
                     )
                 }
@@ -1104,7 +1221,7 @@ fun SetHoldingDialog(
                 },
                 enabled = isValid
             ) {
-                Text("Set Position")
+                Text(if (initialHolding != null) "Save Position" else "Set Position")
             }
         },
         dismissButton = {
@@ -1132,6 +1249,7 @@ fun RealMarketTrackingTab(
     currencyFormat: NumberFormat,
     onRefresh: () -> Unit
 ) {
+    val semColors = MaterialTheme.financeColors
     val isPositive = totalGainLoss >= 0.0
     var showMonthlyView by remember { mutableStateOf(true) }
 
@@ -1149,8 +1267,8 @@ fun RealMarketTrackingTab(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(20.dp),
                 colors = CardDefaults.cardColors(
-                    containerColor = if (isPositive) ColorIncome.copy(alpha = 0.12f)
-                    else ColorExpense.copy(alpha = 0.12f)
+                    containerColor = if (isPositive) semColors.income.copy(alpha = 0.12f)
+                    else semColors.expense.copy(alpha = 0.12f)
                 )
             ) {
                 Column(
@@ -1186,7 +1304,7 @@ fun RealMarketTrackingTab(
                             }
                             Surface(
                                 shape = RoundedCornerShape(8.dp),
-                                color = if (isPositive) ColorIncome else ColorExpense
+                                color = if (isPositive) semColors.income else semColors.expense
                             ) {
                                 Text(
                                     text = (if (isPositive) "+" else "") +
@@ -1194,7 +1312,7 @@ fun RealMarketTrackingTab(
                                         if (totalSpent > 0.0) {
                                             String.format(Locale.US, " (%.1f%%)", (totalGainLoss / totalSpent) * 100.0)
                                         } else "",
-                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).tabularFigures(),
                                     color = Color.White,
                                     modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                                 )
@@ -1204,7 +1322,7 @@ fun RealMarketTrackingTab(
 
                     Text(
                         text = currencyFormat.format(totalPhantomValue),
-                        style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.ExtraBold)
+                        style = MaterialTheme.typography.displaySmall.copy(fontWeight = FontWeight.ExtraBold).tabularFigures()
                     )
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
@@ -1221,7 +1339,7 @@ fun RealMarketTrackingTab(
                             )
                             Text(
                                 text = currencyFormat.format(totalSpent),
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold).tabularFigures()
                             )
                         }
                         Column(horizontalAlignment = Alignment.End) {
@@ -1234,8 +1352,8 @@ fun RealMarketTrackingTab(
                                 text = (if (isPositive) "+" else "") + currencyFormat.format(totalGainLoss),
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = if (isPositive) ColorIncome else ColorExpense
-                                )
+                                    color = if (isPositive) semColors.income else semColors.expense
+                                ).tabularFigures()
                             )
                         }
                     }
@@ -1338,6 +1456,7 @@ fun MonthlyCohortCard(
     ticker: String,
     currencyFormat: NumberFormat
 ) {
+    val semColors = MaterialTheme.financeColors
     var isExpanded by remember { mutableStateOf(false) }
     val isPositive = cohort.gainLoss >= 0.0
 
@@ -1390,7 +1509,7 @@ fun MonthlyCohortCard(
 
                 Surface(
                     shape = RoundedCornerShape(8.dp),
-                    color = if (isPositive) ColorIncome.copy(alpha = 0.15f) else ColorExpense.copy(alpha = 0.15f)
+                    color = if (isPositive) semColors.income.copy(alpha = 0.15f) else semColors.expense.copy(alpha = 0.15f)
                 ) {
                     Text(
                         text = (if (isPositive) "+" else "") +
@@ -1398,8 +1517,8 @@ fun MonthlyCohortCard(
                                 String.format(Locale.US, " (%.1f%%)", cohort.gainLossPct),
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
-                            color = if (isPositive) ColorIncome else ColorExpense
-                        ),
+                            color = if (isPositive) semColors.income else semColors.expense
+                        ).tabularFigures(),
                         modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
                         maxLines = 1,
                         softWrap = false
@@ -1420,7 +1539,7 @@ fun MonthlyCohortCard(
                     )
                     Text(
                         text = currencyFormat.format(cohort.totalSpent),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold).tabularFigures()
                     )
                 }
 
@@ -1435,7 +1554,7 @@ fun MonthlyCohortCard(
                         style = MaterialTheme.typography.titleMedium.copy(
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.primary
-                        )
+                        ).tabularFigures()
                     )
                 }
             }
@@ -1468,7 +1587,7 @@ fun MonthlyCohortCard(
                         style = MaterialTheme.typography.labelSmall.copy(
                             fontWeight = FontWeight.Bold,
                             color = MaterialTheme.colorScheme.primary
-                        )
+                        ).tabularFigures()
                     )
                 }
             }
@@ -1532,6 +1651,7 @@ fun PhantomTransactionRow(
     item: PhantomInvestmentItem,
     currencyFormat: NumberFormat
 ) {
+    val semColors = MaterialTheme.financeColors
     val transaction = item.transaction
     val gainLoss = item.gainLoss ?: 0.0
     val isGain = gainLoss >= 0.0
@@ -1564,7 +1684,7 @@ fun PhantomTransactionRow(
                     )
                     Text(
                         text = "$dateFormatted • Spent ${currencyFormat.format(transaction.amount)}",
-                        style = MaterialTheme.typography.bodySmall,
+                        style = MaterialTheme.typography.bodySmall.tabularFigures(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -1578,7 +1698,7 @@ fun PhantomTransactionRow(
                     ) {
                         Text(
                             text = "Worth " + currencyFormat.format(item.phantomValue),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold).tabularFigures(),
                             maxLines = 1,
                             softWrap = false,
                             textAlign = TextAlign.End
@@ -1589,8 +1709,8 @@ fun PhantomTransactionRow(
                                     String.format(Locale.US, " (%.1f%%)", item.gainLossPct ?: 0.0),
                             style = MaterialTheme.typography.bodySmall.copy(
                                 fontWeight = FontWeight.Bold,
-                                color = if (isGain) ColorIncome else ColorExpense
-                            ),
+                                color = if (isGain) semColors.income else semColors.expense
+                            ).tabularFigures(),
                             maxLines = 1,
                             softWrap = false,
                             textAlign = TextAlign.End
@@ -1622,12 +1742,12 @@ fun PhantomTransactionRow(
                 ) {
                     Text(
                         text = "${item.ticker} on spend: ${currencyFormat.format(item.buyPrice)}",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.tabularFigures(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
                         text = "${item.ticker} now: ${currencyFormat.format(item.currentPrice)}",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.tabularFigures(),
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
@@ -1898,6 +2018,7 @@ fun LongTermProjectionsTab(
 
         // Projection cards for 5, 10, 20, 30 years
         items(projections) { proj ->
+            val semColors = MaterialTheme.financeColors
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -1931,8 +2052,8 @@ fun LongTermProjectionsTab(
                             text = currencyFormat.format(proj.totalProjectedValue),
                             style = MaterialTheme.typography.headlineSmall.copy(
                                 fontWeight = FontWeight.ExtraBold,
-                                color = ColorIncome
-                            )
+                                color = semColors.income
+                            ).tabularFigures()
                         )
                     }
 
@@ -1948,7 +2069,7 @@ fun LongTermProjectionsTab(
                             )
                             Text(
                                 text = currencyFormat.format(proj.portfolioFutureValue),
-                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold).tabularFigures(),
                                 color = MaterialTheme.colorScheme.primary
                             )
                         }
@@ -1966,7 +2087,7 @@ fun LongTermProjectionsTab(
                             )
                             Text(
                                 text = currencyFormat.format(proj.totalContributions),
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold).tabularFigures()
                             )
                         }
 
@@ -1980,8 +2101,8 @@ fun LongTermProjectionsTab(
                                 text = "+" + currencyFormat.format(proj.totalGain),
                                 style = MaterialTheme.typography.bodyMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = ColorIncome
-                                )
+                                    color = semColors.income
+                                ).tabularFigures()
                             )
                         }
                     }

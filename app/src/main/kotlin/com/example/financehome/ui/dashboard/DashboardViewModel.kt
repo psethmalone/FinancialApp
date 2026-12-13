@@ -149,6 +149,7 @@ class DashboardViewModel @Inject constructor(
     private var dismissedUpdateVersion: String? = null
     private var isCheckingUpdates: Boolean = false
     private var lastUpdateAttemptMillis: Long = 0L
+    private var updateDownloadJob: kotlinx.coroutines.Job? = null
 
     companion object {
         // Wait at least 15 minutes (in milliseconds) between automatic GitHub update checks.
@@ -519,6 +520,7 @@ class DashboardViewModel @Inject constructor(
                 estimatedRefundsIncome = selectedIncome.totalRefunds,
                 settledRefundsIncome = selectedIncome.settledRefunds,
                 pendingRefundsIncome = selectedIncome.pendingRefunds,
+                refundSourceLabels = selectedIncome.refundSourceLabels,
                 settledPaychecksIncome = selectedIncome.settledPaychecksIncome,
                 payCycles = selectedIncome.payCycles,
                 totalMonthlyBills = monthlyGlimpse.totalBills,
@@ -805,8 +807,17 @@ class DashboardViewModel @Inject constructor(
                 availableUpdate.value = null
             }
             DashboardUiEvent.CheckUpdatesIfDue -> checkUpdatesIfDueInternal(forceOnStartup = false)
-            is DashboardUiEvent.StartDownload -> viewModelScope.launch {
-                appUpdateRepo.downloadApk(event.downloadUrl).collect { state -> downloadState.value = state }
+            is DashboardUiEvent.StartDownload -> {
+                updateDownloadJob?.cancel()
+                updateDownloadJob = viewModelScope.launch {
+                    appUpdateRepo.downloadApk(event.downloadUrl).collect { state -> downloadState.value = state }
+                }
+            }
+            DashboardUiEvent.CancelUpdateDownload -> {
+                updateDownloadJob?.cancel()
+                updateDownloadJob = null
+                downloadState.value = DownloadState.Idle
+                appUpdateRepo.clearCachedApk()
             }
             // Transaction search, category chip toggle, editing, and travel reimbursement syncing
             is DashboardUiEvent.UpdateSearchQuery -> searchQuery.value = event.query
@@ -1052,6 +1063,12 @@ class DashboardViewModel @Inject constructor(
         viewModelScope.launch {
             billRepo.paycheckConfig.collect { pConfig ->
                 wageRepo.ensurePeriodRollover(pConfig)
+                com.example.financehome.data.repository.PaydayDepositSyncHelper.syncDuePaydayDeposits(
+                    billRepo = billRepo,
+                    wageRepo = wageRepo,
+                    travelRepo = travelRepo,
+                    transactionRepo = transactionRepo
+                )
             }
         }
     }
@@ -1143,7 +1160,8 @@ data class DashboardMonthlyOutlook(
     val basePaycheckBuffer: Double = 0.0,
     val safeToSpendAlertLevel: com.example.financehome.domain.SafeToSpendAlertLevel =
         com.example.financehome.domain.SafeToSpendAlertLevel.HEALTHY,
-    val daysUntilPay: Long = 0L
+    val daysUntilPay: Long = 0L,
+    val refundSourceLabels: List<String> = emptyList()
 )
 
 /** Summary of bills and debt minimums due between the current payday and the following payday. */

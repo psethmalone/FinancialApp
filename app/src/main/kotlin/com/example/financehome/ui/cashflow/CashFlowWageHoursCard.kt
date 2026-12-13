@@ -464,6 +464,7 @@ private fun WorkShiftClockPanel(
     onEditShift: () -> Unit
 ) {
     val status = ShiftStatus.fromString(activeShift?.status)
+    var showResetShiftConfirm by remember { mutableStateOf(false) }
     val timeFmt = remember { DateTimeFormatter.ofPattern("h:mm a", Locale.US) }
     fun fmtTs(millis: Long?): String = millis?.let {
         Instant.ofEpochMilli(it).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)
@@ -562,8 +563,8 @@ private fun WorkShiftClockPanel(
                 }
                 if (activeShift != null) {
                     IconButton(
-                        onClick = onResetActiveShift,
-                        modifier = Modifier.size(36.dp)
+                        onClick = { showResetShiftConfirm = true },
+                        modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.RestartAlt,
@@ -574,6 +575,33 @@ private fun WorkShiftClockPanel(
                 }
             }
         }
+    }
+
+    // Confirmation dialog before discarding an active, in-progress time-clock shift.
+    if (showResetShiftConfirm) {
+        AlertDialog(
+            onDismissRequest = { showResetShiftConfirm = false },
+            title = { Text("Reset Active Shift?") },
+            text = {
+                Text("Discard your current in-progress time clock shift? This cannot be undone.")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showResetShiftConfirm = false
+                        onResetActiveShift()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Reset Shift")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showResetShiftConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 }
 

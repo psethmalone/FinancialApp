@@ -44,6 +44,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -53,6 +54,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -80,6 +82,7 @@ import com.example.financehome.domain.WageEstimate
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
+import com.example.financehome.ui.theme.financeColors
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.YearMonth
@@ -116,10 +119,10 @@ fun CashFlowCalendarCard(
     onToggleObligationPaid: (UpcomingObligationItem) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Tracks which month is currently visible, which day number is tapped,
+    // Tracks which month is currently visible, which day number is tapped (saved across rotations),
     // and which upcoming paycheck sheet (if any) is open.
     var displayedMonth by remember { mutableStateOf(YearMonth.now()) }
-    var selectedDay by remember { mutableStateOf<Int?>(LocalDate.now().dayOfMonth) }
+    var selectedDay by rememberSaveable { mutableStateOf<Int?>(LocalDate.now().dayOfMonth) }
     var selectedSchedulePeriodIdx by remember { mutableStateOf<Int?>(null) }
 
     // Index occurrences by (billId, dueDateEpochDay) for fast lookup while drawing each day cell.
@@ -181,20 +184,27 @@ fun CashFlowCalendarCard(
                 horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                IconButton(onClick = {
-                    val prev = displayedMonth.minusMonths(1)
-                    displayedMonth = prev
-                    selectedDay = selectedDay?.coerceAtMost(prev.lengthOfMonth())
-                }) {
+                // Previous month button (40dp min touch target) resets day selection cleanly.
+                IconButton(
+                    onClick = {
+                        val prev = displayedMonth.minusMonths(1)
+                        displayedMonth = prev
+                        selectedDay = if (prev == YearMonth.now()) LocalDate.now().dayOfMonth else null
+                    },
+                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                ) {
                     Icon(Icons.Default.ChevronLeft, contentDescription = "Previous Month")
                 }
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f, fill = false)
                 ) {
                     Text(
                         text = displayedMonth.format(monthHeaderFormatter),
-                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     // Clickable countdown pill showing months remaining until the next 3-paycheck (or 5-paycheck) month.
                     if (threeCheckCountdown != null) {
@@ -207,27 +217,56 @@ fun CashFlowCalendarCard(
                             shape = RoundedCornerShape(10.dp),
                             color = pillBg,
                             border = BorderStroke(1.dp, pillFg.copy(alpha = 0.35f)),
-                            modifier = Modifier.semantics {
-                                contentDescription = "${threeCheckCountdown.monthsRemaining} months until $checkTypeLabel month"
+                            modifier = Modifier
+                                .sizeIn(minWidth = 36.dp, minHeight = 28.dp)
+                                .semantics {
+                                    contentDescription = "${threeCheckCountdown.monthsRemaining} months until $checkTypeLabel month"
+                                }
+                        ) {
+                            Box(
+                                contentAlignment = Alignment.Center,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                            ) {
+                                Text(
+                                    text = "${threeCheckCountdown.monthsRemaining}",
+                                    style = MaterialTheme.typography.labelMedium.copy(
+                                        fontWeight = FontWeight.ExtraBold,
+                                        fontFeatureSettings = "tnum"
+                                    ),
+                                    color = pillFg
+                                )
                             }
+                        }
+                    }
+                    // Compact "Today" pill shown whenever browsing a past or future month.
+                    if (displayedMonth != YearMonth.now()) {
+                        Surface(
+                            onClick = {
+                                displayedMonth = YearMonth.now()
+                                selectedDay = LocalDate.now().dayOfMonth
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
                         ) {
                             Text(
-                                text = "${threeCheckCountdown.monthsRemaining}",
-                                style = MaterialTheme.typography.labelMedium.copy(
-                                    fontWeight = FontWeight.ExtraBold,
-                                    fontFeatureSettings = "tnum"
-                                ),
-                                color = pillFg,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp)
+                                text = "Today",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                maxLines = 1,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
                     }
                 }
-                IconButton(onClick = {
-                    val next = displayedMonth.plusMonths(1)
-                    displayedMonth = next
-                    selectedDay = selectedDay?.coerceAtMost(next.lengthOfMonth())
-                }) {
+                // Next month button (40dp min touch target) resets day selection cleanly.
+                IconButton(
+                    onClick = {
+                        val next = displayedMonth.plusMonths(1)
+                        displayedMonth = next
+                        selectedDay = if (next == YearMonth.now()) LocalDate.now().dayOfMonth else null
+                    },
+                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                ) {
                     Icon(Icons.Default.ChevronRight, contentDescription = "Next Month")
                 }
             }
@@ -642,13 +681,17 @@ private fun ForwardPaycheckStrip(
     onSelectPeriod: (Int) -> Unit
 ) {
     val dtf = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+    val semColors = MaterialTheme.financeColors
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             text = "Upcoming Paychecks (Tap for Bills Sheet)",
             style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
         )
+        // Horizontally scrollable strip so 3+ upcoming paycheck tiles never squish text on narrow screens.
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             breakdown.upcomingPayPeriods.forEach { period ->
@@ -659,8 +702,8 @@ private fun ForwardPaycheckStrip(
                     } else period.safeToSpend.coerceAtLeast(0.0)
                 }
                 val safeColor = when {
-                    period.unfundedDeficit < -0.001 -> ColorExpense
-                    displaySafe > 0.001 -> ColorIncome
+                    period.unfundedDeficit < -0.001 -> semColors.expense
+                    displaySafe > 0.001 -> semColors.income
                     else -> MaterialTheme.colorScheme.primary
                 }
                 Surface(
@@ -669,7 +712,7 @@ private fun ForwardPaycheckStrip(
                     else MaterialTheme.colorScheme.surface,
                     border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f)),
                     modifier = Modifier
-                        .weight(1f)
+                        .widthIn(min = 114.dp)
                         .clip(RoundedCornerShape(10.dp))
                         .clickable { onSelectPeriod(period.periodIndex) }
                 ) {
@@ -677,15 +720,37 @@ private fun ForwardPaycheckStrip(
                         Text(
                             text = if (period.isCurrentPeriod) "Next" else "Pay #${period.periodIndex}",
                             style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                            color = if (period.isCurrentPeriod) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                            color = if (period.isCurrentPeriod) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
-                        Text(period.payDate.format(dtf), style = MaterialTheme.typography.bodySmall, fontWeight = FontWeight.SemiBold)
-                        Text("${currencyFormat.format(period.totalObligations)} due", style = MaterialTheme.typography.labelSmall, color = ColorExpense)
-                        Text("${currencyFormat.format(displaySafe)} safe", style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold), color = safeColor)
+                        Text(
+                            text = period.payDate.format(dtf),
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${currencyFormat.format(period.totalObligations)} due",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = semColors.expense,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${currencyFormat.format(displaySafe)} safe",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = safeColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
                         Text(
                             text = "${period.obligations.size} bills ›",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }

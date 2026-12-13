@@ -61,7 +61,8 @@ fun DonutPieChart(
     slices: List<CategorySlice>,
     totalAmount: Double,
     currencyFormat: NumberFormat,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onViewCategoryTransactions: ((String) -> Unit)? = null
 ) {
     // Remembers whichever slice the user tapped so we can highlight it and display it in the center.
     var selectedSlice by remember { mutableStateOf<CategorySlice?>(null) }
@@ -306,7 +307,20 @@ fun DonutPieChart(
                 }
             }
 
-            Spacer(modifier = Modifier.height(14.dp))
+            val activeSlice = selectedSlice
+            if (activeSlice != null && activeSlice.category != "Other" && onViewCategoryTransactions != null) {
+                TextButton(
+                    onClick = { onViewCategoryTransactions(activeSlice.category) },
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 2.dp)
+                ) {
+                    Text(
+                        text = "View ${activeSlice.category} Transactions ›",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
 
             // Category Legend List with non-colliding weights and tabular numerals
             Column(

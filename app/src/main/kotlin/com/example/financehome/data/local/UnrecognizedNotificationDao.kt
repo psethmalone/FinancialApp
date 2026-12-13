@@ -67,6 +67,10 @@ interface UnrecognizedNotificationDao {
     @Query("UPDATE unrecognized_notifications SET isResolved = 1 WHERE id = :id")
     suspend fun markResolved(id: String)
 
+    /** Marks all pending (`isResolved = 0`) alerts as handled (`isResolved = 1`) at once. */
+    @Query("UPDATE unrecognized_notifications SET isResolved = 1 WHERE isResolved = 0")
+    suspend fun markAllResolved()
+
     /** Permanently deletes a single alert matching [id]. */
     @Query("DELETE FROM unrecognized_notifications WHERE id = :id")
     suspend fun delete(id: String)

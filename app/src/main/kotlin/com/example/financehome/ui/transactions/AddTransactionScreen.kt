@@ -20,9 +20,11 @@
 package com.example.financehome.ui.transactions
 
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -37,13 +39,17 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -57,9 +63,13 @@ import com.example.financehome.data.model.ReceiptItemCategory
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.domain.ObligationType
 import com.example.financehome.service.ParsedReceipt
+import com.example.financehome.util.DateTimeUtils
 import kotlinx.coroutines.launch
 import java.io.File
 import java.text.NumberFormat
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import java.util.UUID
 
@@ -95,7 +105,8 @@ fun AddTransactionScreen(
         isReimbursable: Boolean,
         tripName: String,
         yardNumber: String?,
-        feeAmount: Double
+        feeAmount: Double,
+        timestampMillis: Long?
     ) -> Unit,
     bills: List<Bill> = emptyList(),
     debts: List<Debt> = emptyList(),
@@ -111,11 +122,11 @@ fun AddTransactionScreen(
     onScanReceipt: (suspend (String) -> ParsedReceipt)? = null,
     modifier: Modifier = Modifier
 ) {
-    // `remember { mutableStateOf(...) }` keeps what the user typed in memory while the screen is open.
-    var amountText by remember { mutableStateOf("") }
-    var merchantText by remember { mutableStateOf("") }
-    var selectedType by remember { mutableStateOf(TransactionType.DEBIT) }
-    var selectedCategory by remember(initialIsReimbursable) {
+    // `rememberSaveable` keeps user inputs alive across screen rotations and camera activity switches.
+    var amountText by rememberSaveable { mutableStateOf("") }
+    var merchantText by rememberSaveable { mutableStateOf("") }
+    var selectedType by rememberSaveable { mutableStateOf(TransactionType.DEBIT) }
+    var selectedCategory by rememberSaveable(initialIsReimbursable) {
         mutableStateOf(
             if (initialIsReimbursable) {
                 PREDEFINED_CATEGORIES.firstOrNull { it.contains("Travel", ignoreCase = true) }
@@ -125,29 +136,42 @@ fun AddTransactionScreen(
             }
         )
     }
-    var notesText by remember { mutableStateOf("") }
-    var isDiscretionary by remember(initialIsReimbursable) { mutableStateOf(!initialIsReimbursable) }
-    var isReimbursable by remember(initialIsReimbursable) { mutableStateOf(initialIsReimbursable) }
-    var tripNameText by remember(initialTripName) { mutableStateOf(initialTripName) }
-    var yardNumberText by remember(initialYardNumber) { mutableStateOf(initialYardNumber) }
-    var noReceiptNeeded by remember { mutableStateOf(false) }
+    var notesText by rememberSaveable { mutableStateOf("") }
+    var isDiscretionary by rememberSaveable(initialIsReimbursable) { mutableStateOf(!initialIsReimbursable) }
+    var isReimbursable by rememberSaveable(initialIsReimbursable) { mutableStateOf(initialIsReimbursable) }
+    var tripNameText by rememberSaveable(initialTripName) { mutableStateOf(initialTripName) }
+    var yardNumberText by rememberSaveable(initialYardNumber) { mutableStateOf(initialYardNumber) }
+    var noReceiptNeeded by rememberSaveable { mutableStateOf(false) }
+
+    // Transaction date stored as epoch days so users can log backdated expenses or income.
+    val todayEpochDay = remember { LocalDate.now().toEpochDay() }
+    val yesterdayEpochDay = todayEpochDay - 1
+    var selectedEpochDay by rememberSaveable { mutableStateOf(todayEpochDay) }
+    var showDatePicker by remember { mutableStateOf(false) }
 
     // Linked Obligation State
     var selectedLinkedType by remember { mutableStateOf<ObligationType?>(null) }
     var selectedLinkedBill by remember { mutableStateOf<Bill?>(null) }
     var selectedLinkedDebt by remember { mutableStateOf<Debt?>(null) }
-    var obligationFeeText by remember { mutableStateOf("") }
+    var obligationFeeText by rememberSaveable { mutableStateOf("") }
 
     // Receipt capture states
-    var pendingReceiptUri by remember { mutableStateOf<String?>(null) }
+    var pendingReceiptUri by rememberSaveable { mutableStateOf<String?>(null) }
     var pendingReceiptItems by remember { mutableStateOf<List<ReceiptItem>>(emptyList()) }
     var isScanning by remember { mutableStateOf(false) }
     var showZoomImage by remember { mutableStateOf(false) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
-    var tempCameraFileUri by remember { mutableStateOf<String?>(null) }
+    var tempCameraFileUri by rememberSaveable { mutableStateOf<String?>(null) }
 
+    // Collapsible secondary sections so primary entry fields stay clearly visible above the fold.
+    var showObligationSection by rememberSaveable { mutableStateOf(false) }
+    var showTravelSection by rememberSaveable(initialIsReimbursable) { mutableStateOf(initialIsReimbursable) }
+    var showNotesSection by rememberSaveable { mutableStateOf(false) }
+
+    val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
-    val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)
+    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
+    val customDateFormatter = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
 
     // Sends the captured/picked photo to ML Kit OCR in the background and pre-fills merchant, total, category, and line items.
     fun processReceipt(uriStr: String) {
@@ -218,12 +242,16 @@ fun AddTransactionScreen(
         }
     }
 
-    // Creates a temp file URI and opens the camera app.
+    // Creates a temp file URI and opens the camera app, showing a helpful toast if no camera app exists.
     fun launchCamera() {
         if (onCreateCaptureUri != null) {
             val (file, contentUri) = onCreateCaptureUri()
             tempCameraFileUri = Uri.fromFile(file).toString()
-            cameraLauncher.launch(contentUri)
+            try {
+                cameraLauncher.launch(contentUri)
+            } catch (_: Exception) {
+                Toast.makeText(context, "No camera app available on this device", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -239,16 +267,25 @@ fun AddTransactionScreen(
             (amountText.toDoubleOrNull() ?: 0.0) > 0.0 &&
             merchantText.isNotBlank()
 
-    // Packages all form fields, sends them to the caller (`TransactionsViewModel`), and closes this screen.
+    // Packages all form fields (including the chosen transaction date), sends them to `TransactionsViewModel`, and closes.
     fun submitTransaction() {
         val amount = amountText.toDoubleOrNull() ?: return
+        val transactionTimestampMillis = if (selectedEpochDay == todayEpochDay) {
+            System.currentTimeMillis()
+        } else {
+            LocalDate.ofEpochDay(selectedEpochDay)
+                .atTime(12, 0)
+                .atZone(ZoneId.systemDefault())
+                .toInstant()
+                .toEpochMilli()
+        }
         onSaveTransaction(
             amount,
             merchantText,
             selectedCategory,
             selectedType,
             notesText,
-            isDiscretionary && !isReimbursable,
+            isDiscretionary && !isReimbursable && selectedType == TransactionType.DEBIT,
             pendingReceiptUri,
             pendingReceiptItems,
             noReceiptNeeded,
@@ -261,7 +298,8 @@ fun AddTransactionScreen(
                 maxOf(0.0, obligationFeeText.toDoubleOrNull() ?: 0.0)
             } else {
                 0.0
-            }
+            },
+            transactionTimestampMillis
         )
         onDismiss()
     }
@@ -298,15 +336,20 @@ fun AddTransactionScreen(
                 .padding(innerPadding)
                 .verticalScroll(rememberScrollState())
                 .padding(20.dp),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Transaction Type Toggle (Debit vs Credit)
+            // 1. Transaction Type Toggle (Expense vs Income)
             SingleChoiceSegmentedButtonRow(modifier = Modifier.fillMaxWidth()) {
                 SegmentedButton(
                     selected = selectedType == TransactionType.DEBIT,
                     onClick = {
                         selectedType = TransactionType.DEBIT
-                        isDiscretionary = true
+                        if (selectedCategory.equals("Income", ignoreCase = true)) {
+                            selectedCategory = PREDEFINED_CATEGORIES.first()
+                        }
+                        if (!isReimbursable) {
+                            isDiscretionary = true
+                        }
                     },
                     shape = SegmentedButtonDefaults.itemShape(index = 0, count = 2)
                 ) {
@@ -317,6 +360,12 @@ fun AddTransactionScreen(
                     onClick = {
                         selectedType = TransactionType.CREDIT
                         isDiscretionary = false
+                        isReimbursable = false
+                        if (selectedCategory.equals("Food & Dining", ignoreCase = true) ||
+                            selectedCategory.equals("Uncategorized", ignoreCase = true)
+                        ) {
+                            selectedCategory = "Income"
+                        }
                         pendingReceiptUri = null
                         pendingReceiptItems = emptyList()
                     },
@@ -326,7 +375,203 @@ fun AddTransactionScreen(
                 }
             }
 
-            // Receipt Capture / OCR Section (for Expenses)
+            // 2. Amount & Merchant Inputs (primary fields above the fold)
+            OutlinedTextField(
+                value = amountText,
+                onValueChange = { input ->
+                    if (input.isEmpty() || input.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
+                        amountText = input
+                    }
+                },
+                label = { Text("Amount") },
+                prefix = { Text("$") },
+                placeholder = { Text("0.00") },
+                keyboardOptions = KeyboardOptions(
+                    keyboardType = KeyboardType.Decimal,
+                    imeAction = ImeAction.Next
+                ),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            OutlinedTextField(
+                value = merchantText,
+                onValueChange = { merchantText = it },
+                label = { Text(if (selectedType == TransactionType.CREDIT) "Source / Payor" else "Merchant / Payee") },
+                placeholder = {
+                    Text(
+                        if (selectedType == TransactionType.CREDIT) "e.g. Payroll, Direct Deposit, Refund"
+                        else "e.g. McDonald's, Starbucks, Kroger, Shell"
+                    )
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                singleLine = true,
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            // 3. Transaction Date (Today, Yesterday, or Pick Date...)
+            val isCustomDate = selectedEpochDay != todayEpochDay && selectedEpochDay != yesterdayEpochDay
+            val customDateLabel = if (isCustomDate) {
+                LocalDate.ofEpochDay(selectedEpochDay).format(customDateFormatter)
+            } else {
+                "Pick Date..."
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Transaction Date",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    FilterChip(
+                        selected = selectedEpochDay == todayEpochDay,
+                        onClick = { selectedEpochDay = todayEpochDay },
+                        label = { Text("Today", maxLines = 1, softWrap = false) }
+                    )
+                    FilterChip(
+                        selected = selectedEpochDay == yesterdayEpochDay,
+                        onClick = { selectedEpochDay = yesterdayEpochDay },
+                        label = { Text("Yesterday", maxLines = 1, softWrap = false) }
+                    )
+                    FilterChip(
+                        selected = isCustomDate,
+                        onClick = { showDatePicker = true },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.CalendarToday,
+                                contentDescription = null,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        },
+                        label = {
+                            Text(
+                                text = customDateLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    )
+                }
+            }
+
+            // 4. Category Chips & Need (Essential) / Want (Discretionary) Toggle
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Category",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                )
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(availableCategories) { cat ->
+                        FilterChip(
+                            selected = selectedCategory == cat,
+                            onClick = { selectedCategory = cat },
+                            label = { Text(cat) }
+                        )
+                    }
+                    if (onAddCustomCategory != null) {
+                        item {
+                            AssistChip(
+                                onClick = { showAddCategoryDialog = true },
+                                label = { Text("+ Custom") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Add Custom Category",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (showAddCategoryDialog && onAddCustomCategory != null) {
+                AddCustomCategoryDialog(
+                    existingCategoryNames = availableCategories,
+                    onDismiss = { showAddCategoryDialog = false },
+                    onConfirm = { name, icon, defaultDisc ->
+                        onAddCustomCategory(name, icon, defaultDisc)
+                        selectedCategory = name
+                        if (!isReimbursable && selectedType == TransactionType.DEBIT) {
+                            isDiscretionary = defaultDisc
+                        }
+                        showAddCategoryDialog = false
+                    }
+                )
+            }
+
+            if (selectedType == TransactionType.DEBIT) {
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                    )
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Text(
+                            text = "Spending Type",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                        )
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            FilterChip(
+                                selected = !isDiscretionary || isReimbursable,
+                                onClick = { isDiscretionary = false },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Verified,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text("Need (Essential)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.weight(1f)
+                            )
+                            FilterChip(
+                                selected = isDiscretionary && !isReimbursable,
+                                onClick = {
+                                    isDiscretionary = true
+                                    isReimbursable = false
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.ShoppingBag,
+                                        contentDescription = null,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                },
+                                label = { Text("Want (Discretionary)", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                        Text(
+                            text = if (isReimbursable) {
+                                "Work-reimbursable expenses are excluded from personal discretionary spending."
+                            } else if (isDiscretionary) {
+                                "Optional spending tracked in 'What if I invested'."
+                            } else {
+                                "Essential living cost, bill, or obligation."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // 5. Receipt Photo & OCR Card (for Expenses)
             if (selectedType == TransactionType.DEBIT && onScanReceipt != null) {
                 if (isScanning) {
                     Card(
@@ -423,7 +668,7 @@ fun AddTransactionScreen(
                                     }
                                 }
                                 Text(
-                                    text = "Amounts & merchant pre-filled below",
+                                    text = "Amounts & merchant pre-filled above",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -497,45 +742,28 @@ fun AddTransactionScreen(
                                     Text("Gallery", style = MaterialTheme.typography.labelMedium)
                                 }
                             }
-                        }
-                    }
-
-                    // No Receipt Needed Switch
-                    Card(
-                        shape = RoundedCornerShape(14.dp),
-                        colors = CardDefaults.cardColors(
-                            containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                        )
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.SpaceBetween
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
                                 Text(
                                     text = "No Receipt Needed",
-                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
                                 )
-                                Text(
-                                    text = "Mark as not requiring a receipt (won't appear in Missing Receipts).",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                Switch(
+                                    checked = noReceiptNeeded,
+                                    onCheckedChange = { noReceiptNeeded = it }
                                 )
                             }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Switch(
-                                checked = noReceiptNeeded,
-                                onCheckedChange = { noReceiptNeeded = it }
-                            )
                         }
                     }
                 }
             }
 
-            // Tag to Bill or Debt (Optional) Card
+            // 6A. Collapsible Link to Bill or Debt (Optional)
+            val obligationExpanded = showObligationSection || selectedLinkedBill != null || selectedLinkedDebt != null
             Card(
                 shape = RoundedCornerShape(14.dp),
                 colors = CardDefaults.cardColors(
@@ -549,277 +777,189 @@ fun AddTransactionScreen(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        Text("🏷️", fontSize = 18.sp)
-                        Column {
-                            Text(
-                                text = "Tag to Bill or Debt (Optional)",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                            )
-                            Text(
-                                text = "Auto-updates bill/debt balance and marks as paid.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    // Obligation type selector: None, Bill, Debt
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        FilterChip(
-                            selected = selectedLinkedType == null,
-                            onClick = {
-                                selectedLinkedType = null
-                                selectedLinkedBill = null
-                                selectedLinkedDebt = null
-                            },
-                            label = { Text("None", maxLines = 1, softWrap = false) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = selectedLinkedType == ObligationType.BILL,
-                            onClick = {
-                                selectedLinkedType = ObligationType.BILL
-                                selectedLinkedDebt = null
-                            },
-                            label = { Text("Bill", maxLines = 1, softWrap = false) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        FilterChip(
-                            selected = selectedLinkedType == ObligationType.DEBT,
-                            onClick = {
-                                selectedLinkedType = ObligationType.DEBT
-                                selectedLinkedBill = null
-                            },
-                            label = { Text("Debt", maxLines = 1, softWrap = false) },
-                            modifier = Modifier.weight(1f)
-                        )
-                    }
-
-                    if (selectedLinkedType == ObligationType.BILL) {
-                        if (bills.isEmpty()) {
-                            Text(
-                                "No bills registered.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            Text(
-                                "Select Bill:",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                items(bills) { bill ->
-                                    val isSelected = selectedLinkedBill?.id == bill.id
-                                    FilterChip(
-                                        selected = isSelected,
-                                        onClick = {
-                                            if (isSelected) {
-                                                selectedLinkedBill = null
-                                            } else {
-                                                selectedLinkedBill = bill
-                                                if (merchantText.isBlank()) merchantText = bill.name
-                                                if (amountText.isBlank()) amountText = String.format(Locale.US, "%.2f", bill.amount)
-                                                selectedCategory = bill.category
-                                                isDiscretionary = false
-                                                noReceiptNeeded = true
-                                            }
-                                        },
-                                        label = {
-                                            Text(
-                                                "${bill.name} (${currencyFormat.format(bill.amount)})",
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    } else if (selectedLinkedType == ObligationType.DEBT) {
-                        if (debts.isEmpty()) {
-                            Text(
-                                "No debts registered.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        } else {
-                            Text(
-                                "Select Debt:",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
-                            )
-                            LazyRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
-                                items(debts) { debt ->
-                                    val isSelected = selectedLinkedDebt?.id == debt.id
-                                    FilterChip(
-                                        selected = isSelected,
-                                        onClick = {
-                                            if (isSelected) {
-                                                selectedLinkedDebt = null
-                                            } else {
-                                                selectedLinkedDebt = debt
-                                                if (merchantText.isBlank()) merchantText = debt.name
-                                                if (amountText.isBlank()) amountText = String.format(Locale.US, "%.2f", debt.minimumPayment)
-                                                selectedCategory = if (debt.type == DebtType.CREDIT_CARD) "Debt Payment" else "Debts"
-                                                isDiscretionary = false
-                                                noReceiptNeeded = true
-                                            }
-                                        },
-                                        label = {
-                                            Text(
-                                                "${debt.name} (Min: ${currencyFormat.format(debt.minimumPayment)})",
-                                                maxLines = 1,
-                                                softWrap = false
-                                            )
-                                        }
-                                    )
-                                }
-                            }
-                        }
-                    }
-
-                    if (selectedLinkedBill != null || selectedLinkedDebt != null) {
-                        OutlinedTextField(
-                            value = obligationFeeText,
-                            onValueChange = { input ->
-                                if (input.isEmpty() || input.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
-                                    obligationFeeText = input
-                                }
-                            },
-                            label = { Text("Processing / Convenience Fee $ (Optional)") },
-                            placeholder = { Text("e.g. 17.50 (logged separately under Fees)") },
-                            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                            singleLine = true,
-                            shape = RoundedCornerShape(10.dp),
-                            modifier = Modifier.fillMaxWidth()
-                        )
-                    }
-                }
-            }
-
-            // Amount Input
-            OutlinedTextField(
-                value = amountText,
-                onValueChange = { input ->
-                    if (input.isEmpty() || input.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
-                        amountText = input
-                    }
-                },
-                label = { Text("Amount ($)") },
-                placeholder = { Text("0.00") },
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // Merchant / Description
-            OutlinedTextField(
-                value = merchantText,
-                onValueChange = { merchantText = it },
-                label = { Text("Merchant / Source") },
-                placeholder = { Text("e.g. McDonald's, Starbucks, Kroger, Shell") },
-                singleLine = true,
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            // Category Selection
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Category",
-                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-                )
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(availableCategories) { cat ->
-                        FilterChip(
-                            selected = selectedCategory == cat,
-                            onClick = { selectedCategory = cat },
-                            label = { Text(cat) }
-                        )
-                    }
-                    if (onAddCustomCategory != null) {
-                        item {
-                            AssistChip(
-                                onClick = { showAddCategoryDialog = true },
-                                label = { Text("+ Custom") },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Default.Add,
-                                        contentDescription = "Add Custom Category",
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                }
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (showAddCategoryDialog && onAddCustomCategory != null) {
-                AddCustomCategoryDialog(
-                    existingCategoryNames = availableCategories,
-                    onDismiss = { showAddCategoryDialog = false },
-                    onConfirm = { name, icon, defaultDisc ->
-                        onAddCustomCategory(name, icon, defaultDisc)
-                        selectedCategory = name
-                        if (!isReimbursable) {
-                            isDiscretionary = defaultDisc
-                        }
-                        showAddCategoryDialog = false
-                    }
-                )
-            }
-
-            // Discretionary toggle (only for Debit)
-            if (selectedType == TransactionType.DEBIT) {
-                Card(
-                    shape = RoundedCornerShape(14.dp),
-                    colors = CardDefaults.cardColors(
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
-                    )
-                ) {
-                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .clickable { showObligationSection = !obligationExpanded },
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Discretionary Spending?",
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
-                            )
-                            Text(
-                                text = "Mark this if it's optional spending (coffee, eating out, entertainment) that you could have invested into an index fund instead.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Switch(
-                            checked = isDiscretionary && !isReimbursable,
-                            onCheckedChange = {
-                                isDiscretionary = it
-                                if (it) isReimbursable = false
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text("🏷️", fontSize = 18.sp)
+                            Column {
+                                Text(
+                                    text = "Link to Bill or Debt",
+                                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                                )
+                                Text(
+                                    text = selectedLinkedBill?.name
+                                        ?: selectedLinkedDebt?.name
+                                        ?: "Optional — auto-updates balance & marks paid",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                             }
+                        }
+                        Icon(
+                            imageVector = if (obligationExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (obligationExpanded) "Collapse" else "Expand"
                         )
                     }
-                }
 
-                // Refundable Work Expense toggle (only for Debit)
+                    AnimatedVisibility(visible = obligationExpanded) {
+                        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            // Obligation type selector: None, Bill, Debt
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                FilterChip(
+                                    selected = selectedLinkedType == null,
+                                    onClick = {
+                                        selectedLinkedType = null
+                                        selectedLinkedBill = null
+                                        selectedLinkedDebt = null
+                                    },
+                                    label = { Text("None", maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilterChip(
+                                    selected = selectedLinkedType == ObligationType.BILL,
+                                    onClick = {
+                                        selectedLinkedType = ObligationType.BILL
+                                        selectedLinkedDebt = null
+                                    },
+                                    label = { Text("Bill", maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilterChip(
+                                    selected = selectedLinkedType == ObligationType.DEBT,
+                                    onClick = {
+                                        selectedLinkedType = ObligationType.DEBT
+                                        selectedLinkedBill = null
+                                    },
+                                    label = { Text("Debt", maxLines = 1, softWrap = false) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            if (selectedLinkedType == ObligationType.BILL) {
+                                if (bills.isEmpty()) {
+                                    Text(
+                                        "No bills registered.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    Text(
+                                        "Select Bill:",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        items(bills) { bill ->
+                                            val isSelected = selectedLinkedBill?.id == bill.id
+                                            FilterChip(
+                                                selected = isSelected,
+                                                onClick = {
+                                                    if (isSelected) {
+                                                        selectedLinkedBill = null
+                                                    } else {
+                                                        selectedLinkedBill = bill
+                                                        if (merchantText.isBlank()) merchantText = bill.name
+                                                        if (amountText.isBlank()) amountText = String.format(Locale.US, "%.2f", bill.amount)
+                                                        selectedCategory = bill.category
+                                                        isDiscretionary = false
+                                                        noReceiptNeeded = true
+                                                    }
+                                                },
+                                                label = {
+                                                    Text(
+                                                        "${bill.name} (${currencyFormat.format(bill.amount)})",
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            } else if (selectedLinkedType == ObligationType.DEBT) {
+                                if (debts.isEmpty()) {
+                                    Text(
+                                        "No debts registered.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                } else {
+                                    Text(
+                                        "Select Debt:",
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold)
+                                    )
+                                    LazyRow(
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        items(debts) { debt ->
+                                            val isSelected = selectedLinkedDebt?.id == debt.id
+                                            FilterChip(
+                                                selected = isSelected,
+                                                onClick = {
+                                                    if (isSelected) {
+                                                        selectedLinkedDebt = null
+                                                    } else {
+                                                        selectedLinkedDebt = debt
+                                                        if (merchantText.isBlank()) merchantText = debt.name
+                                                        if (amountText.isBlank()) amountText = String.format(Locale.US, "%.2f", debt.minimumPayment)
+                                                        selectedCategory = if (debt.type == DebtType.CREDIT_CARD) "Debt Payment" else "Debts"
+                                                        isDiscretionary = false
+                                                        noReceiptNeeded = true
+                                                    }
+                                                },
+                                                label = {
+                                                    Text(
+                                                        "${debt.name} (Min: ${currencyFormat.format(debt.minimumPayment)})",
+                                                        maxLines = 1,
+                                                        softWrap = false
+                                                    )
+                                                }
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
+                            if (selectedLinkedBill != null || selectedLinkedDebt != null) {
+                                OutlinedTextField(
+                                    value = obligationFeeText,
+                                    onValueChange = { input ->
+                                        if (input.isEmpty() || input.matches(Regex("^\\d*\\.?\\d{0,2}$"))) {
+                                            obligationFeeText = input
+                                        }
+                                    },
+                                    label = { Text("Processing / Convenience Fee $ (Optional)") },
+                                    placeholder = { Text("e.g. 17.50 (logged separately under Fees)") },
+                                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                                    singleLine = true,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            // 6B. Collapsible Work Travel Reimbursement (auto-expanded when initialIsReimbursable == true)
+            if (selectedType == TransactionType.DEBIT) {
+                val travelExpanded = showTravelSection || isReimbursable
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(
@@ -833,88 +973,118 @@ fun AddTransactionScreen(
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(16.dp),
+                            .padding(14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         Row(
-                            modifier = Modifier.fillMaxWidth(),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { showTravelSection = !travelExpanded },
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    text = "Refundable Work Expense?",
+                                    text = "Work Travel Reimbursement",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
                                 )
                                 Text(
-                                    text = "Logs under Work Travel reimbursements and excludes it from personal Safe-to-Spend.",
+                                    text = if (isReimbursable) "Active — excluded from personal Safe-to-Spend" else "Optional — tag refundable work expenses",
                                     style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
                                 )
                             }
-                            Spacer(modifier = Modifier.width(12.dp))
-                            Switch(
-                                checked = isReimbursable,
-                                onCheckedChange = { checked ->
-                                    isReimbursable = checked
-                                    if (checked) isDiscretionary = false
-                                }
+                            Icon(
+                                imageVector = if (travelExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                                contentDescription = if (travelExpanded) "Collapse" else "Expand"
                             )
                         }
 
-                        if (isReimbursable) {
-                            Text(
-                                text = "Travel Expense Category",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                items(listOf("Gas", "Airfare", "Laundry", "Hotel", "Meals", "Work Travel")) { travelCat ->
-                                    FilterChip(
-                                        selected = selectedCategory.equals(travelCat, ignoreCase = true) ||
-                                            (travelCat == "Gas" && selectedCategory.equals("Gas & Fuel", ignoreCase = true)),
-                                        onClick = { selectedCategory = travelCat },
-                                        label = { Text(travelCat, maxLines = 1, softWrap = false) }
-                                    )
-                                }
-                            }
-                            OutlinedTextField(
-                                value = tripNameText,
-                                onValueChange = { tripNameText = it },
-                                label = { Text("Deployment / Trip Name") },
-                                placeholder = { Text("e.g. Chicago Conf (defaults to Work Trip)") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            if (availableTripNames.isNotEmpty()) {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    items(availableTripNames) { trip ->
-                                        FilterChip(
-                                            selected = tripNameText.trim().equals(trip, ignoreCase = true),
-                                            onClick = { tripNameText = trip },
-                                            label = { Text(trip, maxLines = 1, softWrap = false) }
+                        AnimatedVisibility(visible = travelExpanded) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Refundable Work Expense?",
+                                            style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                        )
+                                        Text(
+                                            text = "Logs under Work Travel reimbursements.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Switch(
+                                        checked = isReimbursable,
+                                        onCheckedChange = { checked ->
+                                            isReimbursable = checked
+                                            if (checked) isDiscretionary = false
+                                        }
+                                    )
                                 }
-                            }
-                            OutlinedTextField(
-                                value = yardNumberText,
-                                onValueChange = { yardNumberText = it },
-                                label = { Text("Yard Number") },
-                                placeholder = { Text("Required to expense, e.g. 412") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.fillMaxWidth()
-                            )
-                            if (availableYardNumbers.isNotEmpty()) {
-                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    items(availableYardNumbers) { yard ->
-                                        FilterChip(
-                                            selected = yardNumberText.trim().equals(yard, ignoreCase = true),
-                                            onClick = { yardNumberText = yard },
-                                            label = { Text("Yard #$yard", maxLines = 1, softWrap = false) }
-                                        )
+
+                                if (isReimbursable) {
+                                    Text(
+                                        text = "Travel Expense Category",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        items(listOf("Gas", "Airfare", "Laundry", "Hotel", "Meals", "Work Travel")) { travelCat ->
+                                            FilterChip(
+                                                selected = selectedCategory.equals(travelCat, ignoreCase = true) ||
+                                                    (travelCat == "Gas" && selectedCategory.equals("Gas & Fuel", ignoreCase = true)),
+                                                onClick = { selectedCategory = travelCat },
+                                                label = { Text(travelCat, maxLines = 1, softWrap = false) }
+                                            )
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = tripNameText,
+                                        onValueChange = { tripNameText = it },
+                                        label = { Text("Deployment / Trip Name") },
+                                        placeholder = { Text("e.g. Chicago Conf (defaults to Work Trip)") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (availableTripNames.isNotEmpty()) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(availableTripNames) { trip ->
+                                                FilterChip(
+                                                    selected = tripNameText.trim().equals(trip, ignoreCase = true),
+                                                    onClick = { tripNameText = trip },
+                                                    label = { Text(trip, maxLines = 1, softWrap = false) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    OutlinedTextField(
+                                        value = yardNumberText,
+                                        onValueChange = { yardNumberText = it },
+                                        label = { Text("Yard Number") },
+                                        placeholder = { Text("Required to expense, e.g. 412") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (availableYardNumbers.isNotEmpty()) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(availableYardNumbers) { yard ->
+                                                FilterChip(
+                                                    selected = yardNumberText.trim().equals(yard, ignoreCase = true),
+                                                    onClick = { yardNumberText = yard },
+                                                    label = { Text("Yard #$yard", maxLines = 1, softWrap = false) }
+                                                )
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -923,18 +1093,60 @@ fun AddTransactionScreen(
                 }
             }
 
-            // Notes
-            OutlinedTextField(
-                value = notesText,
-                onValueChange = { notesText = it },
-                label = { Text("Notes (Optional)") },
-                placeholder = { Text("Add any extra details...") },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-                minLines = 2
-            )
+            // 6C. Collapsible Notes Section
+            val notesExpanded = showNotesSection || notesText.isNotBlank()
+            Card(
+                shape = RoundedCornerShape(14.dp),
+                colors = CardDefaults.cardColors(
+                    containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f)
+                )
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { showNotesSection = !notesExpanded },
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Notes (Optional)",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold)
+                            )
+                            if (!notesExpanded) {
+                                Text(
+                                    text = "Tap to add a memo or extra details",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Icon(
+                            imageVector = if (notesExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (notesExpanded) "Collapse" else "Expand"
+                        )
+                    }
+                    AnimatedVisibility(visible = notesExpanded) {
+                        OutlinedTextField(
+                            value = notesText,
+                            onValueChange = { notesText = it },
+                            label = { Text("Notes") },
+                            placeholder = { Text("Add any extra details...") },
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                            minLines = 2
+                        )
+                    }
+                }
+            }
 
-            Spacer(modifier = Modifier.height(12.dp))
+            Spacer(modifier = Modifier.height(8.dp))
 
             // Save Button
             Button(
@@ -950,6 +1162,37 @@ fun AddTransactionScreen(
                     style = MaterialTheme.typography.titleMedium
                 )
             }
+        }
+    }
+
+    // Material 3 DatePickerDialog for backdating expenses or income.
+    if (showDatePicker) {
+        val initialUtcMillis = DateTimeUtils.toStartOfDayMillis(
+            LocalDate.ofEpochDay(selectedEpochDay),
+            ZoneId.of("UTC")
+        )
+        val datePickerState = rememberDatePickerState(initialSelectedDateMillis = initialUtcMillis)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        datePickerState.selectedDateMillis?.let { millis ->
+                            selectedEpochDay = DateTimeUtils.toLocalDate(millis, ZoneId.of("UTC")).toEpochDay()
+                        }
+                        showDatePicker = false
+                    }
+                ) {
+                    Text("Select")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDatePicker = false }) {
+                    Text("Cancel")
+                }
+            }
+        ) {
+            DatePicker(state = datePickerState)
         }
     }
 

@@ -172,6 +172,7 @@ sealed interface DashboardUiEvent {
     data object DismissUpdateDialog : DashboardUiEvent
     data object DismissUpdateBanner : DashboardUiEvent
     data class StartDownload(val downloadUrl: String) : DashboardUiEvent
+    data object CancelUpdateDownload : DashboardUiEvent
     // Transaction search, category filtering & editing
     data class UpdateSearchQuery(val query: String) : DashboardUiEvent
     data class SelectCategory(val category: String?) : DashboardUiEvent

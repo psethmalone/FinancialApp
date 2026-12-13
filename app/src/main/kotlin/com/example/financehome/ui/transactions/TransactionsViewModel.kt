@@ -212,6 +212,18 @@ class TransactionsViewModel @Inject constructor(
             }
             is TransactionsUiEvent.SelectDateFilter -> selectedDateFilter.value = event.filter
             is TransactionsUiEvent.SelectTypeFilter -> selectedTypeFilter.value = event.filter
+            TransactionsUiEvent.ClearAllFilters -> {
+                searchQuery.value = ""
+                selectedCategory.value = null
+                selectedDateFilter.value = TransactionDateFilter.ALL
+                selectedTypeFilter.value = TransactionTypeFilter.ALL
+            }
+            is TransactionsUiEvent.ApplyDrillDownFilter -> {
+                selectedCategory.value = event.category
+                searchQuery.value = event.searchQuery
+                selectedDateFilter.value = TransactionDateFilter.ALL
+                selectedTypeFilter.value = TransactionTypeFilter.ALL
+            }
             is TransactionsUiEvent.UpdateTransactionCategory -> viewModelScope.launch {
                 val updated = event.transaction.copy(category = event.newCategory)
                 // Updates both the Transaction row and any linked TravelExpense row.
@@ -383,7 +395,7 @@ class TransactionsViewModel @Inject constructor(
                 category = event.category.trim().ifEmpty { "Uncategorized" },
                 type = event.type,
                 source = TransactionSource.MANUAL,
-                timestampMillis = System.currentTimeMillis(),
+                timestampMillis = event.timestampMillis ?: System.currentTimeMillis(),
                 rawNotificationText = null,
                 notes = event.notes?.trim()?.ifEmpty { null },
                 isDiscretionary = if (effectiveReimbursable) false else event.isDiscretionary,

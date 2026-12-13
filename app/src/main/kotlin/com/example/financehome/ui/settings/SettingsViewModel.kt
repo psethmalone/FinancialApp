@@ -100,6 +100,7 @@ class SettingsViewModel @Inject constructor(
     private val updateRepo = MutableStateFlow(appUpdateRepo.getUpdateRepo())
     private val isAutoCheckUpdatesEnabled = MutableStateFlow(appUpdateRepo.isAutoCheckEnabled())
     private val showUpdateDialog = MutableStateFlow(false)
+    private var updateDownloadJob: kotlinx.coroutines.Job? = null
 
     // Group 1: Cloud sync toggle + Android notification permissions + live listener connection status.
     private val permissionsAndSyncFlow = combine(
@@ -278,8 +279,17 @@ class SettingsViewModel @Inject constructor(
             }
             SettingsUiEvent.CheckForUpdates -> checkForUpdatesInternal()
             SettingsUiEvent.OpenUpdateDialog -> showUpdateDialog.value = true
-            is SettingsUiEvent.StartDownload -> viewModelScope.launch {
-                appUpdateRepo.downloadApk(event.downloadUrl).collect { state -> downloadState.value = state }
+            is SettingsUiEvent.StartDownload -> {
+                updateDownloadJob?.cancel()
+                updateDownloadJob = viewModelScope.launch {
+                    appUpdateRepo.downloadApk(event.downloadUrl).collect { state -> downloadState.value = state }
+                }
+            }
+            SettingsUiEvent.CancelUpdateDownload -> {
+                updateDownloadJob?.cancel()
+                updateDownloadJob = null
+                downloadState.value = DownloadState.Idle
+                appUpdateRepo.clearCachedApk()
             }
             SettingsUiEvent.DismissUpdateDialog -> showUpdateDialog.value = false
             is SettingsUiEvent.SetUpdateRepo -> {

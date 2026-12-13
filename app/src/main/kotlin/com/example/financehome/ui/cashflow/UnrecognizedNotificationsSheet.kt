@@ -39,9 +39,12 @@ package com.example.financehome.ui.cashflow
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
@@ -50,18 +53,23 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.financehome.data.model.TransactionType
 import com.example.financehome.data.model.UnrecognizedNotification
-import com.example.financehome.service.NotificationParser
 import com.example.financehome.data.repository.NotificationFilterRepository
+import com.example.financehome.domain.AutoCategorizer
+import com.example.financehome.service.NotificationParser
 import com.example.financehome.ui.dashboard.formatTimestamp
 import com.example.financehome.ui.theme.ColorWarning
-import androidx.compose.ui.platform.LocalContext
+import com.example.financehome.ui.transactions.PREDEFINED_CATEGORIES
 import java.text.NumberFormat
+import java.util.Locale
 
 /**
  * Modal bottom sheet listing all unresolved banking notifications captured by the
@@ -70,8 +78,9 @@ import java.text.NumberFormat
  *
  * Inputs:
  * - [notifications]: Unresolved alerts from `DebtsViewModel`.
- * - [onLogTransaction], [onCreateRule], [onDismissNotification]: Callbacks routed
- *   through `CashFlowScreen` to `DebtsViewModel`.
+ * - [onLogTransaction], [onCreateRule], [onDismissNotification], [onDismissAll]:
+ *   Callbacks routed through `CashFlowScreen` to `DebtsViewModel`.
+ * - [availableCategories]: Category chip choices shown in the Log and Rule dialogs.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -79,13 +88,21 @@ fun UnrecognizedNotificationsSheet(
     notifications: List<UnrecognizedNotification>,
     currencyFormat: NumberFormat,
     onDismiss: () -> Unit,
-    onLogTransaction: (notificationId: String, amount: Double, merchant: String, category: String, isDiscretionary: Boolean) -> Unit,
+    onLogTransaction: (notificationId: String, amount: Double, merchant: String, category: String, isDiscretionary: Boolean, type: TransactionType) -> Unit,
     onCreateRule: (merchantKeyword: String, category: String, isDiscretionary: Boolean, notificationId: String?) -> Unit,
-    onDismissNotification: (notificationId: String) -> Unit
+    onDismissNotification: (notificationId: String) -> Unit,
+    availableCategories: List<String> = PREDEFINED_CATEGORIES,
+    onDismissAll: (() -> Unit)? = null
 ) {
     // Holds whichever notification card the user tapped "Log" or "Rule" on (null = dialog closed).
     var notificationToLog by remember { mutableStateOf<UnrecognizedNotification?>(null) }
     var notificationToCreateRule by remember { mutableStateOf<UnrecognizedNotification?>(null) }
+    var showDismissAllConfirm by remember { mutableStateOf(false) }
+
+    // Ensure "Income" is always available alongside user/predefined categories.
+    val baseCategoryOptions = remember(availableCategories) {
+        (availableCategories + "Income").distinct()
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -107,7 +124,8 @@ fun UnrecognizedNotificationsSheet(
             ) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
                     Icon(
                         imageVector = Icons.Default.NotificationsActive,
@@ -117,12 +135,22 @@ fun UnrecognizedNotificationsSheet(
                     Text(
                         text = "Unrecognized Notifications",
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.onSurface
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                IconButton(onClick = onDismiss) {
-                    Icon(Icons.Default.Close, contentDescription = "Close")
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    // Offer "Dismiss All" when multiple unresolved notifications are queued.
+                    if (notifications.size > 1 && onDismissAll != null) {
+                        TextButton(onClick = { showDismissAllConfirm = true }) {
+                            Text("Dismiss All")
+                        }
+                    }
+                    IconButton(onClick = onDismiss) {
+                        Icon(Icons.Default.Close, contentDescription = "Close")
+                    }
                 }
             }
 
@@ -174,33 +202,91 @@ fun UnrecognizedNotificationsSheet(
         }
     }
 
-    // Quick Log Transaction Dialog: asks `NotificationParser` for a best-guess amount & merchant.
+    // Quick Log Transaction Dialog: asks `NotificationParser` for a best-guess amount & merchant,
+    // detects likely income/refund alerts, and suggests an initial category via `AutoCategorizer`.
     if (notificationToLog != null) {
         val target = notificationToLog!!
         val parser = remember { NotificationParser() }
         val probableAmount = remember(target) { parser.extractProbableAmount(target.rawText) ?: 0.0 }
         val probableMerchant = remember(target) { parser.extractProbableMerchant(target.rawText, target.title, target.packageName) }
+        val suggested = remember(target, probableMerchant) { AutoCategorizer.categorize(probableMerchant, emptyList()) }
+        val rawLower = remember(target) { target.rawText.lowercase(Locale.US) }
+        val isLikelyIncome = remember(rawLower) {
+            listOf("deposit", "payroll", "direct dep", "credited", "refund").any { rawLower.contains(it) }
+        }
 
-        var amountInput by remember(target) { mutableStateOf(if (probableAmount > 0) String.format("%.2f", probableAmount) else "") }
+        var amountInput by remember(target) { mutableStateOf(if (probableAmount > 0) String.format(Locale.US, "%.2f", probableAmount) else "") }
         var merchantInput by remember(target) { mutableStateOf(probableMerchant) }
-        var categoryInput by remember(target) { mutableStateOf("Food & Dining") }
-        var isDiscretionary by remember(target) { mutableStateOf(true) }
+        var transactionType by remember(target) {
+            mutableStateOf(if (isLikelyIncome) TransactionType.CREDIT else TransactionType.DEBIT)
+        }
+        var selectedCategory by remember(target) {
+            mutableStateOf(
+                when {
+                    isLikelyIncome -> "Income"
+                    suggested.category != "Uncategorized" -> suggested.category
+                    else -> "Food & Dining"
+                }
+            )
+        }
+        var isDiscretionary by remember(target) {
+            mutableStateOf(if (isLikelyIncome) false else suggested.isDiscretionary)
+        }
+        var amountError by remember(target) { mutableStateOf<String?>(null) }
+        var merchantError by remember(target) { mutableStateOf<String?>(null) }
+
+        val chipCategories = remember(baseCategoryOptions, selectedCategory) {
+            if (selectedCategory in baseCategoryOptions) baseCategoryOptions else baseCategoryOptions + selectedCategory
+        }
 
         AlertDialog(
             onDismissRequest = { notificationToLog = null },
             title = { Text("Log Transaction from Alert", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
                         text = "Raw: \"${target.rawText}\"",
                         style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
                         color = MaterialTheme.colorScheme.outline
                     )
 
+                    // Expense vs. Income switcher
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        FilterChip(
+                            selected = transactionType == TransactionType.DEBIT,
+                            onClick = { transactionType = TransactionType.DEBIT },
+                            label = { Text("Expense") },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = transactionType == TransactionType.CREDIT,
+                            onClick = {
+                                transactionType = TransactionType.CREDIT
+                                selectedCategory = "Income"
+                                isDiscretionary = false
+                            },
+                            label = { Text("Income") },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
                     OutlinedTextField(
                         value = amountInput,
-                        onValueChange = { amountInput = it },
+                        onValueChange = {
+                            amountInput = it
+                            amountError = null
+                        },
                         label = { Text("Amount ($)") },
+                        isError = amountError != null,
+                        supportingText = amountError?.let { msg -> { Text(msg) } },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
@@ -208,19 +294,30 @@ fun UnrecognizedNotificationsSheet(
 
                     OutlinedTextField(
                         value = merchantInput,
-                        onValueChange = { merchantInput = it },
+                        onValueChange = {
+                            merchantInput = it
+                            merchantError = null
+                        },
                         label = { Text("Merchant") },
+                        isError = merchantError != null,
+                        supportingText = merchantError?.let { msg -> { Text(msg) } },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    OutlinedTextField(
-                        value = categoryInput,
-                        onValueChange = { categoryInput = it },
-                        label = { Text("Category") },
-                        singleLine = true,
+                    Text("Category", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
-                    )
+                    ) {
+                        items(chipCategories, key = { it }) { cat ->
+                            FilterChip(
+                                selected = selectedCategory == cat,
+                                onClick = { selectedCategory = cat },
+                                label = { Text(cat, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -235,14 +332,25 @@ fun UnrecognizedNotificationsSheet(
             confirmButton = {
                 Button(
                     onClick = {
-                        val parsedAmt = amountInput.toDoubleOrNull() ?: 0.0
-                        if (parsedAmt > 0 && merchantInput.isNotBlank()) {
+                        val parsedAmt = amountInput.toDoubleOrNull()
+                        val trimmedMerchant = merchantInput.trim()
+                        var hasValidationError = false
+                        if (parsedAmt == null || parsedAmt <= 0.0) {
+                            amountError = "Enter a valid amount greater than $0.00"
+                            hasValidationError = true
+                        }
+                        if (trimmedMerchant.isBlank()) {
+                            merchantError = "Merchant name is required"
+                            hasValidationError = true
+                        }
+                        if (!hasValidationError && parsedAmt != null) {
                             onLogTransaction(
                                 target.id,
                                 parsedAmt,
-                                merchantInput.trim(),
-                                categoryInput.trim(),
-                                isDiscretionary
+                                trimmedMerchant,
+                                selectedCategory.trim().ifEmpty { "Uncategorized" },
+                                isDiscretionary,
+                                transactionType
                             )
                             notificationToLog = null
                         }
@@ -264,16 +372,29 @@ fun UnrecognizedNotificationsSheet(
         val target = notificationToCreateRule!!
         val parser = remember { NotificationParser() }
         val candidateMerchant = remember(target) { parser.extractProbableMerchant(target.rawText, target.title, target.packageName) }
+        val suggestedRule = remember(target, candidateMerchant) { AutoCategorizer.categorize(candidateMerchant, emptyList()) }
 
         var keywordInput by remember(target) { mutableStateOf(candidateMerchant) }
-        var categoryInput by remember(target) { mutableStateOf("Food & Dining") }
-        var isDiscretionary by remember(target) { mutableStateOf(true) }
+        var selectedCategory by remember(target) {
+            mutableStateOf(if (suggestedRule.category != "Uncategorized") suggestedRule.category else "Food & Dining")
+        }
+        var isDiscretionary by remember(target) { mutableStateOf(suggestedRule.isDiscretionary) }
+        var keywordError by remember(target) { mutableStateOf<String?>(null) }
+
+        val chipCategories = remember(baseCategoryOptions, selectedCategory) {
+            if (selectedCategory in baseCategoryOptions) baseCategoryOptions else baseCategoryOptions + selectedCategory
+        }
 
         AlertDialog(
             onDismissRequest = { notificationToCreateRule = null },
             title = { Text("Create Categorization Rule", fontWeight = FontWeight.Bold) },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                     Text(
                         text = "Whenever future notifications contain this merchant keyword, auto-assign this category and classification.",
                         style = MaterialTheme.typography.bodySmall,
@@ -282,19 +403,30 @@ fun UnrecognizedNotificationsSheet(
 
                     OutlinedTextField(
                         value = keywordInput,
-                        onValueChange = { keywordInput = it },
+                        onValueChange = {
+                            keywordInput = it
+                            keywordError = null
+                        },
                         label = { Text("Merchant Keyword") },
+                        isError = keywordError != null,
+                        supportingText = keywordError?.let { msg -> { Text(msg) } },
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
 
-                    OutlinedTextField(
-                        value = categoryInput,
-                        onValueChange = { categoryInput = it },
-                        label = { Text("Category") },
-                        singleLine = true,
+                    Text("Category", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
                         modifier = Modifier.fillMaxWidth()
-                    )
+                    ) {
+                        items(chipCategories, key = { it }) { cat ->
+                            FilterChip(
+                                selected = selectedCategory == cat,
+                                onClick = { selectedCategory = cat },
+                                label = { Text(cat, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
 
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -310,14 +442,22 @@ fun UnrecognizedNotificationsSheet(
                 Button(
                     onClick = {
                         val trimmed = keywordInput.trim()
-                        if (trimmed.isNotBlank() && !NotificationParser.DISALLOWED_MERCHANT_WORDS.contains(trimmed.lowercase())) {
-                            onCreateRule(
-                                trimmed,
-                                categoryInput.trim(),
-                                isDiscretionary,
-                                target.id
-                            )
-                            notificationToCreateRule = null
+                        when {
+                            trimmed.isBlank() -> {
+                                keywordError = "Merchant keyword is required"
+                            }
+                            NotificationParser.DISALLOWED_MERCHANT_WORDS.contains(trimmed.lowercase(Locale.US)) -> {
+                                keywordError = "\"$trimmed\" is too generic — enter a specific store or sender name"
+                            }
+                            else -> {
+                                onCreateRule(
+                                    trimmed,
+                                    selectedCategory.trim().ifEmpty { "Uncategorized" },
+                                    isDiscretionary,
+                                    target.id
+                                )
+                                notificationToCreateRule = null
+                            }
                         }
                     }
                 ) {
@@ -326,6 +466,32 @@ fun UnrecognizedNotificationsSheet(
             },
             dismissButton = {
                 TextButton(onClick = { notificationToCreateRule = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Confirmation dialog before dismissing every pending notification in the queue.
+    if (showDismissAllConfirm && onDismissAll != null) {
+        AlertDialog(
+            onDismissRequest = { showDismissAllConfirm = false },
+            title = { Text("Dismiss All Notifications?") },
+            text = {
+                Text("Mark all ${notifications.size} pending alerts as reviewed and clear this inbox?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDismissAllConfirm = false
+                        onDismissAll()
+                    }
+                ) {
+                    Text("Dismiss All")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDismissAllConfirm = false }) {
                     Text("Cancel")
                 }
             }
@@ -442,7 +608,7 @@ private fun UnrecognizedNotificationCard(
 
                 IconButton(
                     onClick = onDismissClick,
-                    modifier = Modifier.size(32.dp)
+                    modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
                 ) {
                     Icon(
                         Icons.Default.DeleteOutline,

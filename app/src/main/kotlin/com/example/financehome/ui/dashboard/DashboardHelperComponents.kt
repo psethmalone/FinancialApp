@@ -380,6 +380,7 @@ fun ActionAlertsModuleCard(
     onNavigateToSwipeCategorize: () -> Unit,
     onDismissAllReceipts: () -> Unit,
     onSelectTransaction: (Transaction) -> Unit,
+    onScanTransactionReceipt: (Transaction) -> Unit = onSelectTransaction,
     onMarkNoReceiptNeeded: (String) -> Unit
 ) {
     if (uncategorizedCount <= 0 && (!showMissingReceiptsBanner || missingReceipts.isEmpty())) return
@@ -487,7 +488,10 @@ fun ActionAlertsModuleCard(
                             ) {
                                 Text("Dismiss All", style = MaterialTheme.typography.labelSmall)
                             }
-                            IconButton(onClick = onDismissAllReceipts) {
+                            IconButton(
+                                onClick = onDismissAllReceipts,
+                                modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp)
+                            ) {
                                 Icon(
                                     Icons.Default.Close,
                                     contentDescription = "Dismiss",
@@ -535,7 +539,7 @@ fun ActionAlertsModuleCard(
                                         verticalAlignment = Alignment.CenterVertically
                                     ) {
                                         FilledTonalButton(
-                                            onClick = { onSelectTransaction(tx) },
+                                            onClick = { onScanTransactionReceipt(tx) },
                                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
                                             shape = RoundedCornerShape(8.dp),
                                             modifier = Modifier.height(32.dp)

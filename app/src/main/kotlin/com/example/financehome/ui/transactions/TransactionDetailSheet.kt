@@ -23,6 +23,7 @@ package com.example.financehome.ui.transactions
 
 import android.app.DatePickerDialog
 import android.net.Uri
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
@@ -40,6 +41,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -122,7 +124,7 @@ fun TransactionDetailSheetHost(
         onDismiss = onDismiss,
         onUpdateCategory = { newCategory ->
             viewModel.onEvent(TransactionsUiEvent.UpdateTransactionCategory(liveTransaction, newCategory))
-            onDismiss()
+            onTransactionUpdated(liveTransaction.copy(category = newCategory))
         },
         onUpdateTransaction = { updatedTx ->
             viewModel.onEvent(TransactionsUiEvent.UpdateTransactionDetails(updatedTx))
@@ -263,7 +265,9 @@ fun TransactionDetailSheet(
         mutableStateOf(transaction.notes.orEmpty())
     }
     var editingItem by remember { mutableStateOf<ReceiptItem?>(null) }
-    var tempCameraFileUri by remember { mutableStateOf<String?>(null) }
+    var showDeleteConfirm by remember { mutableStateOf(false) }
+    var tempCameraFileUri by rememberSaveable { mutableStateOf<String?>(null) }
+    val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     val dateFmt = remember { DateTimeFormatter.ofPattern("MMM d, yyyy", Locale.US) }
     val txDateText = remember(transaction.timestampMillis) {
@@ -294,11 +298,16 @@ fun TransactionDetailSheet(
         }
     }
 
+    // Launches the system camera app safely, showing a toast if no camera app is available.
     fun launchCamera() {
         if (onCreateCaptureUri != null) {
             val (file, contentUri) = onCreateCaptureUri()
             tempCameraFileUri = Uri.fromFile(file).toString()
-            cameraLauncher.launch(contentUri)
+            try {
+                cameraLauncher.launch(contentUri)
+            } catch (_: Exception) {
+                Toast.makeText(context, "No camera app available on this device", Toast.LENGTH_SHORT).show()
+            }
         }
     }
 
@@ -1076,7 +1085,7 @@ fun TransactionDetailSheet(
             Spacer(modifier = Modifier.height(8.dp))
 
             OutlinedButton(
-                onClick = onDelete,
+                onClick = { showDeleteConfirm = true },
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = MaterialTheme.colorScheme.error),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -1085,6 +1094,39 @@ fun TransactionDetailSheet(
                 Text("Delete Transaction")
             }
         }
+    }
+
+    // Confirmation dialog preventing accidental transaction deletions.
+    if (showDeleteConfirm) {
+        val formattedAmount = currencyFormat.format(transaction.amount)
+        val rollbackHint = if (transaction.linkedBillId != null || transaction.linkedDebtId != null) {
+            " Any linked bill or debt payment will also be rolled back."
+        } else {
+            ""
+        }
+        AlertDialog(
+            onDismissRequest = { showDeleteConfirm = false },
+            title = { Text("Delete Transaction?", fontWeight = FontWeight.Bold) },
+            text = {
+                Text("Remove \"${transaction.merchant}\" ($formattedAmount)? This cannot be undone.$rollbackHint")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showDeleteConfirm = false
+                        onDelete()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
+                ) {
+                    Text("Delete")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showDeleteConfirm = false }) {
+                    Text("Cancel")
+                }
+            }
+        )
     }
 
     if (showZoomImage && transaction.receiptImageUri != null) {

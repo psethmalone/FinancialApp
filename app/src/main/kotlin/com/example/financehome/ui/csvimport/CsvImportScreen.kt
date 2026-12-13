@@ -19,13 +19,13 @@ package com.example.financehome.ui.csvimport
 
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.UploadFile
@@ -50,12 +50,14 @@ import java.util.Locale
 fun CsvImportScreen(
     viewModel: CsvImportViewModel,
     onBack: () -> Unit,
+    onGoToTransactions: () -> Unit = onBack,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val state by viewModel.state.collectAsState()
     val parsedRows by viewModel.parsedRows.collectAsState()
-    val currencyFormat = NumberFormat.getCurrencyInstance(Locale.US)
+    val selectedRowIndices by viewModel.selectedRowIndices.collectAsState()
+    val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
 
     // System file picker: once the user picks a CSV file, immediately send it to the ViewModel to parse.
     val filePickerLauncher = rememberLauncherForActivityResult(
@@ -72,7 +74,7 @@ fun CsvImportScreen(
                 title = { Text("Import Statement CSV", fontWeight = FontWeight.Bold) },
                 navigationIcon = {
                     IconButton(onClick = onBack) {
-                        Icon(Icons.Default.ArrowBack, contentDescription = "Back")
+                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
                     }
                 }
             )
@@ -142,7 +144,7 @@ fun CsvImportScreen(
                     }
                 }
 
-                // Step 3: Show how many new rows were found (and how many duplicates/invalid rows were skipped) before saving.
+                // Step 3: Show how many new rows were found, allow selecting/deselecting rows, and show auto-categorized chips.
                 is CsvImportState.Preview -> {
                     Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                         Text(
@@ -161,14 +163,43 @@ fun CsvImportScreen(
                         }
                     }
 
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "${selectedRowIndices.size} of ${parsedRows.size} selected",
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            TextButton(
+                                onClick = { viewModel.selectAllRows() },
+                                enabled = selectedRowIndices.size < parsedRows.size
+                            ) {
+                                Text("Select All")
+                            }
+                            TextButton(
+                                onClick = { viewModel.deselectAllRows() },
+                                enabled = selectedRowIndices.isNotEmpty()
+                            ) {
+                                Text("Deselect All")
+                            }
+                        }
+                    }
+
                     // Scrollable preview of all non-duplicate rows ready to import.
                     LazyColumn(
                         modifier = Modifier.weight(1f),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        items(parsedRows) { row ->
+                        itemsIndexed(parsedRows) { index, row ->
+                            val isSelected = index in selectedRowIndices
                             Card(
-                                modifier = Modifier.fillMaxWidth(),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable { viewModel.toggleRowSelection(index) },
                                 shape = RoundedCornerShape(10.dp),
                                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                                 elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
@@ -176,27 +207,51 @@ fun CsvImportScreen(
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .padding(12.dp),
-                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                        .padding(horizontal = 8.dp, vertical = 10.dp),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
+                                    Checkbox(
+                                        checked = isSelected,
+                                        onCheckedChange = { viewModel.toggleRowSelection(index) }
+                                    )
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
                                         Text(
                                             text = row.merchant,
                                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
                                         )
-                                        Text(
-                                            text = row.dateText,
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
+                                        Row(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text(
+                                                text = row.dateText,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            Surface(
+                                                shape = RoundedCornerShape(6.dp),
+                                                color = MaterialTheme.colorScheme.secondaryContainer
+                                            ) {
+                                                Text(
+                                                    text = row.category,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
                                     }
                                     Text(
                                         text = (if (row.type == TransactionType.DEBIT) "-" else "+") + currencyFormat.format(row.amount),
                                         style = MaterialTheme.typography.bodyLarge.copy(
                                             fontWeight = FontWeight.Bold,
                                             color = if (row.type == TransactionType.DEBIT) ColorExpense else ColorIncome
-                                        )
+                                        ),
+                                        modifier = Modifier.padding(end = 6.dp)
                                     )
                                 }
                             }
@@ -215,9 +270,10 @@ fun CsvImportScreen(
                         }
                         Button(
                             onClick = { viewModel.confirmImport() },
+                            enabled = selectedRowIndices.isNotEmpty(),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Text("Import All (${s.totalRows})")
+                            Text("Import Selected (${selectedRowIndices.size})")
                         }
                     }
                 }
@@ -250,7 +306,10 @@ fun CsvImportScreen(
                                 text = "Successfully imported ${s.count} transactions!",
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold)
                             )
-                            Button(onClick = onBack) {
+                            Button(onClick = {
+                                viewModel.reset()
+                                onGoToTransactions()
+                            }) {
                                 Text("Go to Transactions")
                             }
                         }

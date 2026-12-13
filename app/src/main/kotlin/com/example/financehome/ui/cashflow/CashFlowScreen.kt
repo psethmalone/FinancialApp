@@ -48,15 +48,18 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.Transaction
+import com.example.financehome.data.model.isBillPaidForDate
 import com.example.financehome.domain.CycleFilterMode
 import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.UpcomingObligationItem
@@ -95,6 +98,7 @@ enum class CashFlowScreenTab(val label: String, val icon: ImageVector) {
  * - [onNavigateToAddTransaction], [onNavigateToTravel], [onNavigateToDebts]:
  *   Navigation callbacks provided by the app's main router to jump to other screens.
  * - [initialTab]: Lets the caller open directly on Cash Flow or Transactions.
+ * - [tabResetToken]: Incremented by navigation when an external caller wants to reset to [initialTab].
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -105,13 +109,13 @@ fun CashFlowScreen(
     onNavigateToTravel: () -> Unit = {},
     onNavigateToDebts: () -> Unit = {},
     initialTab: CashFlowScreenTab = CashFlowScreenTab.CASH_FLOW,
+    tabResetToken: Int = 0,
     modifier: Modifier = Modifier
 ) {
-    // `remember { mutableStateOf(...) }` keeps temporary on-screen UI choices
-    // (like which sub-tab is active) alive while Compose redraws the screen.
-    var selectedScreenTab by remember { mutableStateOf(initialTab) }
-    // `LaunchedEffect(initialTab)` syncs the tab if the app asks to switch tabs externally.
-    LaunchedEffect(initialTab) {
+    // `rememberSaveable` keeps the active sub-tab alive across rotations and temporary navigation.
+    var selectedScreenTab by rememberSaveable { mutableStateOf(initialTab) }
+    // `LaunchedEffect(initialTab, tabResetToken)` syncs the tab when the app navigates here explicitly.
+    LaunchedEffect(initialTab, tabResetToken) {
         selectedScreenTab = initialTab
     }
     var selectedTransactionForEdit by remember { mutableStateOf<Transaction?>(null) }
@@ -120,6 +124,7 @@ fun CashFlowScreen(
     // database (a bill is paid, a shift is punched, a rule is saved), `uiState`
     // updates automatically and Compose redraws only the affected cards.
     val uiState by viewModel.uiState.collectAsState()
+    val transactionsUiState by transactionsViewModel.uiState.collectAsState()
 
     // Temporary "on/off" switches controlling which popup dialog or bottom sheet is visible.
     var showEditPaycheckDialog by remember { mutableStateOf(false) }
@@ -137,16 +142,27 @@ fun CashFlowScreen(
     var showCycleFilterMenu by remember { mutableStateOf(false) }
     var showTopBarEditMenu by remember { mutableStateOf(false) }
     var payingDebtTarget by remember { mutableStateOf<Pair<Debt, LocalDate?>?>(null) }
+    // Holds a bill or debt awaiting user confirmation before reverting its PAID state to unpaid.
+    var pendingUnmarkBillConfirm by remember { mutableStateOf<Pair<Bill, LocalDate>?>(null) }
+    var pendingUnmarkDebtConfirm by remember { mutableStateOf<Pair<Debt, LocalDate>?>(null) }
 
     // Shared tap handler for bills and debts across the Hero breakdown, Calendar,
-    // and Upcoming Obligations cards. Bills toggle paid/unpaid immediately in
-    // `DebtsViewModel`; unpaid debts open `PayDebtDialog` so you can confirm the amount.
+    // and Upcoming Obligations cards. Unpaid bills toggle immediately and unpaid debts
+    // open `PayDebtDialog`; already-paid obligations ask for confirmation before unmarking.
     val handleObligationTap: (UpcomingObligationItem) -> Unit = { item ->
         if (item.type == ObligationType.BILL && item.originalBill != null) {
-            viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.originalBill, item.dueDate))
+            val isPaid = item.isPaid ||
+                (uiState.occurrences.isBillPaidForDate(item.originalBill.id, item.dueDate)
+                    ?: item.originalBill.isPaidForDate(item.dueDate, LocalDate.now()))
+            if (isPaid) {
+                pendingUnmarkBillConfirm = item.originalBill to item.dueDate
+            } else {
+                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(item.originalBill, item.dueDate))
+            }
         } else if (item.type == ObligationType.DEBT && item.originalDebt != null) {
-            if (item.isPaid) {
-                viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(item.originalDebt, item.dueDate))
+            val isPaid = item.isPaid || item.originalDebt.isPaidForDate(item.dueDate, LocalDate.now())
+            if (isPaid) {
+                pendingUnmarkDebtConfirm = item.originalDebt to item.dueDate
             } else {
                 payingDebtTarget = item.originalDebt to item.dueDate
             }
@@ -156,11 +172,13 @@ fun CashFlowScreen(
     // Formats dollar amounts cleanly (for example, "$1,250.00").
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
 
-    // `Scaffold` provides the standard page frame (here holding the floating "+"
-    // button on the Transactions tab and padding around the main content).
+    // `Scaffold` provides the standard page frame (holding the floating "+"
+    // Add Transaction button on both sub-tabs and padding around the main content).
     Scaffold(
         floatingActionButton = {
-            if (selectedScreenTab == CashFlowScreenTab.TRANSACTIONS) {
+            if (selectedScreenTab == CashFlowScreenTab.CASH_FLOW ||
+                selectedScreenTab == CashFlowScreenTab.TRANSACTIONS
+            ) {
                 FloatingActionButton(
                     onClick = onNavigateToAddTransaction,
                     containerColor = MaterialTheme.colorScheme.primary,
@@ -350,10 +368,6 @@ fun CashFlowScreen(
                                 )
                             }
                         }
-
-                        IconButton(onClick = onNavigateToAddTransaction) {
-                            Icon(Icons.Default.Add, contentDescription = "Add Transaction")
-                        }
                     }
                 }
             }
@@ -361,12 +375,13 @@ fun CashFlowScreen(
             when (selectedScreenTab) {
                 CashFlowScreenTab.CASH_FLOW -> {
                     // `LazyColumn` is a scrollable vertical list that only draws the cards
-                    // currently visible on screen, keeping scrolling smooth.
+                    // currently visible on screen; extra bottom padding prevents the FAB from
+                    // covering the bottom obligation card.
                     LazyColumn(
                         modifier = Modifier
                             .fillMaxSize()
                             .padding(horizontal = 16.dp),
-                        contentPadding = PaddingValues(top = 6.dp, bottom = 28.dp),
+                        contentPadding = PaddingValues(top = 6.dp, bottom = 84.dp),
                         verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         // 1. Unified Paycheck & Cycle Hero Card (Safe to Spend + Split Bar + 3 Metric Pills + Filter Pill)
@@ -417,11 +432,17 @@ fun CashFlowScreen(
                                 wageEstimate = uiState.wageEstimate,
                                 currencyFormat = currencyFormat,
                                 onToggleBillPaid = { bill, date ->
-                                    viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(bill, date))
+                                    val isPaid = uiState.occurrences.isBillPaidForDate(bill.id, date)
+                                        ?: bill.isPaidForDate(date, LocalDate.now())
+                                    if (isPaid) {
+                                        pendingUnmarkBillConfirm = bill to date
+                                    } else {
+                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(bill, date))
+                                    }
                                 },
                                 onToggleDebtPaid = { debt, date ->
                                     if (debt.isPaidForDate(date, LocalDate.now())) {
-                                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(debt, date))
+                                        pendingUnmarkDebtConfirm = debt to date
                                     } else {
                                         payingDebtTarget = debt to date
                                     }
@@ -664,14 +685,81 @@ fun CashFlowScreen(
             notifications = uiState.unrecognizedNotifications,
             currencyFormat = currencyFormat,
             onDismiss = { showUnrecognizedSheet = false },
-            onLogTransaction = { id, amount, merchant, category, isDiscretionary ->
-                viewModel.onEvent(DebtsCashFlowUiEvent.LogUnrecognizedAsTransaction(id, amount, merchant, category, isDiscretionary))
+            onLogTransaction = { id, amount, merchant, category, isDiscretionary, type ->
+                viewModel.onEvent(
+                    DebtsCashFlowUiEvent.LogUnrecognizedAsTransaction(
+                        notificationId = id,
+                        amount = amount,
+                        merchant = merchant,
+                        category = category,
+                        isDiscretionary = isDiscretionary,
+                        type = type
+                    )
+                )
             },
             onCreateRule = { pattern, category, isDiscretionary, id ->
                 viewModel.onEvent(DebtsCashFlowUiEvent.CreateRuleFromUnrecognized(pattern, category, isDiscretionary, id))
             },
             onDismissNotification = { id ->
                 viewModel.onEvent(DebtsCashFlowUiEvent.ResolveUnrecognizedNotification(id))
+            },
+            availableCategories = transactionsUiState.availableCategories,
+            onDismissAll = {
+                viewModel.onEvent(DebtsCashFlowUiEvent.ResolveAllUnrecognizedNotifications)
+            }
+        )
+    }
+
+    // Confirmation dialog before reverting an already-paid bill back to unpaid.
+    pendingUnmarkBillConfirm?.let { (bill, targetDate) ->
+        AlertDialog(
+            onDismissRequest = { pendingUnmarkBillConfirm = null },
+            title = { Text("Mark as Unpaid?") },
+            text = {
+                Text(
+                    "Are you sure you want to mark \"${bill.name}\" as unpaid? Any linked payment transaction for this date will also be reverted."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleBillPaid(bill, targetDate))
+                        pendingUnmarkBillConfirm = null
+                    }
+                ) {
+                    Text("Mark Unpaid")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUnmarkBillConfirm = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
+
+    // Confirmation dialog before reverting an already-paid debt cycle back to unpaid.
+    pendingUnmarkDebtConfirm?.let { (debt, targetDate) ->
+        AlertDialog(
+            onDismissRequest = { pendingUnmarkDebtConfirm = null },
+            title = { Text("Mark as Unpaid?") },
+            text = {
+                Text("Are you sure you want to mark \"${debt.name}\" as unpaid for this cycle?")
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        viewModel.onEvent(DebtsCashFlowUiEvent.ToggleDebtPaid(debt, targetDate))
+                        pendingUnmarkDebtConfirm = null
+                    }
+                ) {
+                    Text("Mark Unpaid")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { pendingUnmarkDebtConfirm = null }) {
+                    Text("Cancel")
+                }
             }
         )
     }

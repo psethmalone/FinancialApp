@@ -34,7 +34,10 @@ import com.example.financehome.data.remote.GithubReleaseResponse
 import com.example.financehome.domain.VersionComparator
 import com.google.gson.Gson
 import dagger.hilt.android.qualifiers.ApplicationContext
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.flowOn
@@ -367,31 +370,38 @@ class AppUpdateRepository @Inject constructor(
             var lastReportedPercent = -1
 
             // `.use { ... }` automatically closes the file and network streams even if an error occurs.
-            outputStream.use { out ->
-                inputStream.use { `in` ->
-                    while (`in`.read(buffer).also { bytesRead = it } != -1) {
-                        out.write(buffer, 0, bytesRead)
-                        downloadedBytes += bytesRead
+            try {
+                outputStream.use { out ->
+                    inputStream.use { `in` ->
+                        while (`in`.read(buffer).also { bytesRead = it } != -1) {
+                            currentCoroutineContext().ensureActive()
+                            out.write(buffer, 0, bytesRead)
+                            downloadedBytes += bytesRead
 
-                        val percent = if (totalBytes > 0) {
-                            ((downloadedBytes * 100) / totalBytes).toInt()
-                        } else {
-                            0
-                        }
+                            val percent = if (totalBytes > 0) {
+                                ((downloadedBytes * 100) / totalBytes).toInt()
+                            } else {
+                                0
+                            }
 
-                        // Only emit a new progress update when the whole percentage number actually changes.
-                        if (percent != lastReportedPercent) {
-                            lastReportedPercent = percent
-                            emit(
-                                DownloadState.Progress(
-                                    percentage = percent,
-                                    bytesDownloaded = downloadedBytes,
-                                    totalBytes = totalBytes
+                            // Only emit a new progress update when the whole percentage number actually changes.
+                            if (percent != lastReportedPercent) {
+                                lastReportedPercent = percent
+                                emit(
+                                    DownloadState.Progress(
+                                        percentage = percent,
+                                        bytesDownloaded = downloadedBytes,
+                                        totalBytes = totalBytes
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
+            } catch (ce: CancellationException) {
+                // Clean up partial download when the user cancels in-flight, then rethrow cancellation.
+                destFile.delete()
+                throw ce
             }
 
             // Verify completed size if Content-Length was provided
@@ -410,6 +420,8 @@ class AppUpdateRepository @Inject constructor(
             }
 
             emit(DownloadState.Success(destFile))
+        } catch (ce: CancellationException) {
+            throw ce
         } catch (e: Exception) {
             emit(DownloadState.Error(e.localizedMessage ?: "Unknown download error"))
         }

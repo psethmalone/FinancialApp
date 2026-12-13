@@ -48,6 +48,7 @@ import com.example.financehome.domain.SafeToSpendAlertLevel
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import com.example.financehome.ui.theme.ColorWarning
+import com.example.financehome.ui.theme.financeColors
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -67,6 +68,7 @@ fun UnifiedMonthlyHeroCard(
     currencyFormat: NumberFormat,
     onPreviousMonth: () -> Unit = {},
     onNextMonth: () -> Unit = {},
+    onResetToCurrentMonth: () -> Unit = {},
     onToggleBillPaid: (Bill, LocalDate) -> Unit,
     onToggleDebtPaid: (Debt, LocalDate) -> Unit = { _, _ -> },
     onNavigateToCashFlow: () -> Unit,
@@ -77,24 +79,25 @@ fun UnifiedMonthlyHeroCard(
     // bottom sheet is currently open (`true`) or closed (`false`).
     var showScheduleSheet by remember { mutableStateOf(false) }
 
+    val semColors = MaterialTheme.financeColors
     // Pick green, amber, or red colors and icon to match the month's outlook health.
     val statusBadgeColor: Color
     val statusTextColor: Color
     val statusIcon: ImageVector
     when (outlook.statusLevel) {
         OutlookStatusLevel.ON_TRACK -> {
-            statusBadgeColor = ColorIncome.copy(alpha = 0.15f)
-            statusTextColor = ColorIncome
+            statusBadgeColor = semColors.income.copy(alpha = 0.15f)
+            statusTextColor = semColors.income
             statusIcon = Icons.Default.CheckCircle
         }
         OutlookStatusLevel.TIGHT -> {
-            statusBadgeColor = ColorWarning.copy(alpha = 0.18f)
-            statusTextColor = ColorWarning
+            statusBadgeColor = semColors.warning.copy(alpha = 0.18f)
+            statusTextColor = semColors.warning
             statusIcon = Icons.Default.Info
         }
         OutlookStatusLevel.SHORTFALL -> {
-            statusBadgeColor = ColorExpense.copy(alpha = 0.18f)
-            statusTextColor = ColorExpense
+            statusBadgeColor = semColors.expense.copy(alpha = 0.18f)
+            statusTextColor = semColors.expense
             statusIcon = Icons.Default.Warning
         }
     }
@@ -128,7 +131,7 @@ fun UnifiedMonthlyHeroCard(
                     IconButton(
                         onClick = onPreviousMonth,
                         enabled = outlook.monthOffset > 0,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp).size(40.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.ChevronLeft,
@@ -147,7 +150,7 @@ fun UnifiedMonthlyHeroCard(
 
                     IconButton(
                         onClick = onNextMonth,
-                        modifier = Modifier.size(28.dp)
+                        modifier = Modifier.sizeIn(minWidth = 40.dp, minHeight = 40.dp).size(40.dp)
                     ) {
                         Icon(
                             imageVector = Icons.Default.ChevronRight,
@@ -155,6 +158,22 @@ fun UnifiedMonthlyHeroCard(
                             tint = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(18.dp)
                         )
+                    }
+
+                    // 1-tap "Today" jump pill whenever viewing a future month.
+                    if (outlook.monthOffset > 0) {
+                        Surface(
+                            onClick = onResetToCurrentMonth,
+                            shape = RoundedCornerShape(10.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)
+                        ) {
+                            Text(
+                                text = "Today",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
 
@@ -886,6 +905,18 @@ private fun MonthlyIncomeBreakdownCard(
                     amount = outlook.pendingRefundsIncome,
                     currencyFormat = currencyFormat
                 )
+            }
+            if (outlook.refundSourceLabels.isNotEmpty() && outlook.estimatedRefundsIncome > 0.01) {
+                outlook.refundSourceLabels.forEach { sourceLabel ->
+                    Text(
+                        text = "• $sourceLabel",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.padding(start = 8.dp)
+                    )
+                }
             }
 
             if (outlook.monthOffset == 0) {

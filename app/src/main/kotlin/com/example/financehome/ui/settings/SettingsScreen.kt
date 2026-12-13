@@ -110,7 +110,48 @@ fun SettingsScreen(
     val parserTestResult = uiState.parserTestResult
 
     var showResetDialog by remember { mutableStateOf(false) }
+    var keepMonitoredAppsOnReset by remember { mutableStateOf(true) }
+    var pendingResetBackupFile by remember { mutableStateOf<File?>(null) }
     var showSandboxDialog by remember { mutableStateOf(false) }
+
+    // Safe Backup & Reset flow: asks the user where to save the JSON backup first, verifies the write
+    // succeeds, and only then clears local app data.
+    val backupAndResetSaveLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { uri: Uri? ->
+        val backupFile = pendingResetBackupFile
+        pendingResetBackupFile = null
+        if (uri == null || backupFile == null) {
+            Toast.makeText(context, "Backup cancelled — no data was reset.", Toast.LENGTH_SHORT).show()
+            return@rememberLauncherForActivityResult
+        }
+        val wroteOk = try {
+            val out = context.contentResolver.openOutputStream(uri)
+            if (out == null) {
+                false
+            } else {
+                backupFile.inputStream().use { input ->
+                    out.use { output ->
+                        input.copyTo(output)
+                        output.flush()
+                    }
+                }
+                true
+            }
+        } catch (_: Exception) {
+            false
+        }
+        if (wroteOk) {
+            viewModel.onEvent(
+                SettingsUiEvent.ResetAllData(keepMonitoredApps = keepMonitoredAppsOnReset) {
+                    Toast.makeText(context, "Backup saved and data reset complete!", Toast.LENGTH_SHORT).show()
+                    onDataReset()
+                }
+            )
+        } else {
+            Toast.makeText(context, "Could not write backup file — data was not reset.", Toast.LENGTH_LONG).show()
+        }
+    }
 
     // Android file picker for selecting a `.json` backup file to restore into Room.
     val restoreLauncher = rememberLauncherForActivityResult(
@@ -148,7 +189,21 @@ fun SettingsScreen(
             contentPadding = PaddingValues(top = 12.dp, bottom = 80.dp),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Real-Time Notification Detection Card
+            // Top Settings Header (uses "Settings & Preferences" so it never collides with bottom-nav "Settings")
+            item {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Settings & Preferences",
+                        style = MaterialTheme.typography.headlineSmall.copy(fontWeight = FontWeight.Bold)
+                    )
+                    Text(
+                        text = "Notification permissions, rules, sync, backups & diagnostics",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+
             // Real-Time Notification Detection & Health Check Card
             item {
                 val overallHealthy = hasNotificationPermission && isPostNotificationsGranted
@@ -350,10 +405,20 @@ fun SettingsScreen(
                             .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "Rules & Financial Profile",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.RuleFolder,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary
+                            )
+                            Text(
+                                text = "Rules & Financial Profile",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                            )
+                        }
                         Text(
                             text = "Configure merchant auto-categorization, recurring rent tags, and your pay/debt baseline.",
                             style = MaterialTheme.typography.bodySmall,
@@ -371,7 +436,7 @@ fun SettingsScreen(
                             onClick = onNavigateToOnboarding,
                             modifier = Modifier.fillMaxWidth()
                         ) {
-                            Icon(Icons.Default.Tune, contentDescription = null)
+                            Icon(Icons.Default.Assignment, contentDescription = null)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text("Setup Questionnaire (Review & Edit)")
                         }
@@ -398,10 +463,20 @@ fun SettingsScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Cloud Sync & Backups",
-                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-                                )
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CloudSync,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                    Text(
+                                        text = "Cloud Sync & Backups",
+                                        style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                                    )
+                                }
                                 Text(
                                     text = "Mirror data to Firebase Firestore or export/import local JSON and CSV snapshots.",
                                     style = MaterialTheme.typography.bodySmall,
@@ -929,11 +1004,21 @@ fun SettingsScreen(
                             .padding(18.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Text(
-                            text = "Danger Zone",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.error
-                        )
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Warning,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error
+                            )
+                            Text(
+                                text = "Danger Zone",
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
                         Text(
                             text = "Permanently wipe local transactions, bills, budgets, and preferences. Export a JSON backup first if you may want to restore.",
                             style = MaterialTheme.typography.bodySmall,
@@ -1018,6 +1103,7 @@ fun SettingsScreen(
             updateInfo = info,
             downloadState = downloadState,
             onStartDownload = { viewModel.onEvent(SettingsUiEvent.StartDownload(info.downloadUrl)) },
+            onCancelDownload = { viewModel.onEvent(SettingsUiEvent.CancelUpdateDownload) },
             onDismiss = { viewModel.onEvent(SettingsUiEvent.DismissUpdateDialog) }
         )
     }
@@ -1126,10 +1212,27 @@ fun SettingsScreen(
                         style = MaterialTheme.typography.bodyMedium
                     )
                     Text(
-                        text = "Tip: Choose \"Backup & Reset\" to save a backup JSON file first so you can restore your real data anytime!",
+                        text = "Tip: Choose \"Backup & Reset\" to save a JSON backup file first—data is only wiped after the backup finishes saving.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.primary
                     )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable { keepMonitoredAppsOnReset = !keepMonitoredAppsOnReset }
+                            .padding(top = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Checkbox(
+                            checked = keepMonitoredAppsOnReset,
+                            onCheckedChange = { keepMonitoredAppsOnReset = it }
+                        )
+                        Text(
+                            text = "Keep monitored bank & SMS app filters",
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
                 }
             },
             confirmButton = {
@@ -1138,13 +1241,8 @@ fun SettingsScreen(
                         showResetDialog = false
                         viewModel.onEvent(
                             SettingsUiEvent.ExportFullBackup { file ->
-                                shareJsonFile(context, file)
-                                viewModel.onEvent(
-                                    SettingsUiEvent.ResetAllData {
-                                        Toast.makeText(context, "Data reset complete. Starting fresh!", Toast.LENGTH_SHORT).show()
-                                        onDataReset()
-                                    }
-                                )
+                                pendingResetBackupFile = file
+                                backupAndResetSaveLauncher.launch(file.name.ifBlank { "financehome_backup.json" })
                             }
                         )
                     },
@@ -1159,7 +1257,7 @@ fun SettingsScreen(
                         onClick = {
                             showResetDialog = false
                             viewModel.onEvent(
-                                SettingsUiEvent.ResetAllData {
+                                SettingsUiEvent.ResetAllData(keepMonitoredApps = keepMonitoredAppsOnReset) {
                                     Toast.makeText(context, "Data wiped. Starting fresh!", Toast.LENGTH_SHORT).show()
                                     onDataReset()
                                 }

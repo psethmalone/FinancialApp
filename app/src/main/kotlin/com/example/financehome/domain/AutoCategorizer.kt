@@ -100,6 +100,15 @@ object AutoCategorizer {
         "hospital", "dental", "doctor", "health", "optometry"
     )
 
+    private val DEFAULT_INCOME_KEYWORDS = listOf(
+        "direct deposit", "payroll", "paycheck", "salary", "ach credit",
+        "ach deposit", "employer deposit"
+    )
+
+    private val DEFAULT_REFUND_KEYWORDS = listOf(
+        "refund", "reimbursement", "return credit"
+    )
+
     /**
      * Categorizes a transaction for [merchant] based on [userRules] (custom rules taught by the user)
      * first, then falls back to built-in dictionary rules in priority order.
@@ -224,6 +233,30 @@ object AutoCategorizer {
             if (cleanMerchant.contains(kw)) {
                 return CategorizationResult(
                     category = "Health & Care",
+                    isDiscretionary = false,
+                    isRecurringRent = false,
+                    matchedKeyword = kw
+                )
+            }
+        }
+
+        // 10. Check Payroll / Direct Deposit Income (Income, not discretionary spend)
+        for (kw in DEFAULT_INCOME_KEYWORDS) {
+            if (cleanMerchant.contains(kw)) {
+                return CategorizationResult(
+                    category = "Income",
+                    isDiscretionary = false,
+                    isRecurringRent = false,
+                    matchedKeyword = kw
+                )
+            }
+        }
+
+        // 11. Check Explicit Refunds & Reimbursements
+        for (kw in DEFAULT_REFUND_KEYWORDS) {
+            if (cleanMerchant.contains(kw)) {
+                return CategorizationResult(
+                    category = "Refund",
                     isDiscretionary = false,
                     isRecurringRent = false,
                     matchedKeyword = kw

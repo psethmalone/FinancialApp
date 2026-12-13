@@ -28,6 +28,7 @@ import com.example.financehome.data.model.BillRecurrence
 import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.DebtType
 import com.example.financehome.data.model.TimePunchEntity
+import com.example.financehome.data.model.TransactionType
 import com.example.financehome.data.model.UnrecognizedNotification
 import com.example.financehome.domain.BillCycleStatus
 import com.example.financehome.domain.BillPaymentRecord
@@ -232,6 +233,7 @@ sealed interface DebtsCashFlowUiEvent {
     data class SetCycleFilterMode(val mode: CycleFilterMode) : DebtsCashFlowUiEvent
     data class SetCustomCycleRange(val start: LocalDate, val end: LocalDate) : DebtsCashFlowUiEvent
     data class ResolveUnrecognizedNotification(val id: String) : DebtsCashFlowUiEvent
+    data object ResolveAllUnrecognizedNotifications : DebtsCashFlowUiEvent
     data class DeleteUnrecognizedNotification(val id: String) : DebtsCashFlowUiEvent
     data class LogUnrecognizedAsTransaction(
         val notificationId: String,
@@ -239,7 +241,8 @@ sealed interface DebtsCashFlowUiEvent {
         val merchant: String,
         val category: String,
         val isDiscretionary: Boolean,
-        val notes: String? = null
+        val notes: String? = null,
+        val type: TransactionType = TransactionType.DEBIT
     ) : DebtsCashFlowUiEvent
     data class CreateRuleFromUnrecognized(
         val merchantKeyword: String,

@@ -51,6 +51,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material.icons.filled.CalendarMonth
 import androidx.compose.material.icons.filled.ChevronLeft
 import androidx.compose.material.icons.filled.ChevronRight
@@ -573,16 +574,26 @@ fun CashFlowEditWageDialog(
     )
 }
 
+/** Identifies which punch timestamp field is currently open in the Material 3 TimePicker dialog. */
+private enum class ShiftTimeField(val label: String) {
+    CLOCK_IN("Clock In"),
+    CLOCK_OUT("Clock Out"),
+    LUNCH_OUT("Lunch Out"),
+    LUNCH_IN("Lunch In")
+}
+
 /**
  * Popup dialog to create a new manual Time Clock shift or edit/delete an existing
  * [TimePunchEntity]. Supports Quick Total Hrs auto-fill, individual Clock In / Lunch /
- * Clock Out timestamps (including overnight shifts), plus Holiday and Sick hours.
+ * Clock Out timestamps (including overnight shifts) with 1-tap Material 3 TimePickers,
+ * plus Holiday and Sick hours.
  *
  * Inputs:
  * - [initialPunch]: Shift to pre-load for editing, or null to start a blank shift.
  * - [recentPunches]: Up to 12 recent shifts shown as quick-pick chips at the top.
  * - [onSave], [onDelete]: Forwarded to `DebtsViewModel` via `CashFlowScreen`.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun CashFlowEditShiftDialog(
     initialPunch: TimePunchEntity?,
@@ -614,6 +625,7 @@ fun CashFlowEditShiftDialog(
     var holidayHoursText by remember { mutableStateOf(formatPositiveDecimal(initialPunch?.holidayHours)) }
     var sickHoursText by remember { mutableStateOf(formatPositiveDecimal(initialPunch?.sickHours)) }
     var notesText by remember { mutableStateOf(initialPunch?.notes.orEmpty()) }
+    var activeTimePickerField by remember { mutableStateOf<ShiftTimeField?>(null) }
 
     // Helper called when tapping "+ New Shift" or any recent shift chip to populate all fields.
     fun loadPunchIntoFields(punch: TimePunchEntity?) {
@@ -777,6 +789,11 @@ fun CashFlowEditShiftDialog(
                         onValueChange = { clockInText = it },
                         label = { Text("Clock In *") },
                         placeholder = { Text("08:00") },
+                        trailingIcon = {
+                            IconButton(onClick = { activeTimePickerField = ShiftTimeField.CLOCK_IN }) {
+                                Icon(Icons.Default.AccessTime, contentDescription = "Pick Clock In time")
+                            }
+                        },
                         isError = !clockInValid,
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -786,6 +803,11 @@ fun CashFlowEditShiftDialog(
                         onValueChange = { clockOutText = it },
                         label = { Text("Clock Out") },
                         placeholder = { Text("17:00") },
+                        trailingIcon = {
+                            IconButton(onClick = { activeTimePickerField = ShiftTimeField.CLOCK_OUT }) {
+                                Icon(Icons.Default.AccessTime, contentDescription = "Pick Clock Out time")
+                            }
+                        },
                         isError = !clockOutValid,
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -798,6 +820,11 @@ fun CashFlowEditShiftDialog(
                         onValueChange = { lunchOutText = it },
                         label = { Text("Lunch Out") },
                         placeholder = { Text("12:00") },
+                        trailingIcon = {
+                            IconButton(onClick = { activeTimePickerField = ShiftTimeField.LUNCH_OUT }) {
+                                Icon(Icons.Default.AccessTime, contentDescription = "Pick Lunch Out time")
+                            }
+                        },
                         isError = !lunchOutValid,
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -807,6 +834,11 @@ fun CashFlowEditShiftDialog(
                         onValueChange = { lunchInText = it },
                         label = { Text("Lunch In") },
                         placeholder = { Text("12:30") },
+                        trailingIcon = {
+                            IconButton(onClick = { activeTimePickerField = ShiftTimeField.LUNCH_IN }) {
+                                Icon(Icons.Default.AccessTime, contentDescription = "Pick Lunch In time")
+                            }
+                        },
                         isError = !lunchInValid,
                         singleLine = true,
                         modifier = Modifier.weight(1f)
@@ -907,6 +939,60 @@ fun CashFlowEditShiftDialog(
             TextButton(onClick = onDismiss) { Text("Cancel") }
         }
     )
+
+    // Material 3 TimePicker popup opened when tapping the clock icon inside any shift time box.
+    activeTimePickerField?.let { field ->
+        val currentText = when (field) {
+            ShiftTimeField.CLOCK_IN -> clockInText
+            ShiftTimeField.CLOCK_OUT -> clockOutText
+            ShiftTimeField.LUNCH_OUT -> lunchOutText
+            ShiftTimeField.LUNCH_IN -> lunchInText
+        }
+        val initialTime = parseShiftTime(currentText) ?: when (field) {
+            ShiftTimeField.CLOCK_IN -> LocalTime.of(8, 0)
+            ShiftTimeField.LUNCH_OUT -> LocalTime.of(12, 0)
+            ShiftTimeField.LUNCH_IN -> LocalTime.of(12, 30)
+            ShiftTimeField.CLOCK_OUT -> LocalTime.of(17, 0)
+        }
+        val pickerState = rememberTimePickerState(
+            initialHour = initialTime.hour,
+            initialMinute = initialTime.minute,
+            is24Hour = false
+        )
+        AlertDialog(
+            onDismissRequest = { activeTimePickerField = null },
+            title = { Text("Select ${field.label} Time") },
+            text = {
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    TimePicker(state = pickerState)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val formatted = LocalTime.of(pickerState.hour, pickerState.minute).format(timeFmt)
+                        when (field) {
+                            ShiftTimeField.CLOCK_IN -> clockInText = formatted
+                            ShiftTimeField.CLOCK_OUT -> clockOutText = formatted
+                            ShiftTimeField.LUNCH_OUT -> lunchOutText = formatted
+                            ShiftTimeField.LUNCH_IN -> lunchInText = formatted
+                        }
+                        activeTimePickerField = null
+                    }
+                ) {
+                    Text("Set Time")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { activeTimePickerField = null }) {
+                    Text("Cancel")
+                }
+            }
+        )
+    }
 }
 
 /**

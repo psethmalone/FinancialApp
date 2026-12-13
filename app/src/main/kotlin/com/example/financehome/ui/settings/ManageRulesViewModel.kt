@@ -100,6 +100,32 @@ class ManageRulesViewModel @Inject constructor(
         }
     }
 
+    /**
+     * Updates an existing `CategoryRule` in Room after trimming/validating its keyword.
+     */
+    fun updateRule(
+        existing: CategoryRule,
+        keyword: String,
+        category: String,
+        isDiscretionary: Boolean,
+        isRecurringRent: Boolean
+    ) {
+        val trimmed = keyword.trim().lowercase()
+        if (trimmed.length < 2 || com.example.financehome.service.NotificationParser.DISALLOWED_MERCHANT_WORDS.contains(trimmed)) {
+            return
+        }
+        viewModelScope.launch {
+            transactionRepo.updateRule(
+                existing.copy(
+                    keyword = trimmed,
+                    category = category,
+                    isDiscretionary = isDiscretionary,
+                    isRecurringRent = isRecurringRent
+                )
+            )
+        }
+    }
+
     /** Removes any invalid/overly generic rules detected in the database. */
     fun purgeMalformedRules() {
         viewModelScope.launch {

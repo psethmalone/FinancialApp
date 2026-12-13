@@ -61,6 +61,7 @@ class NotificationFilterRepository @Inject constructor(
         private const val KEY_SMS_ENABLED = "sms_enabled"
         private const val KEY_SMS_KEYWORDS = "sms_keywords"
         private const val KEY_REQUIRE_DOLLAR_SMS = "require_dollar_sms"
+        private const val KEY_SMS_KEYWORDS_V65_SEEDED = "sms_keywords_v65_seeded"
 
         val DEFAULT_MONITORED_PACKAGES = setOf(
             "com.squareup.cash",
@@ -82,15 +83,31 @@ class NotificationFilterRepository @Inject constructor(
             "com.paypal.android.p2pmobile",
             "com.google.android.apps.messaging",
             "com.samsung.android.messaging",
+            "com.samsung.android.app.message",
             "com.android.mms",
-            "com.verizon.messaging"
+            "com.verizon.messaging",
+            "com.google.android.apps.googlevoice",
+            "com.att.android.mobile.attmessages",
+            "com.motorola.messaging",
+            "com.oneplus.mms",
+            "com.textra",
+            "org.fossify.messages",
+            "com.p1.chompsms"
         )
 
         val DEFAULT_SMS_PACKAGES = setOf(
             "com.google.android.apps.messaging",
             "com.samsung.android.messaging",
+            "com.samsung.android.app.message",
             "com.android.mms",
             "com.verizon.messaging",
+            "com.google.android.apps.googlevoice",
+            "com.att.android.mobile.attmessages",
+            "com.motorola.messaging",
+            "com.oneplus.mms",
+            "com.textra",
+            "org.fossify.messages",
+            "com.p1.chompsms",
             "com.whatsapp",
             "org.thoughtcrime.securesms"
         )
@@ -115,6 +132,7 @@ class NotificationFilterRepository @Inject constructor(
             "charles schwab",
             "credit union",
             "chime",
+            "ally",
             "bank",
             "card",
             "debit",
@@ -124,15 +142,39 @@ class NotificationFilterRepository @Inject constructor(
             "spent",
             "paid",
             "authorized",
+            "approved",
             "alert",
             "fraud",
-            "transaction"
+            "transaction",
+            "deposit",
+            "direct deposit",
+            "payroll",
+            "paycheck",
+            "salary",
+            "ach",
+            "withdrawal",
+            "zelle",
+            "venmo",
+            "cash app",
+            "paypal",
+            "acct",
+            "account",
+            "ending",
+            "pos",
+            "transfer",
+            "payment",
+            "posted",
+            "credited",
+            "debited",
+            "usd"
         )
 
         val POPULAR_APPS = listOf(
             InstalledAppOption("com.google.android.apps.messaging", "Google Messages (SMS)", isSmsApp = true, isPredefined = true),
             InstalledAppOption("com.samsung.android.messaging", "Samsung Messages (SMS)", isSmsApp = true, isPredefined = true),
+            InstalledAppOption("com.samsung.android.app.message", "Samsung Messages (Alt SMS)", isSmsApp = true, isPredefined = true),
             InstalledAppOption("com.android.mms", "Default Text Messages (SMS)", isSmsApp = true, isPredefined = true),
+            InstalledAppOption("com.google.android.apps.googlevoice", "Google Voice (SMS)", isSmsApp = true, isPredefined = true),
             InstalledAppOption("com.squareup.cash", "Cash App", isSmsApp = false, isPredefined = true),
             InstalledAppOption("com.ally.mobile", "Ally Bank", isSmsApp = false, isPredefined = true),
             InstalledAppOption("com.chase.sig.android", "Chase Mobile", isSmsApp = false, isPredefined = true),
@@ -157,17 +199,33 @@ class NotificationFilterRepository @Inject constructor(
     private val _config = MutableStateFlow(loadConfig())
     val config: StateFlow<NotificationFilterConfig> = _config.asStateFlow()
 
-    /** Reads saved monitored apps, SMS settings, and keywords, using the default sets on first run. */
+    /** Reads saved monitored apps, SMS settings, and keywords, migrating existing installs with new SMS rules. */
     private fun loadConfig(): NotificationFilterConfig {
-        val packages = prefs.getStringSet(KEY_MONITORED_PACKAGES, null) ?: DEFAULT_MONITORED_PACKAGES
+        val disabled = loadDisabledPackages()
+        var packages = (prefs.getStringSet(KEY_MONITORED_PACKAGES, null) ?: DEFAULT_MONITORED_PACKAGES).toSet()
         val smsEnabled = prefs.getBoolean(KEY_SMS_ENABLED, true)
-        val keywords = prefs.getStringSet(KEY_SMS_KEYWORDS, null) ?: DEFAULT_SMS_KEYWORDS
+        var keywords = (prefs.getStringSet(KEY_SMS_KEYWORDS, null) ?: DEFAULT_SMS_KEYWORDS).toSet()
         val reqDollar = prefs.getBoolean(KEY_REQUIRE_DOLLAR_SMS, true)
 
+        if (!prefs.getBoolean(KEY_SMS_KEYWORDS_V65_SEEDED, false)) {
+            val upgradedKeywords = keywords + DEFAULT_SMS_KEYWORDS
+            val upgradedPackages = packages + (DEFAULT_SMS_PACKAGES - disabled)
+            val editor = prefs.edit().putBoolean(KEY_SMS_KEYWORDS_V65_SEEDED, true)
+            if (prefs.contains(KEY_SMS_KEYWORDS)) {
+                editor.putStringSet(KEY_SMS_KEYWORDS, upgradedKeywords)
+            }
+            if (prefs.contains(KEY_MONITORED_PACKAGES)) {
+                editor.putStringSet(KEY_MONITORED_PACKAGES, upgradedPackages)
+            }
+            editor.apply()
+            keywords = upgradedKeywords
+            packages = upgradedPackages
+        }
+
         return NotificationFilterConfig(
-            monitoredPackages = packages.toSet(),
+            monitoredPackages = packages,
             isSmsEnabled = smsEnabled,
-            smsKeywords = keywords.toSet(),
+            smsKeywords = keywords,
             requireDollarSignForSms = reqDollar
         )
     }
@@ -203,12 +261,18 @@ class NotificationFilterRepository @Inject constructor(
         return false
     }
 
-    /** Returns `true` if [packageName] looks like a text-messaging / SMS app. */
+    /** Returns `true` if [packageName] looks like the phone's default SMS app or any known text app. */
     fun isSmsApp(packageName: String): Boolean {
+        val defaultSmsPkg = runCatching {
+            android.provider.Telephony.Sms.getDefaultSmsPackage(context)
+        }.getOrNull()
+        if (!defaultSmsPkg.isNullOrBlank() && packageName == defaultSmsPkg) return true
         return DEFAULT_SMS_PACKAGES.contains(packageName) ||
                 packageName.contains("messaging", ignoreCase = true) ||
                 packageName.contains("sms", ignoreCase = true) ||
-                packageName.contains("mms", ignoreCase = true)
+                packageName.contains("mms", ignoreCase = true) ||
+                packageName.endsWith(".message", ignoreCase = true) ||
+                packageName.endsWith(".messages", ignoreCase = true)
     }
 
     /** Flips monitoring on or off for [packageName]. */

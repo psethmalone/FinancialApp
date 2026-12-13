@@ -493,16 +493,24 @@ private fun BillsStep(
         Text("Quick-Add Preset Bills:", style = MaterialTheme.typography.labelMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val presets = listOf(
-                Triple("Electric & Power", 115.0, "Utilities"),
-                Triple("Car Insurance", 130.0, "Insurance"),
-                Triple("Cell Phone", 65.0, "Utilities"),
-                Triple("Gym Membership", 35.0, "Subscriptions"),
-                Triple("Streaming Subs", 20.0, "Subscriptions")
+                Quadruple("Rent / Mortgage", 1200.0, "Housing", 1),
+                Quadruple("Electric & Power", 115.0, "Utilities", 15),
+                Quadruple("Car Insurance", 130.0, "Insurance", 15),
+                Quadruple("Cell Phone", 65.0, "Utilities", 15),
+                Quadruple("Gym Membership", 35.0, "Subscriptions", 15),
+                Quadruple("Streaming Subs", 20.0, "Subscriptions", 15)
             )
-            items(presets) { (name, amt, cat) ->
+            items(presets) { (name, amt, cat, dueDay) ->
+                val alreadyAdded = state.bills.any { it.name.equals(name, ignoreCase = true) }
                 SuggestionChip(
-                    onClick = { viewModel.addBill(name, amt, 15, cat) },
-                    label = { Text("+ $name (${currencyFormat.format(amt)})") }
+                    onClick = { viewModel.addBill(name, amt, dueDay, cat) },
+                    enabled = !alreadyAdded,
+                    label = {
+                        Text(
+                            if (alreadyAdded) "✓ $name (${currencyFormat.format(amt)})"
+                            else "+ $name (${currencyFormat.format(amt)})"
+                        )
+                    }
                 )
             }
         }
@@ -557,6 +565,9 @@ private fun BillsStep(
         var amount by remember { mutableStateOf("") }
         var day by remember { mutableStateOf("1") }
         var category by remember { mutableStateOf("Utilities") }
+        val billCategories = remember {
+            listOf("Housing", "Utilities", "Insurance", "Subscriptions", "Phone/Internet", "Other")
+        }
 
         AlertDialog(
             onDismissRequest = { showCustomDialog = false },
@@ -586,6 +597,16 @@ private fun BillsStep(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    Text("Category:", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(billCategories) { cat ->
+                            FilterChip(
+                                selected = category == cat,
+                                onClick = { category = cat },
+                                label = { Text(cat, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
                 }
             },
             confirmButton = {
@@ -632,14 +653,23 @@ private fun DebtsStep(
         Text("Quick-Add Common Debts:", style = MaterialTheme.typography.labelMedium)
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             val debtPresets = listOf(
-                Quadruple("Chase Sapphire CC", 1500.0, 24.99, 50.0),
-                Quadruple("Auto Loan", 12000.0, 5.9, 320.0),
-                Quadruple("Student Loan", 18000.0, 4.5, 200.0)
+                DebtPreset("Chase Sapphire CC", 1500.0, 24.99, 50.0, DebtType.CREDIT_CARD),
+                DebtPreset("Auto Loan", 12000.0, 5.9, 320.0, DebtType.LOAN),
+                DebtPreset("Student Loan", 18000.0, 4.5, 200.0, DebtType.LOAN)
             )
-            items(debtPresets) { (name, bal, apr, minPay) ->
+            items(debtPresets) { preset ->
+                val alreadyAdded = state.debts.any { it.name.equals(preset.name, ignoreCase = true) }
                 SuggestionChip(
-                    onClick = { viewModel.addDebt(name, bal, apr, minPay, DebtType.CREDIT_CARD) },
-                    label = { Text("+ $name (${currencyFormat.format(bal)})") }
+                    onClick = {
+                        viewModel.addDebt(preset.name, preset.balance, preset.apr, preset.minPayment, preset.type)
+                    },
+                    enabled = !alreadyAdded,
+                    label = {
+                        Text(
+                            if (alreadyAdded) "✓ ${preset.name} (${currencyFormat.format(preset.balance)})"
+                            else "+ ${preset.name} (${currencyFormat.format(preset.balance)})"
+                        )
+                    }
                 )
             }
         }
@@ -679,7 +709,11 @@ private fun DebtsStep(
                     ) {
                         Column {
                             Text(debt.name, style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Bold))
-                            Text("APR: ${String.format("%.2f", debt.aprPercent)}% • Min: ${currencyFormat.format(debt.minPayment)}/mo", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                            Text(
+                                "APR: ${String.format("%.2f", debt.aprPercent)}% • Min: ${currencyFormat.format(debt.minPayment)}/mo • Due ${ordinalDay(debt.dueDayOfMonth)}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Text(
@@ -702,12 +736,30 @@ private fun DebtsStep(
         var balance by remember { mutableStateOf("") }
         var apr by remember { mutableStateOf("21.99") }
         var minPayment by remember { mutableStateOf("50.00") }
+        var selectedType by remember { mutableStateOf(DebtType.CREDIT_CARD) }
+        var dueDayText by remember { mutableStateOf("15") }
 
         AlertDialog(
             onDismissRequest = { showCustomDebtDialog = false },
             title = { Text("Add Debt / Loan") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("Account Type:", style = MaterialTheme.typography.labelMedium)
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(DebtType.entries) { debtType ->
+                            val typeLabel = when (debtType) {
+                                DebtType.CREDIT_CARD -> "Credit Card"
+                                DebtType.LOAN -> "Loan"
+                                DebtType.MORTGAGE -> "Mortgage"
+                                DebtType.OTHER -> "Other"
+                            }
+                            FilterChip(
+                                selected = selectedType == debtType,
+                                onClick = { selectedType = debtType },
+                                label = { Text(typeLabel, style = MaterialTheme.typography.labelSmall) }
+                            )
+                        }
+                    }
                     OutlinedTextField(
                         value = name,
                         onValueChange = { name = it },
@@ -739,6 +791,14 @@ private fun DebtsStep(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
+                    OutlinedTextField(
+                        value = dueDayText,
+                        onValueChange = { dueDayText = it },
+                        label = { Text("Due Day (1–31)") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             },
             confirmButton = {
@@ -747,8 +807,16 @@ private fun DebtsStep(
                         val parsedBal = balance.toDoubleOrNull() ?: 0.0
                         val parsedApr = apr.toDoubleOrNull() ?: 0.0
                         val parsedMin = minPayment.toDoubleOrNull() ?: 0.0
+                        val parsedDueDay = dueDayText.toIntOrNull()?.coerceIn(1, 31) ?: 15
                         if (name.isNotBlank() && parsedBal > 0) {
-                            viewModel.addDebt(name.trim(), parsedBal, parsedApr, parsedMin, DebtType.CREDIT_CARD)
+                            viewModel.addDebt(
+                                name = name.trim(),
+                                balance = parsedBal,
+                                aprPercent = parsedApr,
+                                minPayment = parsedMin,
+                                type = selectedType,
+                                dueDayOfMonth = parsedDueDay
+                            )
                             showCustomDebtDialog = false
                         }
                     }
@@ -938,6 +1006,14 @@ private fun SummaryRow(label: String, value: String, valueColor: Color, isBold: 
 }
 
 private data class Quadruple<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
+
+private data class DebtPreset(
+    val name: String,
+    val balance: Double,
+    val apr: Double,
+    val minPayment: Double,
+    val type: DebtType
+)
 
 /**
  * Reusable calendar popup allowing the user to pick their next or most recent payday.

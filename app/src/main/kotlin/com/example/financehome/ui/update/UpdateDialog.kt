@@ -57,6 +57,7 @@ fun UpdateDialog(
     downloadState: DownloadState,
     onStartDownload: () -> Unit,
     onDismiss: () -> Unit,
+    onCancelDownload: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     // LocalContext gives us the Android Context needed for Toasts and starting the installer screen.
@@ -66,10 +67,8 @@ fun UpdateDialog(
 
     AlertDialog(
         onDismissRequest = {
-            // Prevent accidentally closing the dialog by tapping outside while downloading.
-            if (downloadState !is DownloadState.Progress) {
-                onDismiss()
-            }
+            // Allow dismissing into the background even during download so the user is never trapped.
+            onDismiss()
         },
         icon = {
             // Circular badge behind the top system-update icon.
@@ -255,7 +254,21 @@ fun UpdateDialog(
             }
         },
         dismissButton = {
-            if (downloadState !is DownloadState.Progress) {
+            if (downloadState is DownloadState.Progress) {
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(onClick = onDismiss) {
+                        Text("Background")
+                    }
+                    if (onCancelDownload != null) {
+                        OutlinedButton(
+                            onClick = onCancelDownload,
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Text("Cancel")
+                        }
+                    }
+                }
+            } else {
                 OutlinedButton(
                     onClick = onDismiss,
                     shape = RoundedCornerShape(10.dp)

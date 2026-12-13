@@ -37,6 +37,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.firstOrNull
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.io.File
@@ -79,10 +80,69 @@ class SwipeCategorizeViewModel @Inject constructor(
     private val _batchMessage = MutableStateFlow<String?>(null)
     val batchMessage: StateFlow<String?> = _batchMessage.asStateFlow()
 
+    // IDs of cards the user chose to skip during this session so they move to the back of the queue.
+    private val _skippedIds = MutableStateFlow<Set<String>>(emptySet())
+    val skippedIds: StateFlow<Set<String>> = _skippedIds.asStateFlow()
+
+    // Stack of recent categorizations so the user can undo the previous swipe/tap cleanly.
+    private data class CategorizationUndoEntry(
+        val previousTransactions: List<Transaction>,
+        val createdRuleId: String?,
+        val merchantLabel: String
+    )
+
+    private val undoStack = ArrayDeque<CategorizationUndoEntry>()
+    private val _canUndo = MutableStateFlow(false)
+    val canUndo: StateFlow<Boolean> = _canUndo.asStateFlow()
+
+    /**
+     * Temporarily skips [transactionId] for this session so the next uncategorized card appears.
+     * If every uncategorized item has been skipped, resets the skip set so the queue cycles cleanly.
+     */
+    fun skipTransaction(transactionId: String) {
+        val nextSkipped = _skippedIds.value + transactionId
+        val allSkipped = uncategorizedTransactions.value.isNotEmpty() &&
+            uncategorizedTransactions.value.all { it.id in nextSkipped }
+        _skippedIds.value = if (allSkipped) emptySet() else nextSkipped
+    }
+
+    /**
+     * Restores the exact pre-batch transaction rows from the last swipe/tap and deletes any rule
+     * that swipe created.
+     */
+    fun undoLastCategorization() {
+        val entry = undoStack.removeLastOrNull() ?: return
+        _canUndo.value = undoStack.isNotEmpty()
+        viewModelScope.launch {
+            if (entry.previousTransactions.isNotEmpty()) {
+                transactionRepo.insertTransactions(entry.previousTransactions)
+            }
+            if (entry.createdRuleId != null) {
+                transactionRepo.deleteRuleById(entry.createdRuleId)
+            }
+            val msg = if (entry.merchantLabel.isNotBlank()) {
+                "Undid categorization for '${entry.merchantLabel}'"
+            } else {
+                "Undid last categorization"
+            }
+            showTemporaryBanner(msg)
+        }
+    }
+
+    /** Shows [message] in the top toast banner for 3 seconds unless replaced by a newer message. */
+    private suspend fun showTemporaryBanner(message: String) {
+        _batchMessage.value = message
+        delay(3000)
+        if (_batchMessage.value == message) {
+            _batchMessage.value = null
+        }
+    }
+
     /**
      * Classifies the current transaction (plus any other uncategorized ones from the same merchant),
-     * optionally saves a new `CategoryRule` so `AutoCategorizer` remembers this merchant forever,
-     * and shows a brief confirmation banner.
+     * snapshots matching rows beforehand so `undoLastCategorization()` can revert them, optionally
+     * saves a new `CategoryRule` so `AutoCategorizer` remembers this merchant forever, and shows a
+     * brief confirmation banner.
      *
      * @param transaction The card the user just swiped.
      * @param category Chosen category name (e.g. "Groceries").
@@ -101,6 +161,15 @@ class SwipeCategorizeViewModel @Inject constructor(
             val updatedNotes = if (isRecurringRent) {
                 "Monthly Rent / Fixed Obligation"
             } else transaction.notes
+
+            val trimmedMerchant = transaction.merchant.trim()
+            val allTransactionsBefore = transactionRepo.getAllTransactions().firstOrNull().orEmpty()
+            // Snapshot every row that `batchCategorizeByMerchant` (or fallback single update) will touch.
+            val snapshot = if (trimmedMerchant.isNotEmpty()) {
+                allTransactionsBefore.filter { it.merchant.equals(trimmedMerchant, ignoreCase = true) }
+            } else {
+                emptyList()
+            }.ifEmpty { listOf(transaction) }
 
             // 1. Batch update all matching transactions with the same merchant in Room
             val updatedCount = transactionRepo.batchCategorizeByMerchant(
@@ -122,28 +191,43 @@ class SwipeCategorizeViewModel @Inject constructor(
             }
 
             // 2. Save rule so future spends from this merchant are automatically categorized by AutoCategorizer
+            var createdRuleId: String? = null
             if (rememberRule && transaction.merchant.isNotBlank()) {
                 val rule = CategoryRule(
                     id = UUID.randomUUID().toString(),
-                    keyword = transaction.merchant.trim(),
+                    keyword = trimmedMerchant,
                     category = category,
                     isDiscretionary = isDiscretionary,
                     isRecurringRent = isRecurringRent
                 )
                 transactionRepo.insertRule(rule)
+                createdRuleId = rule.id
             }
 
-            // 3. Show batch feedback for 3 seconds, then clear it unless another swipe already replaced it
+            // 3. Record undo snapshot (keep stack bounded to 20 actions) and clear any stale skips
+            if (undoStack.size >= 20) {
+                undoStack.removeFirst()
+            }
+            undoStack.addLast(
+                CategorizationUndoEntry(
+                    previousTransactions = snapshot,
+                    createdRuleId = createdRuleId,
+                    merchantLabel = trimmedMerchant
+                )
+            )
+            _canUndo.value = true
+            val touchedIds = snapshot.map { it.id }.toSet()
+            if (touchedIds.any { it in _skippedIds.value }) {
+                _skippedIds.value = _skippedIds.value - touchedIds
+            }
+
+            // 4. Show batch feedback for 3 seconds, then clear it unless another swipe already replaced it
             val msg = if (updatedCount > 1) {
                 "Auto-tagged $updatedCount '${transaction.merchant}' transactions as $category"
             } else {
                 "Tagged '${transaction.merchant}' as $category"
             }
-            _batchMessage.value = msg
-            delay(3000)
-            if (_batchMessage.value == msg) {
-                _batchMessage.value = null
-            }
+            showTemporaryBanner(msg)
         }
     }
 

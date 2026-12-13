@@ -41,6 +41,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -52,15 +53,18 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.financehome.data.model.Transaction
+import com.example.financehome.data.model.TransactionType
+import com.example.financehome.domain.AutoCategorizer
 import com.example.financehome.ui.dashboard.formatTimestamp
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.transactions.AddCustomCategoryDialog
 import com.example.financehome.ui.theme.ColorIncome
-import com.example.financehome.ui.theme.ColorWarning
+import com.example.financehome.ui.theme.tabularFigures
 import com.example.financehome.ui.transactions.TransactionDetailSheetHost
 import com.example.financehome.ui.transactions.TransactionsViewModel
 import kotlinx.coroutines.launch
@@ -90,12 +94,19 @@ val CATEGORY_OPTIONS = listOf(
     CategoryOption("Shopping", "🛍️", defaultIsDiscretionary = true),
     CategoryOption("Health & Care", "💊", defaultIsDiscretionary = false),
     CategoryOption("Transfers", "🔁", defaultIsDiscretionary = false),
+    CategoryOption("Income", "💵", defaultIsDiscretionary = false),
     CategoryOption("Personal & Other", "📦", defaultIsDiscretionary = true)
 )
 
+// Multi-purpose stores/peer-pay apps default "Save rule" OFF so one purchase doesn't lock all future ones.
+private val MULTI_PURPOSE_MERCHANTS = listOf(
+    "amazon", "walmart", "target", "costco", "venmo",
+    "cash app", "zelle", "paypal", "apple", "uber"
+)
+
 /**
- * Top-level screen that hosts the swipe queue, the animated batch-rule toast banner,
- * the empty "All Caught Up!" state, and the receipt detail bottom sheet.
+ * Top-level screen that hosts the swipe queue (respecting skipped cards), undo/skip controls,
+ * the animated batch-rule toast banner, the empty "All Caught Up!" state, and the receipt sheet.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -108,6 +119,11 @@ fun SwipeCategorizeScreen(
     val uncategorized by viewModel.uncategorizedTransactions.collectAsState()
     val customCategories by viewModel.customCategories.collectAsState()
     val batchMessage by viewModel.batchMessage.collectAsState()
+    val skippedIds by viewModel.skippedIds.collectAsState()
+    val canUndo by viewModel.canUndo.collectAsState()
+    val displayQueue = remember(uncategorized, skippedIds) {
+        uncategorized.filterNot { it.id in skippedIds }.ifEmpty { uncategorized }
+    }
     val categoryOptions = remember(customCategories) {
         val seen = CATEGORY_OPTIONS.map { it.name.lowercase() }.toMutableSet()
         val extra = customCategories.mapNotNull { custom ->
@@ -130,9 +146,13 @@ fun SwipeCategorizeScreen(
                 title = {
                     Column {
                         Text("Categorize Spending", fontWeight = FontWeight.Bold)
-                        if (uncategorized.isNotEmpty()) {
+                        if (displayQueue.isNotEmpty()) {
                             Text(
-                                "${uncategorized.size} transactions to classify",
+                                text = if (skippedIds.isNotEmpty()) {
+                                    "${displayQueue.size} remaining (${uncategorized.size} total)"
+                                } else {
+                                    "${displayQueue.size} transactions to classify"
+                                },
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -142,6 +162,19 @@ fun SwipeCategorizeScreen(
                 navigationIcon = {
                     IconButton(onClick = onDone) {
                         Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back")
+                    }
+                },
+                actions = {
+                    if (canUndo) {
+                        TextButton(onClick = { viewModel.undoLastCategorization() }) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.Undo,
+                                contentDescription = "Undo",
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text("Undo")
+                        }
                     }
                 }
             )
@@ -189,11 +222,11 @@ fun SwipeCategorizeScreen(
                 }
             }
 
-            if (uncategorized.isEmpty()) {
+            if (displayQueue.isEmpty()) {
                 AllCaughtUpView(onDone = onDone)
             } else {
-                // Always display the top uncategorized transaction; count how many others share its merchant name.
-                val currentTransaction = uncategorized.first()
+                // Display the next unskipped transaction; count how many others share its merchant name.
+                val currentTransaction = displayQueue.first()
                 val sameMerchantCount = uncategorized.count {
                     it.merchant.equals(currentTransaction.merchant, ignoreCase = true)
                 }
@@ -206,16 +239,16 @@ fun SwipeCategorizeScreen(
                     onAddCustomCategory = { name, icon, defaultDisc ->
                         viewModel.addCustomCategory(name, icon, defaultDisc)
                     },
-                    onClassified = { category, isDiscretionary, isRent ->
-                        // `rememberRule = true` saves a CategoryRule so AutoCategorizer handles this merchant automatically next time.
+                    onClassified = { category, isDiscretionary, isRent, rememberRule ->
                         viewModel.categorizeTransaction(
                             transaction = currentTransaction,
                             category = category,
                             isDiscretionary = isDiscretionary,
                             isRecurringRent = isRent,
-                            rememberRule = true
+                            rememberRule = rememberRule
                         )
                     },
+                    onSkip = { viewModel.skipTransaction(currentTransaction.id) },
                     onOpenReceipt = { tx -> selectedTransactionForReceipt = tx }
                 )
             }
@@ -232,8 +265,9 @@ fun SwipeCategorizeScreen(
 
 /**
  * Interactive draggable card for a single transaction.
- * Dragging right (> 180px) marks it NEED (essential); dragging left (< -180px) marks it WANT (discretionary);
- * releasing early springs the card smoothly back to center.
+ * Suggests a category from `AutoCategorizer` (or `"Income"` for credits) instead of blindly
+ * defaulting to Food & Dining, and requires picking a category tile before committing Need/Want.
+ * Dragging right (> 180px) marks it NEED (essential); dragging left (< -180px) marks it WANT (discretionary).
  */
 @Composable
 fun CategoryFirstSwipeCard(
@@ -242,14 +276,36 @@ fun CategoryFirstSwipeCard(
     currencyFormat: NumberFormat,
     categoryOptions: List<CategoryOption> = CATEGORY_OPTIONS,
     onAddCustomCategory: ((name: String, icon: String, defaultIsDiscretionary: Boolean) -> Unit)? = null,
-    onClassified: (category: String, isDiscretionary: Boolean, isRent: Boolean) -> Unit,
+    onClassified: (category: String, isDiscretionary: Boolean, isRent: Boolean, rememberRule: Boolean) -> Unit,
+    onSkip: (() -> Unit)? = null,
     onOpenReceipt: (Transaction) -> Unit = {}
 ) {
-    // Default selected category (keyed by transaction.id so each new card resets cleanly).
-    var selectedCategory by remember(transaction.id) {
-        mutableStateOf(categoryOptions.firstOrNull { it.name == "Food & Dining" } ?: categoryOptions.first())
+    // Smart category suggestion: Income for credits, AutoCategorizer match when known, otherwise null.
+    val suggestedCategoryName = remember(transaction.id, transaction.type, transaction.merchant) {
+        if (transaction.type == TransactionType.CREDIT) {
+            "Income"
+        } else {
+            val result = AutoCategorizer.categorize(transaction.merchant, emptyList())
+            result.category.takeIf { !it.equals("Uncategorized", ignoreCase = true) }
+        }
     }
+    var selectedCategory by remember(transaction.id) {
+        mutableStateOf(
+            suggestedCategoryName?.let { suggested ->
+                categoryOptions.firstOrNull { it.name.equals(suggested, ignoreCase = true) }
+            }
+        )
+    }
+    var showPickCategoryPrompt by remember(transaction.id) { mutableStateOf(false) }
     var showAddCategoryDialog by remember { mutableStateOf(false) }
+
+    val isMultiPurposeMerchant = remember(transaction.id, transaction.merchant) {
+        val lower = transaction.merchant.lowercase(Locale.US)
+        MULTI_PURPOSE_MERCHANTS.any { lower.contains(it) }
+    }
+    var rememberRule by remember(transaction.id) {
+        mutableStateOf(transaction.merchant.isNotBlank() && !isMultiPurposeMerchant)
+    }
 
     val coroutineScope = rememberCoroutineScope()
     // `Animatable` tracks the card's horizontal pixel offset during finger drags and fling animations.
@@ -264,15 +320,24 @@ fun CategoryFirstSwipeCard(
         else -> MaterialTheme.colorScheme.surface
     }
 
-    // Animates the card off-screen, then notifies `onClassified` to save the category and rule.
+    // Commits Need/Want once a category tile is chosen, or prompts the user inline if none is selected yet.
     fun triggerCommit(isNeed: Boolean) {
+        val picked = selectedCategory
+        if (picked == null) {
+            showPickCategoryPrompt = true
+            coroutineScope.launch {
+                offsetX.animateTo(0f, animationSpec = tween(200))
+            }
+            return
+        }
         coroutineScope.launch {
             val targetX = if (isNeed) 1200f else -1200f
             offsetX.animateTo(targetX, animationSpec = tween(250))
             onClassified(
-                selectedCategory.name,
+                picked.name,
                 !isNeed, // if Need -> isDiscretionary = false; if Want -> isDiscretionary = true
-                selectedCategory.isRent
+                picked.isRent,
+                rememberRule && transaction.merchant.isNotBlank()
             )
         }
     }
@@ -382,12 +447,14 @@ fun CategoryFirstSwipeCard(
                         style = MaterialTheme.typography.displaySmall.copy(
                             fontWeight = FontWeight.ExtraBold,
                             color = MaterialTheme.colorScheme.onSurface
-                        )
+                        ).tabularFigures()
                     )
                     Text(
                         text = transaction.merchant,
                         style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
-                        textAlign = TextAlign.Center
+                        textAlign = TextAlign.Center,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = formatTimestamp(transaction.timestampMillis),
@@ -441,6 +508,8 @@ fun CategoryFirstSwipeCard(
                                 text = "⚡ $sameMerchantCount ${transaction.merchant} transactions will be auto-tagged",
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.onTertiaryContainer,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
@@ -449,12 +518,31 @@ fun CategoryFirstSwipeCard(
 
                 // Category selector grid
                 Column(modifier = Modifier.fillMaxWidth()) {
-                    Text(
-                        text = "Category: ${selectedCategory.icon} ${selectedCategory.name}",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.padding(bottom = 6.dp)
-                    )
+                    val activeCategory = selectedCategory
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 6.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = if (activeCategory != null) {
+                                "Category: ${activeCategory.icon} ${activeCategory.name}"
+                            } else {
+                                "Pick a category:"
+                            },
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                            color = if (activeCategory != null) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        if (showPickCategoryPrompt && activeCategory == null) {
+                            Text(
+                                text = "Tap a category tile above first",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                    }
 
                     LazyVerticalGrid(
                         columns = GridCells.Fixed(2),
@@ -465,7 +553,7 @@ fun CategoryFirstSwipeCard(
                             .heightIn(max = 240.dp)
                     ) {
                         items(categoryOptions) { cat ->
-                            val isSelected = cat.name == selectedCategory.name
+                            val isSelected = cat.name == selectedCategory?.name
                             Surface(
                                 shape = RoundedCornerShape(12.dp),
                                 color = if (isSelected) MaterialTheme.colorScheme.primary
@@ -474,6 +562,7 @@ fun CategoryFirstSwipeCard(
                                     .fillMaxWidth()
                                     .clickable {
                                         selectedCategory = cat
+                                        showPickCategoryPrompt = false
                                     }
                             ) {
                                 Row(
@@ -488,7 +577,9 @@ fun CategoryFirstSwipeCard(
                                             fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
                                         ),
                                         color = if (isSelected) MaterialTheme.colorScheme.onPrimary
-                                        else MaterialTheme.colorScheme.onSurface
+                                        else MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
@@ -516,7 +607,9 @@ fun CategoryFirstSwipeCard(
                                         Text(
                                             text = "Add Category",
                                             style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                            color = MaterialTheme.colorScheme.primary
+                                            color = MaterialTheme.colorScheme.primary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
                                         )
                                     }
                                 }
@@ -535,6 +628,7 @@ fun CategoryFirstSwipeCard(
                                     icon = icon,
                                     defaultIsDiscretionary = defaultDisc
                                 )
+                                showPickCategoryPrompt = false
                                 showAddCategoryDialog = false
                             }
                         )
@@ -549,6 +643,43 @@ fun CategoryFirstSwipeCard(
                     textAlign = TextAlign.Center,
                     modifier = Modifier.fillMaxWidth()
                 )
+            }
+        }
+
+        // Save-rule toggle and Skip action row right above Need / Want buttons
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            if (transaction.merchant.isNotBlank()) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Switch(
+                        checked = rememberRule,
+                        onCheckedChange = { rememberRule = it }
+                    )
+                    Text(
+                        text = "Save rule for ${transaction.merchant}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+            } else {
+                Spacer(modifier = Modifier.weight(1f))
+            }
+
+            if (onSkip != null) {
+                TextButton(onClick = onSkip) {
+                    Text("Skip")
+                }
             }
         }
 

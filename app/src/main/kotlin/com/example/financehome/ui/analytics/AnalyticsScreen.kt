@@ -49,8 +49,8 @@ import com.example.financehome.domain.AnalyticsReport
 import com.example.financehome.ui.analytics.components.DonutPieChart
 import com.example.financehome.ui.analytics.components.MonthlyTrendChart
 import com.example.financehome.ui.analytics.components.WeeklyBarChart
-import com.example.financehome.ui.theme.ColorExpense
-import com.example.financehome.ui.theme.ColorIncome
+import com.example.financehome.ui.theme.financeColors
+import com.example.financehome.ui.theme.tabularFigures
 import java.text.NumberFormat
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -61,14 +61,19 @@ import java.util.Locale
  * @param report Pre-calculated financial numbers, category slices, weekly bars, and monthly trends.
  * @param onSelectPeriod Triggered when the user taps a different time period chip at the top.
  * @param currencyFormat US dollar formatter shared across all cards and charts.
+ * @param onDrillDownCategory Optional callback when tapping a category slice drill-down CTA.
+ * @param onDrillDownMerchant Optional callback when tapping a merchant drill-down CTA.
  */
 @Composable
 fun AnalyticsScreen(
     report: AnalyticsReport,
     onSelectPeriod: (AnalyticsPeriod) -> Unit,
     currencyFormat: NumberFormat,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    onDrillDownCategory: ((String) -> Unit)? = null,
+    onDrillDownMerchant: ((String) -> Unit)? = null
 ) {
+    val semColors = MaterialTheme.financeColors
     // Format start and end dates once per report change (e.g. "Nov 1 – Nov 30").
     val dtf = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
     val dateRangeSubtitle = remember(report.startDate, report.endDate, dtf) {
@@ -145,7 +150,7 @@ fun AnalyticsScreen(
                         // Savings Rate Badge
                         Surface(
                             shape = RoundedCornerShape(8.dp),
-                            color = if (report.cashFlow.netSavings >= 0) ColorIncome.copy(alpha = 0.15f) else ColorExpense.copy(alpha = 0.15f)
+                            color = if (report.cashFlow.netSavings >= 0) semColors.income.copy(alpha = 0.15f) else semColors.expense.copy(alpha = 0.15f)
                         ) {
                             Text(
                                 text = if (report.cashFlow.netSavings >= 0) {
@@ -153,8 +158,8 @@ fun AnalyticsScreen(
                                 } else {
                                     "Deficit"
                                 },
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = if (report.cashFlow.netSavings >= 0) ColorIncome else ColorExpense,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).tabularFigures(),
+                                color = if (report.cashFlow.netSavings >= 0) semColors.income else semColors.expense,
                                 modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
                             )
                         }
@@ -166,16 +171,16 @@ fun AnalyticsScreen(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
-                        // Inflow
+                        // Inflow (ArrowUpward in income green)
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    Icons.Default.ArrowDownward,
+                                    Icons.Default.ArrowUpward,
                                     contentDescription = null,
-                                    tint = ColorIncome,
+                                    tint = semColors.income,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
@@ -189,21 +194,21 @@ fun AnalyticsScreen(
                                 text = currencyFormat.format(report.cashFlow.totalIncome),
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = ColorIncome
-                                )
+                                    color = semColors.income
+                                ).tabularFigures()
                             )
                         }
 
-                        // Outflow
+                        // Outflow (ArrowDownward in expense red)
                         Column(modifier = Modifier.weight(1f)) {
                             Row(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Icon(
-                                    Icons.Default.ArrowUpward,
+                                    Icons.Default.ArrowDownward,
                                     contentDescription = null,
-                                    tint = ColorExpense,
+                                    tint = semColors.expense,
                                     modifier = Modifier.size(16.dp)
                                 )
                                 Text(
@@ -217,8 +222,8 @@ fun AnalyticsScreen(
                                 text = currencyFormat.format(report.cashFlow.totalExpense),
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = ColorExpense
-                                )
+                                    color = semColors.expense
+                                ).tabularFigures()
                             )
                         }
 
@@ -234,8 +239,8 @@ fun AnalyticsScreen(
                                 text = currencyFormat.format(report.cashFlow.netSavings),
                                 style = MaterialTheme.typography.titleMedium.copy(
                                     fontWeight = FontWeight.Bold,
-                                    color = if (report.cashFlow.netSavings >= 0) ColorIncome else ColorExpense
-                                )
+                                    color = if (report.cashFlow.netSavings >= 0) semColors.income else semColors.expense
+                                ).tabularFigures()
                             )
                         }
                     }
@@ -363,7 +368,8 @@ fun AnalyticsScreen(
                     DonutPieChart(
                         slices = report.categorySlices,
                         totalAmount = report.cashFlow.totalExpense,
-                        currencyFormat = currencyFormat
+                        currencyFormat = currencyFormat,
+                        onViewCategoryTransactions = onDrillDownCategory
                     )
                 }
             }
@@ -482,8 +488,8 @@ fun AnalyticsScreen(
                                         text = currencyFormat.format(merchant.amount),
                                         style = MaterialTheme.typography.titleSmall.copy(
                                             fontWeight = FontWeight.Bold,
-                                            color = ColorExpense
-                                        )
+                                            color = semColors.expense
+                                        ).tabularFigures()
                                     )
                                 }
                                 if (isExpanded && merchant.count > 0) {
@@ -491,12 +497,31 @@ fun AnalyticsScreen(
                                     val sharePct = if (report.cashFlow.totalExpense > 0.0) {
                                         (merchant.amount / report.cashFlow.totalExpense) * 100.0
                                     } else 0.0
-                                    Text(
-                                        text = "Avg ticket: ${currencyFormat.format(avgTicket)} • ${String.format(Locale.US, "%.1f%%", sharePct)} of period outflow",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(start = 34.dp, top = 4.dp)
-                                    )
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(start = 34.dp, top = 4.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = "Avg ticket: ${currencyFormat.format(avgTicket)} • ${String.format(Locale.US, "%.1f%%", sharePct)} of period outflow",
+                                            style = MaterialTheme.typography.labelSmall.tabularFigures(),
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        if (onDrillDownMerchant != null) {
+                                            TextButton(
+                                                onClick = { onDrillDownMerchant(merchant.merchant) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp)
+                                            ) {
+                                                Text(
+                                                    text = "View Transactions ›",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold)
+                                                )
+                                            }
+                                        }
+                                    }
                                 }
                             }
                         }

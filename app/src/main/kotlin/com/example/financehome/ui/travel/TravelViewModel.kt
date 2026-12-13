@@ -28,6 +28,7 @@ import com.example.financehome.data.model.ReceiptItem
 import com.example.financehome.data.model.RefundableExpenseEntity
 import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.data.model.TravelInfoRecordEntity
 import com.example.financehome.data.repository.BillRepository
 import com.example.financehome.data.repository.ReceiptRepository
 import com.example.financehome.data.repository.TravelRepository
@@ -83,6 +84,14 @@ class TravelViewModel private constructor(
     private val selectedInfoType = MutableStateFlow<TravelInfoType?>(null)
     private val isScanningReceipt = MutableStateFlow(false)
 
+    // Bundles search text, type chip, unfiltered Vault records, and filtered Vault records in one flow.
+    private data class VaultRecordsSnapshot(
+        val query: String,
+        val typeFilter: TravelInfoType?,
+        val allRecords: List<TravelInfoRecordEntity>,
+        val filteredRecords: List<TravelInfoRecordEntity>
+    )
+
     // Live-filters Travel Vault cards whenever saved records, the search box, or the type chip changes.
     // Searches across title, provider, confirmation/PNR, ticket/KTN, date, details, deployment name, Yard #, and notes.
     private val recordsFilterFlow = combine(
@@ -105,7 +114,12 @@ class TravelViewModel private constructor(
                 (rec.notes?.contains(trimmed, ignoreCase = true) == true)
             matchesType && matchesQuery
         }
-        Triple(query, typeFilter, filtered)
+        VaultRecordsSnapshot(
+            query = query,
+            typeFilter = typeFilter,
+            allRecords = records,
+            filteredRecords = filtered
+        )
     }
 
     // Pairs your default travel pay rates with your biweekly paycheck schedule.
@@ -150,8 +164,9 @@ class TravelViewModel private constructor(
             val linkedMap = expenses.mapNotNull { exp ->
                 exp.linkedTransactionId?.let { txId -> txById[txId]?.let { exp.id to it } }
             }.toMap()
-            // For every Travel Vault card, find qualifying receipt-backed expenses matching its Deployment Name or Yard #.
-            val vaultExpensesMap = recordState.third.associate { rec ->
+            // For every Travel Vault card (even when search-filtered), find qualifying receipt-backed expenses
+            // matching its Deployment Name or Yard #.
+            val vaultExpensesMap = recordState.allRecords.associate { rec ->
                 rec.id to TravelCalculator.filterReceiptedVaultExpenses(rec, expenses, linkedMap)
             }
             // Work-tagged bank debits that don't yet have a refundable trip container.
@@ -178,9 +193,10 @@ class TravelViewModel private constructor(
                 linkedTransactionsByExpenseId = linkedMap,
                 vaultExpensesByRecordId = vaultExpensesMap,
                 isScanningReceipt = scanning,
-                infoSearchQuery = recordState.first,
-                selectedInfoType = recordState.second,
-                filteredInfoRecords = recordState.third
+                infoSearchQuery = recordState.query,
+                selectedInfoType = recordState.typeFilter,
+                allInfoRecords = recordState.allRecords,
+                filteredInfoRecords = recordState.filteredRecords
             )
         }
             .flowOn(Dispatchers.Default)

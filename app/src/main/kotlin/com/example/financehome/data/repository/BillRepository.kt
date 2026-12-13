@@ -99,6 +99,7 @@ class BillRepository @Inject constructor(
         private const val KEY_PAYOFF_STRATEGY = "debt_payoff_strategy"
         private const val KEY_EXTRA_PAYOFF_BUDGET = "debt_extra_payoff_budget"
         private const val KEY_EMERGENCY_FUND_GOAL = "emergency_fund_goal"
+        private const val KEY_LAST_AUTO_PAYDAY_CHECKED_EPOCH = "last_auto_payday_checked_epoch"
     }
 
     // Live StateFlows initialized from SharedPreferences so screens see saved settings immediately.
@@ -538,6 +539,23 @@ class BillRepository @Inject constructor(
      * Records a reconciled bank cash balance ([balance]) as of [anchorTimestampMillis].
      * Future debits/credits after this timestamp automatically adjust `cashBufferState`.
      */
+    /** Returns `true` once the user (or onboarding) has explicitly configured a payday schedule. */
+    fun hasConfiguredPaycheckSchedule(): Boolean = prefs.contains(KEY_NEXT_PAY_DATE)
+
+    /** Returns the last calendar epoch day checked for automatic payday deposits, or `null` if never checked. */
+    fun getLastAutoPaydayCheckedEpoch(): Long? =
+        if (prefs.contains(KEY_LAST_AUTO_PAYDAY_CHECKED_EPOCH)) {
+            prefs.getLong(KEY_LAST_AUTO_PAYDAY_CHECKED_EPOCH, 0L)
+        } else {
+            null
+        }
+
+    /** Records that automatic payday deposit verification ran through [epochDay]. */
+    fun setLastAutoPaydayCheckedEpoch(epochDay: Long) {
+        prefs.edit().putLong(KEY_LAST_AUTO_PAYDAY_CHECKED_EPOCH, epochDay).apply()
+    }
+
+    /** Updates the live checking balance anchor (user manual balance reconciliation). */
     fun updateCurrentCashBalance(balance: Double, anchorTimestampMillis: Long = System.currentTimeMillis()) {
         prefs.edit()
             .putFloat(KEY_CURRENT_CASH_BALANCE, balance.toFloat())

@@ -46,6 +46,7 @@ data class OpportunityUiState(
     val rawHoldings: List<PortfolioHolding> = emptyList(),
     val portfolioTrades: List<PortfolioTrade> = emptyList(),
     val isRefreshingPortfolio: Boolean = false,
+    val isFidelityPackageMonitored: Boolean = true,
     val portfolioHoldings: List<HoldingPerformance> = emptyList(),
     val portfolioSummary: PortfolioSummary = PortfolioSummary(0.0, 0.0, 0.0, 0.0, 0),
     val selectedTicker: String = "SPY",

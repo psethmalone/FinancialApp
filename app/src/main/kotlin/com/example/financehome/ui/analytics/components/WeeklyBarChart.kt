@@ -16,6 +16,7 @@
  */
 package com.example.financehome.ui.analytics.components
 
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
@@ -31,12 +32,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.financehome.domain.WeeklyBarData
+import com.example.financehome.ui.theme.tabularFigures
 import java.text.NumberFormat
 import java.util.Locale
 
@@ -121,91 +125,119 @@ fun WeeklyBarChart(
             }
         }
 
-        // Bars Container: Box lets us layer the horizontal average line underneath the week columns
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .height(170.dp)
-                .padding(top = 16.dp, bottom = 4.dp)
-        ) {
-            // Horizontal Average Line positioned at the exact proportional height of `averageWeeklySpend`
-            if (averageWeeklySpend > 0) {
-                val avgFraction = (averageWeeklySpend / ceiling).toFloat().coerceIn(0.05f, 0.95f)
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.BottomStart)
-                        .padding(bottom = (avgFraction * 120).dp)
-                        .height(1.dp)
-                        .background(MaterialTheme.colorScheme.outline.copy(alpha = 0.5f))
-                )
-            }
-
-            // Columns for each week
+        // Separate amount labels, 120.dp bar + dashed-average plot area, and week labels so the
+        // dashed average line shares the exact 0 baseline of the bars.
+        Column(modifier = Modifier.fillMaxWidth()) {
+            // Amount labels above each bar
             Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .align(Alignment.BottomCenter),
+                modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceEvenly,
                 verticalAlignment = Alignment.Bottom
             ) {
                 weeklyBars.forEachIndexed { idx, bar ->
-                    // Scale bar height between 2% and 100% of 120.dp so even tiny weeks remain tappable.
-                    val fraction = (bar.spending / ceiling).toFloat().coerceIn(0.02f, 1f)
-                    val barHeight = (fraction * 120).dp
                     val isSelected = selectedBarIndex == idx
-
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.Bottom,
+                    Text(
+                        text = if (bar.spending > 0) String.format(Locale.US, "$%.0f", bar.spending) else "$0",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 10.sp,
+                            fontWeight = if (bar.isCurrentWeek || isSelected) FontWeight.Bold else FontWeight.Normal
+                        ).tabularFigures(),
+                        color = if (bar.isCurrentWeek || isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier
                             .weight(1f)
-                            .clip(RoundedCornerShape(6.dp))
-                            .clickable {
-                                selectedBarIndex = if (isSelected) null else idx
-                            }
-                    ) {
-                        // Amount above bar
-                        Text(
-                            text = if (bar.spending > 0) String.format(Locale.US, "$%.0f", bar.spending) else "$0",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 10.sp,
-                                fontWeight = if (bar.isCurrentWeek || isSelected) FontWeight.Bold else FontWeight.Normal
-                            ),
-                            color = if (bar.isCurrentWeek || isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
+                            .clickable { selectedBarIndex = if (isSelected) null else idx }
+                    )
+                }
+            }
 
-                        Spacer(modifier = Modifier.height(4.dp))
+            Spacer(modifier = Modifier.height(4.dp))
 
-                        // Vertical bar
+            // 120.dp Plot Box: bars and dashed average line share the exact 0 baseline.
+            val avgLineColor = MaterialTheme.colorScheme.outline.copy(alpha = 0.65f)
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(120.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxSize(),
+                    horizontalArrangement = Arrangement.SpaceEvenly,
+                    verticalAlignment = Alignment.Bottom
+                ) {
+                    weeklyBars.forEachIndexed { idx, bar ->
+                        val fraction = (bar.spending / ceiling).toFloat().coerceIn(0.02f, 1f)
+                        val barHeight = (fraction * 120).dp
+                        val isSelected = selectedBarIndex == idx
+
                         Box(
+                            contentAlignment = Alignment.BottomCenter,
                             modifier = Modifier
-                                .width(28.dp)
-                                .height(barHeight)
-                                .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
-                                .background(
-                                    when {
-                                        isSelected -> MaterialTheme.colorScheme.tertiary
-                                        bar.isCurrentWeek -> MaterialTheme.colorScheme.primary
-                                        else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
-                                    }
-                                )
-                        )
+                                .weight(1f)
+                                .fillMaxHeight()
+                                .clip(RoundedCornerShape(6.dp))
+                                .clickable {
+                                    selectedBarIndex = if (isSelected) null else idx
+                                }
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .width(28.dp)
+                                    .height(barHeight)
+                                    .clip(RoundedCornerShape(topStart = 6.dp, topEnd = 6.dp))
+                                    .background(
+                                        when {
+                                            isSelected -> MaterialTheme.colorScheme.tertiary
+                                            bar.isCurrentWeek -> MaterialTheme.colorScheme.primary
+                                            else -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                                        }
+                                    )
+                            )
+                        }
+                    }
+                }
 
-                        Spacer(modifier = Modifier.height(6.dp))
-
-                        // Week label below
-                        Text(
-                            text = bar.weekLabel,
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontSize = 9.sp,
-                                fontWeight = if (bar.isCurrentWeek) FontWeight.Bold else FontWeight.Normal
-                            ),
-                            color = if (bar.isCurrentWeek) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center,
-                            maxLines = 1
+                if (averageWeeklySpend > 0) {
+                    val avgFraction = (averageWeeklySpend / ceiling).toFloat().coerceIn(0.02f, 0.98f)
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val y = size.height * (1f - avgFraction)
+                        drawLine(
+                            color = avgLineColor,
+                            start = Offset(0f, y),
+                            end = Offset(size.width, y),
+                            strokeWidth = 1.5.dp.toPx(),
+                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
                         )
                     }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(6.dp))
+
+            // Week labels row below the 120.dp plot area
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceEvenly,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                weeklyBars.forEachIndexed { idx, bar ->
+                    val isSelected = selectedBarIndex == idx
+                    Text(
+                        text = bar.weekLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontSize = 9.sp,
+                            fontWeight = if (bar.isCurrentWeek || isSelected) FontWeight.Bold else FontWeight.Normal
+                        ),
+                        color = if (bar.isCurrentWeek || isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier
+                            .weight(1f)
+                            .clickable { selectedBarIndex = if (isSelected) null else idx }
+                    )
                 }
             }
         }

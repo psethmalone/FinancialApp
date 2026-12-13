@@ -31,6 +31,7 @@ import com.example.financehome.data.model.Transaction
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.data.repository.HoldingPerformance
 import com.example.financehome.data.repository.MarketDataRepository
+import com.example.financehome.data.repository.NotificationFilterRepository
 import com.example.financehome.data.repository.PortfolioRepository
 import com.example.financehome.data.repository.PortfolioSummary
 import com.example.financehome.data.repository.TransactionRepository
@@ -140,7 +141,8 @@ data class AssetOption(
 class OpportunityViewModel @Inject constructor(
     private val transactionRepo: TransactionRepository,
     private val marketDataRepo: MarketDataRepository,
-    private val portfolioRepo: PortfolioRepository
+    private val portfolioRepo: PortfolioRepository,
+    private val notificationFilterRepo: NotificationFilterRepository
 ) : ViewModel() {
 
     // Default benchmark chips shown on the Fake Portfolio ("What If") tab. Safe to add/remove entries.
@@ -318,19 +320,25 @@ class OpportunityViewModel @Inject constructor(
         Triple(assets, selTicker, refreshing)
     }
 
+    // Tracks whether Fidelity Investments notifications are currently allowed in NotificationFilterRepository.
+    private val isFidelityMonitoredFlow = notificationFilterRepo.config.map {
+        notificationFilterRepo.isPackageMonitored("com.fidelity.android")
+    }
+
     /**
      * The single live `StateFlow` observed by `OpportunityScreen`.
-     * Combines Real Portfolio, Fake Portfolio, Projection controls, and Benchmark metadata, runs
-     * monthly cohort grouping + compound projections via `InvestmentProjector` on a background CPU
-     * thread (`Dispatchers.Default`), and stays active while the screen is visible (`WhileSubscribed(5000)`).
+     * Combines Real Portfolio, Fake Portfolio, Projection controls, Benchmark metadata, and Fidelity filter
+     * status, runs monthly cohort grouping + compound projections via `InvestmentProjector` on a background
+     * CPU thread (`Dispatchers.Default`), and stays active while the screen is visible (`WhileSubscribed(5000)`).
      */
     val uiState: StateFlow<OpportunityUiState> =
         combine(
             portfolioStateFlow,
             phantomItemsFlow,
             projectionControlsFlow,
-            marketMetaFlow
-        ) { port, phantomSnap, projCtrl, marketMeta ->
+            marketMetaFlow,
+            isFidelityMonitoredFlow
+        ) { port, phantomSnap, projCtrl, marketMeta, isFidelityMonitored ->
             val thisMonthSpend = phantomSnap.first
             val phantomItems = phantomSnap.second
             val totalSpent = phantomItems.sumOf { it.transaction.amount }
@@ -393,6 +401,7 @@ class OpportunityViewModel @Inject constructor(
                 rawHoldings = port.rawHoldings,
                 portfolioTrades = port.portfolioTrades,
                 isRefreshingPortfolio = port.isRefreshingPortfolio,
+                isFidelityPackageMonitored = isFidelityMonitored,
                 portfolioHoldings = port.portfolioHoldings,
                 portfolioSummary = port.portfolioSummary,
                 selectedTicker = marketMeta.second,
