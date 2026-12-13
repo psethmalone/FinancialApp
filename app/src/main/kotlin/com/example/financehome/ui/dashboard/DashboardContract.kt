@@ -59,6 +59,8 @@ import java.time.YearMonth
  * - `isWeeklySchedule`: `true` if paid weekly, `false` if biweekly/other.
  * - `currentWeekNumber`: Which week (1 or 2) of the current pay cycle today falls in.
  * - `workPeriodLabel`: Friendly date range text like "Dec 1–Dec 14".
+ * - `overtimeHours`: Total overtime hours earned this cycle (punched or manually adjusted).
+ * - `sickHours` / `holidayHours`: Total sick/vacation and holiday PTO hours this cycle.
  */
 @Immutable
 data class HomeTimeClockState(
@@ -70,7 +72,10 @@ data class HomeTimeClockState(
     val week2Hours: Double = 40.0,
     val isWeeklySchedule: Boolean = false,
     val currentWeekNumber: Int = 1,
-    val workPeriodLabel: String = ""
+    val workPeriodLabel: String = "",
+    val overtimeHours: Double = 0.0,
+    val sickHours: Double = 0.0,
+    val holidayHours: Double = 0.0
 )
 
 /**

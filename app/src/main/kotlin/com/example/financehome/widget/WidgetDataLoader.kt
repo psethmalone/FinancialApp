@@ -99,7 +99,10 @@ data class TimeClockWidgetState(
     val week1Hours: Double = 40.0,
     val week2Hours: Double = 40.0,
     val payFrequencyLabel: String = "Bi-weekly",
-    val isWeeklyFrequency: Boolean = false
+    val isWeeklyFrequency: Boolean = false,
+    val overtimeHours: Double = 0.0,
+    val sickHours: Double = 0.0,
+    val holidayHours: Double = 0.0
 )
 
 /**
@@ -308,6 +311,18 @@ object WidgetDataLoader {
         }
         val todayHours = wageRepo.getTodayWorkedHoursSync(currentDate, nowMillis)
         val cycleHours = wageRepo.getCycleWorkedHoursSync(paycheckConfig, currentDate, nowMillis)
+        val allPunches = wageRepo.allTimePunches.first()
+        val projectedClockEst = WageCalculator.calculateProjectedPeriodEstimate(
+            period = workPeriod,
+            allPunches = allPunches,
+            wageConfig = wageConfig,
+            frequency = paycheckConfig.frequency,
+            allowVerifiedPay = false,
+            allowManualHolidayOverrides = true,
+            computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
+        )
+        val manualOt = maxOf(0.0, wageConfig.week1Hours - wageConfig.standardWeeklyHours) +
+            if (paycheckConfig.frequency == PayFrequency.WEEKLY) 0.0 else maxOf(0.0, wageConfig.week2Hours - wageConfig.standardWeeklyHours)
 
         WidgetSnapshot(
             cashBuffer = cashBuffer,
@@ -328,7 +343,10 @@ object WidgetDataLoader {
                 week1Hours = wageConfig.week1Hours,
                 week2Hours = wageConfig.week2Hours,
                 payFrequencyLabel = paycheckConfig.frequency.displayName,
-                isWeeklyFrequency = paycheckConfig.frequency == PayFrequency.WEEKLY
+                isWeeklyFrequency = paycheckConfig.frequency == PayFrequency.WEEKLY,
+                overtimeHours = maxOf(projectedClockEst.overtimeHours, manualOt),
+                sickHours = projectedClockEst.sickHours,
+                holidayHours = projectedClockEst.holidayHours
             )
         )
     }

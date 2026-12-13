@@ -217,4 +217,65 @@ class WageCalculatorTest {
         assertEquals(6.0, otProjected.overtimeHours, 0.01)
         assertEquals(1780.0, otProjected.effectiveTakeHomePay, 0.01)
     }
+
+    @Test
+    fun testSickVacationHoursAddRegularPayWithoutInflatingOvertime() {
+        val config = WageConfig(
+            hourlyWage = 30.0,
+            overtimeMultiplier = 1.5,
+            estimatedDeductionPercent = 20.0,
+            standardWeeklyHours = 40.0,
+            week1Hours = 44.0,       // 40 reg + 4 OT -> 1200 + 180 = 1380
+            week2Hours = 32.0,       // 32 reg -> 960
+            holidayPayMultiplier = 1.5,
+            week1HolidayHours = 4.0, // 4 * 45 = 180
+            week1SickHours = 8.0,    // 8 * 30 = 240
+            week2SickHours = 8.0     // 8 * 30 = 240
+        )
+
+        val estimate = WageCalculator.calculateEstimate(config, PayFrequency.BI_WEEKLY)
+        // Overtime comes only from worked hours > 40 (4.0h in W1), never inflated by sick/holiday hours.
+        assertEquals(4.0, estimate.overtimeHours, 0.01)
+        assertEquals(180.0, estimate.overtimePay, 0.01)
+        assertEquals(16.0, estimate.sickHours, 0.01)
+        assertEquals(480.0, estimate.sickPay, 0.01)
+        assertEquals(4.0, estimate.holidayHours, 0.01)
+        assertEquals(180.0, estimate.holidayPay, 0.01)
+        // Total hours = 44 + 32 worked + 4 hol + 16 sick = 96
+        assertEquals(96.0, estimate.totalHours, 0.01)
+        // Gross = 1380 + 960 + 180 + 480 = 3000 -> Net = 2400
+        assertEquals(3000.0, estimate.grossPay, 0.01)
+        assertEquals(2400.0, estimate.effectiveTakeHomePay, 0.01)
+
+        // Projected estimate honors manual sick/holiday overrides when allowManualHolidayOverrides = true
+        val period = PaycheckCalculator.getActiveWorkPeriod(
+            PaycheckConfig(frequency = PayFrequency.BI_WEEKLY, anchorPayDateEpochDay = LocalDate.of(2026, 12, 11).toEpochDay()),
+            LocalDate.of(2026, 12, 8)
+        )
+        val projectedWithPto = WageCalculator.calculateProjectedPeriodEstimate(
+            period = period,
+            allPunches = emptyList(),
+            wageConfig = config,
+            frequency = PayFrequency.BI_WEEKLY,
+            allowVerifiedPay = false,
+            allowManualHolidayOverrides = true
+        )
+        assertEquals(16.0, projectedWithPto.sickHours, 0.01)
+        assertEquals(480.0, projectedWithPto.sickPay, 0.01)
+        assertEquals(4.0, projectedWithPto.holidayHours, 0.01)
+        assertEquals(0.0, projectedWithPto.overtimeHours, 0.01)
+        assertEquals(100.0, projectedWithPto.totalHours, 0.01)
+
+        // Future projections (allowManualHolidayOverrides = false) exclude temporary cycle sick/holiday PTO
+        val baselineProjected = WageCalculator.calculateProjectedPeriodEstimate(
+            period = period,
+            allPunches = emptyList(),
+            wageConfig = config,
+            frequency = PayFrequency.BI_WEEKLY,
+            allowVerifiedPay = false,
+            allowManualHolidayOverrides = false
+        )
+        assertEquals(0.0, baselineProjected.sickHours, 0.01)
+        assertEquals(0.0, baselineProjected.holidayHours, 0.01)
+    }
 }

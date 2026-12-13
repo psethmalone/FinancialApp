@@ -392,6 +392,7 @@ class UiStateEventsTest {
             vm.onEvent(DebtsCashFlowUiEvent.SetExtraMonthlyPayoffBudget(200.0))
             vm.onEvent(DebtsCashFlowUiEvent.SetHours(week1 = 44.0, week2 = 40.0))
             vm.onEvent(DebtsCashFlowUiEvent.SetWeekHolidayInputs(weekNumber = 1, holidayHours = 8.0, holidayBonusAmount = 50.0))
+            vm.onEvent(DebtsCashFlowUiEvent.SetWeekPtoInputs(weekNumber = 2, holidayHours = 0.0, sickHours = 8.0))
             vm.onEvent(DebtsCashFlowUiEvent.AdvanceShiftPunch)
             vm.onEvent(
                 DebtsCashFlowUiEvent.AddBill(
@@ -409,6 +410,7 @@ class UiStateEventsTest {
                         it.extraMonthlyPayoffBudget == 200.0 &&
                         it.wageConfig.week1Hours == 44.0 &&
                         it.wageConfig.week1HolidayHours == 8.0 &&
+                        it.wageConfig.week2SickHours == 8.0 &&
                         it.activeShift != null
                 }
             }
@@ -417,6 +419,8 @@ class UiStateEventsTest {
             assertEquals(250.0, updated.totalMonthlyDebtMinimums, 0.01)
             assertEquals(330.0, updated.totalMonthlyFixedNut, 0.01)
             assertEquals(350.0, updated.wageEstimate.holidayPay, 0.01)
+            assertEquals(8.0, updated.wageEstimate.sickHours, 0.01)
+            assertEquals(200.0, updated.wageEstimate.sickPay, 0.01)
             assertEquals(350.0, updated.paycheckBreakdown.holidayPayTotal, 0.01)
 
             vm.onEvent(DebtsCashFlowUiEvent.ResetActiveShift)

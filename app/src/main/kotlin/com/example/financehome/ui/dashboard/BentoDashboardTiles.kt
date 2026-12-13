@@ -611,10 +611,19 @@ fun WorkTimeClockBentoTile(
                     maxLines = 1
                 )
                 Text(
-                    text = String.format(Locale.US, "Today %.1fh", state.todayWorkedHours),
+                    text = buildString {
+                        append(String.format(Locale.US, "Today %.1fh • OT %.1fh", state.todayWorkedHours, state.overtimeHours))
+                        if (state.sickHours > 0.0) {
+                            append(String.format(Locale.US, " • +%.1fh S/V", state.sickHours))
+                        }
+                        if (state.holidayHours > 0.0) {
+                            append(String.format(Locale.US, " • +%.1fh Hol", state.holidayHours))
+                        }
+                    },
                     style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1
+                    color = if (state.overtimeHours > 0.0) semColors.income else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
                 )
             }
 

@@ -15,19 +15,21 @@
  * 3. Work Period Alignment Banner: Shows the exact start/end dates of your
  *    work period and which week (Week 1 or Week 2) today's punches go into.
  * 4. Week 1 & Week 2 Hours Editors (`CashFlowHoursRow`): Type worked hours,
- *    holiday hours, and flat holiday bonuses—or tap -1h / +1h / +5h buttons.
+ *    sick/vacation hours, and holiday hours—or tap -1h / +1h / +5h buttons.
+ *    Also shows live Hours, Overtime, Sick/Vac, and Holiday totals per week.
  * 5. Travel & Anticipated Payout (`PayPeriodTravelAndCombinedPayoutPanel`):
- *    Combines wages, holiday pay, travel per diem, and travel bonuses.
+ *    Combines regular/overtime wages, sick/vacation pay, holiday pay, travel
+ *    per diem, and travel bonuses.
  * 6. Hours & Clock History (`PayPeriodHoursHistorySection`): Expandable list
- *    of past ended pay periods (showing individual shifts, holiday/sick PTO)
- *    with "Log Past" and "Edit Period Hours" buttons.
+ *    of past ended pay periods (showing individual shifts, overtime, holiday,
+ *    and sick/vacation PTO) with "Log Past" and "Edit Period Hours" buttons.
  *
  * HOW IT CONNECTS TO THE REST OF THE APP:
  * - Calls `PaycheckCalculator.getActiveWorkPeriod(...)` to determine workweek
  *   boundaries and whether today is Week 1 or Week 2.
  * - Sends every button tap and typed hour edit up to `CashFlowScreen`, which
  *   forwards events (`AdvanceShiftPunch`, `AdjustWeek1Hours`,
- *   `SetWeekHoursDirect`, `SetWeekHolidayInputs`, `SavePreviousPayPeriodHours`)
+ *   `SetWeekHoursDirect`, `SetWeekPtoInputs`, `SavePreviousPayPeriodHours`)
  *   to `DebtsViewModel` for saving and recalculation.
  *
  * SAFE FOR BEGINNERS TO EDIT:
@@ -70,6 +72,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.financehome.data.model.ShiftStatus
@@ -130,6 +133,9 @@ fun CashFlowWageHoursCard(
         if (week == 1) onAdjustW1(hrs - wageConfig.week1Hours) else onAdjustW2(hrs - wageConfig.week2Hours)
     },
     onSetWeekHolidayInputs: (Int, Double, Double) -> Unit = { _, _, _ -> },
+    onSetWeekPtoInputs: (Int, Double, Double) -> Unit = { week, holHrs, _ ->
+        onSetWeekHolidayInputs(week, holHrs, 0.0)
+    },
     onPunchShift: () -> Unit = {},
     onResetActiveShift: () -> Unit = {},
     onEditShiftPunch: (TimePunchEntity?) -> Unit = {},
@@ -149,6 +155,48 @@ fun CashFlowWageHoursCard(
         workPeriod.weekNumberFor(today)
     }
     val periodFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+
+    // Calculate cycle-wide overtime and per-week live breakdowns so typed Weekly Time Tracker edits
+    // immediately update the Overtime, Sick/Vac, and Holiday readouts.
+    val isWeeklySchedule = paycheckConfig.frequency == PayFrequency.WEEKLY
+    val manualCycleOvertime = maxOf(0.0, wageConfig.week1Hours - wageConfig.standardWeeklyHours) +
+        if (isWeeklySchedule) 0.0 else maxOf(0.0, wageConfig.week2Hours - wageConfig.standardWeeklyHours)
+    val displayCycleOvertime = maxOf(wageEstimate.overtimeHours, manualCycleOvertime)
+    val displayCycleSick = maxOf(
+        wageEstimate.sickHours,
+        wageConfig.week1SickHours + if (isWeeklySchedule) 0.0 else wageConfig.week2SickHours
+    )
+    val displayCycleHoliday = maxOf(
+        wageEstimate.holidayHours,
+        wageConfig.week1HolidayHours + if (isWeeklySchedule) 0.0 else wageConfig.week2HolidayHours
+    )
+    val week1RowBreakdown = remember(wageConfig, paycheckConfig.frequency) {
+        PaycheckCalculator.calculateWeeklyGrossPay(
+            workedHours = wageConfig.week1Hours,
+            hourlyRate = wageConfig.hourlyWage,
+            overtimeMultiplier = wageConfig.overtimeMultiplier,
+            holidayHours = wageConfig.week1HolidayHours,
+            holidayPayRate = wageConfig.effectiveHolidayRate,
+            holidayBonusAmount = wageConfig.week1HolidayBonusAmount,
+            overtimeThresholdHours = wageConfig.standardWeeklyHours,
+            sickHours = wageConfig.week1SickHours,
+            sickPayRate = wageConfig.hourlyWage
+        )
+    }
+    val week2RowBreakdown = remember(wageConfig, paycheckConfig.frequency) {
+        if (isWeeklySchedule) null
+        else PaycheckCalculator.calculateWeeklyGrossPay(
+            workedHours = wageConfig.week2Hours,
+            hourlyRate = wageConfig.hourlyWage,
+            overtimeMultiplier = wageConfig.overtimeMultiplier,
+            holidayHours = wageConfig.week2HolidayHours,
+            holidayPayRate = wageConfig.effectiveHolidayRate,
+            holidayBonusAmount = wageConfig.week2HolidayBonusAmount,
+            overtimeThresholdHours = wageConfig.standardWeeklyHours,
+            sickHours = wageConfig.week2SickHours,
+            sickPayRate = wageConfig.hourlyWage
+        )
+    }
 
     Card(
         modifier = modifier.fillMaxWidth(),
@@ -272,17 +320,19 @@ fun CashFlowWageHoursCard(
                             Text(
                                 text = buildString {
                                     append("Estimated Take-Home Pay")
-                                    if (wageEstimate.overtimeHours > 0.0 || wageEstimate.holidayHours > 0.0) {
-                                        append(" (")
-                                        val tags = mutableListOf<String>()
+                                    val tags = buildList {
                                         if (wageEstimate.overtimeHours > 0.0) {
-                                            tags.add("${String.format(Locale.US, "%.1f", wageEstimate.overtimeHours)}h OT")
+                                            add("${String.format(Locale.US, "%.1f", wageEstimate.overtimeHours)}h OT")
+                                        }
+                                        if (wageEstimate.sickHours > 0.0) {
+                                            add("${String.format(Locale.US, "%.1f", wageEstimate.sickHours)}h Sick/Vac")
                                         }
                                         if (wageEstimate.holidayHours > 0.0) {
-                                            tags.add("${String.format(Locale.US, "%.1f", wageEstimate.holidayHours)}h Hol")
+                                            add("${String.format(Locale.US, "%.1f", wageEstimate.holidayHours)}h Hol")
                                         }
-                                        append(tags.joinToString(" + "))
-                                        append(")")
+                                    }
+                                    if (tags.isNotEmpty()) {
+                                        append(" (${tags.joinToString(" + ")})")
                                     }
                                 },
                                 style = MaterialTheme.typography.labelSmall,
@@ -316,6 +366,9 @@ fun CashFlowWageHoursCard(
                 latestShift = recentPunches.firstOrNull(),
                 todayWorkedHours = todayWorkedHours,
                 cycleWorkedHours = cycleWorkedHours,
+                overtimeHours = displayCycleOvertime,
+                sickHours = displayCycleSick,
+                holidayHours = displayCycleHoliday,
                 onPunchShift = onPunchShift,
                 onResetActiveShift = onResetActiveShift,
                 onEditShift = { onEditShiftPunch(activeShift ?: recentPunches.firstOrNull()) }
@@ -362,7 +415,7 @@ fun CashFlowWageHoursCard(
             }
 
             Text(
-                text = "Hours & Holiday Pay This Cycle (${String.format(Locale.US, "%.1f", wageEstimate.totalHours)}h total):",
+                text = "Weekly Time Tracker (${String.format(Locale.US, "%.1f", wageEstimate.totalHours)}h total):",
                 style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold)
             )
 
@@ -373,12 +426,12 @@ fun CashFlowWageHoursCard(
                 onDelta = onAdjustW1,
                 standardThreshold = wageConfig.standardWeeklyHours,
                 holidayHours = wageConfig.week1HolidayHours,
-                holidayBonusAmount = wageConfig.week1HolidayBonusAmount,
-                weeklyBreakdown = wageEstimate.week1Breakdown,
+                sickHours = wageConfig.week1SickHours,
+                weeklyBreakdown = week1RowBreakdown,
                 currencyFormat = currencyFormat,
                 isActiveWeek = todayWeekNumber == 1,
                 onDirectWorkedHoursChange = { onSetWeekWorkedHours(1, it) },
-                onHolidayInputsChange = { holHours, holBonus -> onSetWeekHolidayInputs(1, holHours, holBonus) }
+                onPtoInputsChange = { holHours, sickHrs -> onSetWeekPtoInputs(1, holHours, sickHrs) }
             )
 
             if (paycheckConfig.frequency != PayFrequency.WEEKLY) {
@@ -393,12 +446,12 @@ fun CashFlowWageHoursCard(
                     onDelta = onAdjustW2,
                     standardThreshold = wageConfig.standardWeeklyHours,
                     holidayHours = wageConfig.week2HolidayHours,
-                    holidayBonusAmount = wageConfig.week2HolidayBonusAmount,
-                    weeklyBreakdown = wageEstimate.week2Breakdown,
+                    sickHours = wageConfig.week2SickHours,
+                    weeklyBreakdown = week2RowBreakdown ?: wageEstimate.week2Breakdown,
                     currencyFormat = currencyFormat,
                     isActiveWeek = todayWeekNumber == 2,
                     onDirectWorkedHoursChange = { onSetWeekWorkedHours(2, it) },
-                    onHolidayInputsChange = { holHours, holBonus -> onSetWeekHolidayInputs(2, holHours, holBonus) }
+                    onPtoInputsChange = { holHours, sickHrs -> onSetWeekPtoInputs(2, holHours, sickHrs) }
                 )
             }
 
@@ -415,6 +468,7 @@ fun CashFlowWageHoursCard(
             PayPeriodHoursHistorySection(
                 historyGroups = shiftHistoryGroups,
                 paycheckConfig = paycheckConfig,
+                standardWeeklyHours = wageConfig.standardWeeklyHours,
                 currencyFormat = currencyFormat,
                 onLogPastPeriodHours = onLogPastPeriodHours,
                 onEditShiftPunch = onEditShiftPunch
@@ -437,9 +491,68 @@ fun CashFlowWageHoursCard(
                         modifier = Modifier.size(16.dp)
                     )
                     Text(
-                        text = "Holiday hours add paid holiday earnings at ${currencyFormat.format(wageConfig.effectiveHolidayRate)}/hr without inflating your ${String.format(Locale.US, "%.0f", wageConfig.standardWeeklyHours)}h OT threshold.",
+                        text = "Hours over ${String.format(Locale.US, "%.0f", wageConfig.standardWeeklyHours)}h/wk earn ${String.format(Locale.US, "%.1f", wageConfig.overtimeMultiplier)}x overtime. Sick/Vacation (${currencyFormat.format(wageConfig.hourlyWage)}/hr) & Holiday (${currencyFormat.format(wageConfig.effectiveHolidayRate)}/hr) add paid PTO without inflating your OT threshold.",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.outline
+                    )
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Shared 4-column tabular breakdown strip displaying Hours, Overtime, Sick/Vac, and Holiday hours
+ * cleanly on both the Clock Punch panel and each Weekly Time Tracker row.
+ */
+@Composable
+private fun HoursBreakdownMetricsStrip(
+    hoursText: String,
+    overtimeHours: Double,
+    sickHours: Double,
+    holidayHours: Double,
+    overtimeText: String = String.format(Locale.US, "%.1fh", overtimeHours),
+    sickText: String = String.format(Locale.US, "%.1fh", sickHours),
+    holidayText: String = String.format(Locale.US, "%.1fh", holidayHours),
+    containerColor: Color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+) {
+    Surface(
+        shape = RoundedCornerShape(8.dp),
+        color = containerColor,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            listOf(
+                Triple("Hours", hoursText, MaterialTheme.colorScheme.onSurface),
+                Triple("Overtime", overtimeText, if (overtimeHours > 0.0) ColorIncome else MaterialTheme.colorScheme.onSurface),
+                Triple("Sick/Vac", sickText, if (sickHours > 0.0) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface),
+                Triple("Holiday", holidayText, if (holidayHours > 0.0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface)
+            ).forEach { (metricLabel, metricValue, metricColor) ->
+                Column(
+                    modifier = Modifier.weight(1f),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    Text(
+                        text = metricLabel,
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = metricValue,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            fontWeight = FontWeight.Bold,
+                            fontFeatureSettings = "tnum"
+                        ),
+                        color = metricColor,
+                        maxLines = 1,
+                        softWrap = false
                     )
                 }
             }
@@ -451,7 +564,7 @@ fun CashFlowWageHoursCard(
  * Draws the 4-state Time Clock panel inside [CashFlowWageHoursCard].
  * Clicking the primary button steps through:
  *   CLOCKED_OUT ("Punch In") -> WORKING ("Start Lunch") -> ON_LUNCH ("End Lunch") -> POST_LUNCH ("Clock Out").
- * Also provides "Edit / Fix" to adjust timestamps/PTO and a trash/reset icon to clear an active shift.
+ * Displays a 4-column Hours / Overtime / Sick/Vac / Holiday readout plus "Edit / Fix" and Reset Shift.
  */
 @Composable
 private fun WorkShiftClockPanel(
@@ -459,6 +572,9 @@ private fun WorkShiftClockPanel(
     latestShift: TimePunchEntity?,
     todayWorkedHours: Double,
     cycleWorkedHours: Double,
+    overtimeHours: Double = 0.0,
+    sickHours: Double = 0.0,
+    holidayHours: Double = 0.0,
     onPunchShift: () -> Unit,
     onResetActiveShift: () -> Unit,
     onEditShift: () -> Unit
@@ -528,8 +644,8 @@ private fun WorkShiftClockPanel(
                     }
                 }
                 Text(
-                    text = String.format(Locale.US, "Today %.2fh • Cycle %.2fh", todayWorkedHours, cycleWorkedHours),
-                    style = MaterialTheme.typography.labelSmall,
+                    text = String.format(Locale.US, "Today %.2fh", todayWorkedHours),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
@@ -538,6 +654,14 @@ private fun WorkShiftClockPanel(
                 text = activePunchSummary,
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            HoursBreakdownMetricsStrip(
+                hoursText = String.format(Locale.US, "%.2fh", cycleWorkedHours),
+                overtimeHours = overtimeHours,
+                sickHours = sickHours,
+                holidayHours = holidayHours,
+                overtimeText = String.format(Locale.US, "%.2fh", overtimeHours)
             )
 
             Row(
@@ -606,8 +730,9 @@ private fun WorkShiftClockPanel(
 }
 
 /**
- * Displays the itemized Anticipated Payout panel combining Regular + Overtime wages,
- * Holiday Pay, Travel Per Diem, and Travel Bonuses into Gross and Est. Take-Home totals.
+ * Displays the itemized Anticipated Payout panel combining Regular Wages, Overtime Wages,
+ * Sick/Vacation Pay, Holiday Pay, Travel Per Diem, and Travel Bonuses into Gross and
+ * Est. Take-Home totals.
  */
 @Composable
 private fun PayPeriodTravelAndCombinedPayoutPanel(
@@ -663,7 +788,22 @@ private fun PayPeriodTravelAndCombinedPayoutPanel(
                 }
             }
 
-            PayoutBreakdownLine("Regular + Overtime Wages", currencyFormat.format(wageEstimate.regularPay + wageEstimate.overtimePay))
+            PayoutBreakdownLine(
+                "Regular Wages (${String.format(Locale.US, "%.1f", wageEstimate.regularHours)}h)",
+                currencyFormat.format(wageEstimate.regularPay)
+            )
+            if (wageEstimate.overtimePay > 0.0 || wageEstimate.overtimeHours > 0.0) {
+                PayoutBreakdownLine(
+                    "Overtime Wages (${String.format(Locale.US, "%.1f", wageEstimate.overtimeHours)}h)",
+                    currencyFormat.format(wageEstimate.overtimePay)
+                )
+            }
+            if (wageEstimate.sickPay > 0.0 || wageEstimate.sickHours > 0.0) {
+                PayoutBreakdownLine(
+                    "Sick / Vacation Pay (${String.format(Locale.US, "%.1f", wageEstimate.sickHours)}h)",
+                    currencyFormat.format(wageEstimate.sickPay)
+                )
+            }
             if (wageEstimate.holidayPay > 0.0 || wageEstimate.holidayHours > 0.0) {
                 PayoutBreakdownLine(
                     "Holiday Pay (${String.format(Locale.US, "%.1f", wageEstimate.holidayHours)}h)",
@@ -736,8 +876,8 @@ private fun PayoutBreakdownLine(label: String, value: String) {
 /**
  * Interactive editor row for one workweek (Week 1 or Week 2).
  * Supports quick -1h / +1h / +5h tap buttons as well as direct typing for
- * Worked Hours, Holiday Hours, and Flat Holiday Bonus ($), plus a live gross
- * pay summary at the bottom.
+ * Worked Hours, Sick/Vacation Hours, and Holiday Hours, plus a live Hours /
+ * Overtime / Sick/Vac / Holiday readout and gross pay summary at the bottom.
  */
 @Composable
 fun CashFlowHoursRow(
@@ -746,12 +886,12 @@ fun CashFlowHoursRow(
     onDelta: (Double) -> Unit,
     standardThreshold: Double = 40.0,
     holidayHours: Double = 0.0,
-    holidayBonusAmount: Double = 0.0,
+    sickHours: Double = 0.0,
     weeklyBreakdown: WeeklyGrossBreakdown? = null,
     currencyFormat: NumberFormat = NumberFormat.getCurrencyInstance(Locale.US),
     isActiveWeek: Boolean = false,
     onDirectWorkedHoursChange: (Double) -> Unit = { onDelta(it - hours) },
-    onHolidayInputsChange: (Double, Double) -> Unit = { _, _ -> }
+    onPtoInputsChange: (Double, Double) -> Unit = { _, _ -> }
 ) {
     // Keep a local text copy of worked hours so typing decimals like "42." feels smooth.
     var workedText by remember { mutableStateOf(formatHoursField(hours)) }
@@ -777,21 +917,21 @@ fun CashFlowHoursRow(
         }
     }
 
-    var holidayBonusText by remember { mutableStateOf(formatHoursField(holidayBonusAmount)) }
-    LaunchedEffect(holidayBonusAmount) {
-        if (!holidayBonusText.endsWith(".") && holidayBonusText.toDoubleOrNull() != holidayBonusAmount) {
-            holidayBonusText = formatHoursField(holidayBonusAmount)
+    var sickHoursText by remember { mutableStateOf(formatHoursField(sickHours)) }
+    LaunchedEffect(sickHours) {
+        if (!sickHoursText.endsWith(".") && sickHoursText.toDoubleOrNull() != sickHours) {
+            sickHoursText = formatHoursField(sickHours)
         }
     }
 
-    // Debounce holiday hours & bonus text edits by 350ms before pushing to `DebtsViewModel`.
-    LaunchedEffect(holidayHoursText, holidayBonusText) {
+    // Debounce holiday and sick/vacation hours text edits by 350ms before pushing to `DebtsViewModel`.
+    LaunchedEffect(holidayHoursText, sickHoursText) {
         val holH = if (holidayHoursText.isBlank()) 0.0 else holidayHoursText.toDoubleOrNull()
-        val holB = if (holidayBonusText.isBlank()) 0.0 else holidayBonusText.toDoubleOrNull()
-        if (holH != null && holH >= 0.0 && holB != null && holB >= 0.0) {
-            if (kotlin.math.abs(holH - holidayHours) > 0.0001 || kotlin.math.abs(holB - holidayBonusAmount) > 0.0001) {
+        val sickH = if (sickHoursText.isBlank()) 0.0 else sickHoursText.toDoubleOrNull()
+        if (holH != null && holH >= 0.0 && sickH != null && sickH >= 0.0) {
+            if (kotlin.math.abs(holH - holidayHours) > 0.0001 || kotlin.math.abs(sickH - sickHours) > 0.0001) {
                 delay(350L)
-                onHolidayInputsChange(holH, holB)
+                onPtoInputsChange(holH, sickH)
             }
         }
     }
@@ -820,9 +960,11 @@ fun CashFlowHoursRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Text(
-                            text = "$label: ${String.format(Locale.US, "%.1f", hours)} hrs",
+                            text = label,
                             style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold),
-                            modifier = Modifier.weight(1f, fill = false)
+                            modifier = Modifier.weight(1f, fill = false),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         if (isActiveWeek) {
                             Surface(
@@ -840,47 +982,15 @@ fun CashFlowHoursRow(
                                 )
                             }
                         }
-                        if (overtimeHours > 0.0) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = ColorIncome.copy(alpha = 0.15f)
-                            ) {
-                                Text(
-                                    text = "+${String.format(Locale.US, "%.1f", overtimeHours)}h OT",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 10.sp
-                                    ),
-                                    color = ColorIncome,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
-                        if (holidayHours > 0.0) {
-                            Surface(
-                                shape = RoundedCornerShape(4.dp),
-                                color = MaterialTheme.colorScheme.primaryContainer
-                            ) {
-                                Text(
-                                    text = "+${String.format(Locale.US, "%.1f", holidayHours)}h Hol",
-                                    style = MaterialTheme.typography.labelSmall.copy(
-                                        fontWeight = FontWeight.Bold,
-                                        fontSize = 10.sp
-                                    ),
-                                    color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 4.dp, vertical = 2.dp)
-                                )
-                            }
-                        }
                     }
                     Text(
                         text = if (overtimeHours > 0.0) {
-                            "${String.format(Locale.US, "%.0f", standardThreshold)}.0 regular + ${String.format(Locale.US, "%.1f", overtimeHours)} overtime"
+                            "${String.format(Locale.US, "%.0f", standardThreshold)}.0 reg + ${String.format(Locale.US, "%.1f", overtimeHours)} OT"
                         } else {
-                            "${String.format(Locale.US, "%.1f", hours)} regular"
+                            "${String.format(Locale.US, "%.1f", hours)} regular hrs"
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (overtimeHours > 0.0) ColorIncome else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
 
@@ -921,6 +1031,13 @@ fun CashFlowHoursRow(
                 }
             }
 
+            HoursBreakdownMetricsStrip(
+                hoursText = String.format(Locale.US, "%.1fh", hours),
+                overtimeHours = overtimeHours,
+                sickHours = sickHours,
+                holidayHours = holidayHours
+            )
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -928,7 +1045,15 @@ fun CashFlowHoursRow(
                 OutlinedTextField(
                     value = workedText,
                     onValueChange = { workedText = it },
-                    label = { Text("Worked Hrs") },
+                    label = { Text("Worked Hrs", maxLines = 1, overflow = TextOverflow.Ellipsis) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedTextField(
+                    value = sickHoursText,
+                    onValueChange = { sickHoursText = it },
+                    label = { Text("Sick/Vac Hrs", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.weight(1f)
@@ -936,15 +1061,7 @@ fun CashFlowHoursRow(
                 OutlinedTextField(
                     value = holidayHoursText,
                     onValueChange = { holidayHoursText = it },
-                    label = { Text("Holiday Hrs") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.weight(1f)
-                )
-                OutlinedTextField(
-                    value = holidayBonusText,
-                    onValueChange = { holidayBonusText = it },
-                    label = { Text("Hol Bonus ($)") },
+                    label = { Text("Holiday Hrs", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                     singleLine = true,
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                     modifier = Modifier.weight(1f)
@@ -963,12 +1080,18 @@ fun CashFlowHoursRow(
                             if (weeklyBreakdown.overtimePay > 0.0) {
                                 append(" • OT ${currencyFormat.format(weeklyBreakdown.overtimePay)}")
                             }
+                            if (weeklyBreakdown.totalSickPay > 0.0) {
+                                append(" • Sick/Vac ${currencyFormat.format(weeklyBreakdown.totalSickPay)}")
+                            }
                             if (weeklyBreakdown.totalHolidayPay > 0.0) {
                                 append(" • Hol ${currencyFormat.format(weeklyBreakdown.totalHolidayPay)}")
                             }
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.weight(1f).padding(end = 6.dp),
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = "Gross ${currencyFormat.format(weeklyBreakdown.totalGrossPay)}",
@@ -1006,6 +1129,7 @@ private fun formatHoursField(value: Double): String =
 private fun PayPeriodHoursHistorySection(
     historyGroups: List<WorkPeriodShiftHistoryGroup>,
     paycheckConfig: PaycheckConfig,
+    standardWeeklyHours: Double = 40.0,
     currencyFormat: NumberFormat,
     onLogPastPeriodHours: (WorkPayPeriod?) -> Unit,
     onEditShiftPunch: (TimePunchEntity?) -> Unit
@@ -1066,6 +1190,8 @@ private fun PayPeriodHoursHistorySection(
             } else {
                 historyGroups.forEach { group ->
                     val isExpanded = expandedPeriods[group.periodStartEpochDay] ?: false
+                    val periodOvertime = maxOf(0.0, group.week1Hours - standardWeeklyHours) +
+                        if (group.isWeeklySchedule) 0.0 else maxOf(0.0, group.week2Hours - standardWeeklyHours)
                     Card(
                         onClick = { expandedPeriods[group.periodStartEpochDay] = !isExpanded },
                         shape = RoundedCornerShape(10.dp),
@@ -1092,28 +1218,44 @@ private fun PayPeriodHoursHistorySection(
                                     )
                                     Text(
                                         text = if (group.isWeeklySchedule) {
-                                            String.format(Locale.US, "%.2fh worked • %d entries", group.totalHours, group.shifts.size)
+                                            buildString {
+                                                append(String.format(Locale.US, "%.2fh worked", group.totalHours))
+                                                if (periodOvertime > 0.0) {
+                                                    append(String.format(Locale.US, " (%.1fh OT)", periodOvertime))
+                                                }
+                                                append(" • ${group.shifts.size} entries")
+                                            }
                                         } else {
-                                            String.format(
-                                                Locale.US,
-                                                "W1 %.1fh • W2 %.1fh • Total %.2fh",
-                                                group.week1Hours,
-                                                group.week2Hours,
-                                                group.totalHours
-                                            )
+                                            buildString {
+                                                append(
+                                                    String.format(
+                                                        Locale.US,
+                                                        "W1 %.1fh • W2 %.1fh • Total %.2fh",
+                                                        group.week1Hours,
+                                                        group.week2Hours,
+                                                        group.totalHours
+                                                    )
+                                                )
+                                                if (periodOvertime > 0.0) {
+                                                    append(String.format(Locale.US, " (%.1fh OT)", periodOvertime))
+                                                }
+                                            }
                                         },
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
-                                    if (group.totalHolidayHours > 0.0 || group.totalHolidayPay > 0.0 || group.totalSickHours > 0.0 || group.totalSickPay > 0.0) {
+                                    if (periodOvertime > 0.0 || group.totalHolidayHours > 0.0 || group.totalHolidayPay > 0.0 || group.totalSickHours > 0.0 || group.totalSickPay > 0.0) {
                                         val ptoParts = buildList {
-                                            if (group.totalHolidayHours > 0.0 || group.totalHolidayPay > 0.0) {
-                                                val hStr = if (group.totalHolidayHours > 0.0) String.format(Locale.US, "%.1fh ", group.totalHolidayHours) else ""
-                                                add("Holiday $hStr(${currencyFormat.format(group.totalHolidayPay)})")
+                                            if (periodOvertime > 0.0) {
+                                                add(String.format(Locale.US, "OT %.1fh", periodOvertime))
                                             }
                                             if (group.totalSickHours > 0.0 || group.totalSickPay > 0.0) {
                                                 val sStr = if (group.totalSickHours > 0.0) String.format(Locale.US, "%.1fh ", group.totalSickHours) else ""
-                                                add("Sick $sStr(${currencyFormat.format(group.totalSickPay)})")
+                                                add("Sick/Vac $sStr(${currencyFormat.format(group.totalSickPay)})")
+                                            }
+                                            if (group.totalHolidayHours > 0.0 || group.totalHolidayPay > 0.0) {
+                                                val hStr = if (group.totalHolidayHours > 0.0) String.format(Locale.US, "%.1fh ", group.totalHolidayHours) else ""
+                                                add("Holiday $hStr(${currencyFormat.format(group.totalHolidayPay)})")
                                             }
                                         }
                                         Text(
@@ -1149,8 +1291,8 @@ private fun PayPeriodHoursHistorySection(
                                     val extraPayTags = buildList {
                                         if (shift.holidayHours > 0.0) add(String.format(Locale.US, "Hol %.1fh", shift.holidayHours))
                                         if (shift.holidayPayAmount > 0.0) add("Hol +${currencyFormat.format(shift.holidayPayAmount)}")
-                                        if (shift.sickHours > 0.0) add(String.format(Locale.US, "Sick %.1fh", shift.sickHours))
-                                        if (shift.sickPayAmount > 0.0) add("Sick +${currencyFormat.format(shift.sickPayAmount)}")
+                                        if (shift.sickHours > 0.0) add(String.format(Locale.US, "Sick/Vac %.1fh", shift.sickHours))
+                                        if (shift.sickPayAmount > 0.0) add("Sick/Vac +${currencyFormat.format(shift.sickPayAmount)}")
                                     }
                                     val baseSpan = if (shift.clockInTime != null && shift.clockOutTime != null) {
                                         val inStr = Instant.ofEpochMilli(shift.clockInTime).atZone(ZoneId.systemDefault()).toLocalTime().format(timeFmt)

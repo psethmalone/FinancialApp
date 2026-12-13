@@ -801,7 +801,20 @@ fun CashFlowQuickClockAndPayStrip(
     val activeWeekNumber = remember(workPeriod) {
         workPeriod.weekNumberFor(LocalDate.now())
     }
-    val hoursSummary = if (paycheckConfig.frequency == PayFrequency.WEEKLY) {
+    // Show Week 1 / Week 2 hours plus cycle Overtime, Sick/Vacation, and Holiday PTO tags.
+    val isWeekly = paycheckConfig.frequency == PayFrequency.WEEKLY
+    val manualOt = maxOf(0.0, wageConfig.week1Hours - wageConfig.standardWeeklyHours) +
+        if (isWeekly) 0.0 else maxOf(0.0, wageConfig.week2Hours - wageConfig.standardWeeklyHours)
+    val displayOt = maxOf(wageEstimate.overtimeHours, manualOt)
+    val displaySick = maxOf(
+        wageEstimate.sickHours,
+        wageConfig.week1SickHours + if (isWeekly) 0.0 else wageConfig.week2SickHours
+    )
+    val displayHoliday = maxOf(
+        wageEstimate.holidayHours,
+        wageConfig.week1HolidayHours + if (isWeekly) 0.0 else wageConfig.week2HolidayHours
+    )
+    val hoursSummary = if (isWeekly) {
         String.format(Locale.US, "W1 %.1fh", wageConfig.week1Hours)
     } else {
         val wkTag = activeWeekNumber?.let { " (Wk $it)" } ?: ""
@@ -868,17 +881,21 @@ fun CashFlowQuickClockAndPayStrip(
                         text = buildString {
                             append(String.format(Locale.US, "Today %.2fh • ", todayWorkedHours))
                             append(hoursSummary)
-                            append(" • ${currencyFormat.format(combinedPayout)}")
-                            if (wageEstimate.holidayHours > 0.0) {
-                                append(" +Hol")
+                            append(String.format(Locale.US, " • OT %.1fh", displayOt))
+                            if (displaySick > 0.0) {
+                                append(String.format(Locale.US, " • Sick/Vac %.1fh", displaySick))
                             }
+                            if (displayHoliday > 0.0) {
+                                append(String.format(Locale.US, " • Hol %.1fh", displayHoliday))
+                            }
+                            append(" • ${currencyFormat.format(combinedPayout)}")
                             if (travelCompensation.totalExtraIncome > 0.0) {
                                 append(" +Travel")
                             }
                         },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
+                        color = if (displayOt > 0.0) ColorIncome else MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f, fill = false)
                     )

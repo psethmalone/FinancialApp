@@ -584,10 +584,18 @@ object WidgetRenderer {
             tc.todayWorkedHours,
             tc.cycleWorkedHours
         )
-        val weekSyncSummary = if (tc.isWeeklyFrequency || tc.payFrequencyLabel.startsWith("Weekly", ignoreCase = true)) {
-            String.format(Locale.US, "W1 synced: %.1fh", tc.week1Hours)
-        } else {
-            String.format(Locale.US, "W1: %.1fh • W2: %.1fh synced", tc.week1Hours, tc.week2Hours)
+        val weekSyncSummary = buildString {
+            if (tc.isWeeklyFrequency || tc.payFrequencyLabel.startsWith("Weekly", ignoreCase = true)) {
+                append(String.format(Locale.US, "W1: %.1fh • OT: %.1fh", tc.week1Hours, tc.overtimeHours))
+            } else {
+                append(String.format(Locale.US, "W1: %.1fh • W2: %.1fh • OT: %.1fh", tc.week1Hours, tc.week2Hours, tc.overtimeHours))
+            }
+            if (tc.sickHours > 0.0) {
+                append(String.format(Locale.US, " • S/V %.1fh", tc.sickHours))
+            }
+            if (tc.holidayHours > 0.0) {
+                append(String.format(Locale.US, " • Hol %.1fh", tc.holidayHours))
+            }
         }
 
         for (widgetId in appWidgetIds) {

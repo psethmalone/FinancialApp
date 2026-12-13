@@ -35,8 +35,10 @@ package com.example.financehome.domain
  * @property holidayPayRate Optional custom $/hr rate for holiday hours.
  * @property week1HolidayHours Paid holiday hours in Week 1.
  * @property week2HolidayHours Paid holiday hours in Week 2.
- * @property week1HolidayBonusAmount Flat dollar holiday bonus in Week 1.
- * @property week2HolidayBonusAmount Flat dollar holiday bonus in Week 2.
+ * @property week1HolidayBonusAmount Flat dollar holiday bonus in Week 1 (legacy compatibility field).
+ * @property week2HolidayBonusAmount Flat dollar holiday bonus in Week 2 (legacy compatibility field).
+ * @property week1SickHours Paid sick/vacation hours in Week 1.
+ * @property week2SickHours Paid sick/vacation hours in Week 2.
  */
 data class WageConfig(
     val hourlyWage: Double = 25.0,
@@ -54,7 +56,9 @@ data class WageConfig(
     val week1HolidayHours: Double = 0.0,
     val week2HolidayHours: Double = 0.0,
     val week1HolidayBonusAmount: Double = 0.0,
-    val week2HolidayBonusAmount: Double = 0.0
+    val week2HolidayBonusAmount: Double = 0.0,
+    val week1SickHours: Double = 0.0,
+    val week2SickHours: Double = 0.0
 ) {
     /** Uses the explicit [holidayPayRate] if provided (> 0), otherwise `hourlyWage * holidayPayMultiplier`. */
     val effectiveHolidayRate: Double
@@ -82,7 +86,7 @@ data class WeeklyGrossBreakdown(
 
 /**
  * Complete paycheck wage calculation combining Week 1 and Week 2, estimated tax deductions,
- * and whether a user-verified net deposit overrides the estimate.
+ * overtime, sick/vacation PTO, holiday hours, and whether a verified net deposit overrides it.
  */
 data class WageEstimate(
     val totalHours: Double,
@@ -100,7 +104,9 @@ data class WageEstimate(
     val holidayPayRate: Double = 0.0,
     val holidayPay: Double = 0.0,
     val week1Breakdown: WeeklyGrossBreakdown = WeeklyGrossBreakdown(),
-    val week2Breakdown: WeeklyGrossBreakdown = WeeklyGrossBreakdown()
+    val week2Breakdown: WeeklyGrossBreakdown = WeeklyGrossBreakdown(),
+    val sickHours: Double = 0.0,
+    val sickPay: Double = 0.0
 )
 
 /**

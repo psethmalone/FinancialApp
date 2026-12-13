@@ -353,13 +353,17 @@ class DataBackupManager @Inject constructor(
                 val w2Hol = (w.week2HolidayHours as Double?) ?: 0.0
                 val w1Bonus = (w.week1HolidayBonusAmount as Double?) ?: 0.0
                 val w2Bonus = (w.week2HolidayBonusAmount as Double?) ?: 0.0
+                val w1Sick = (w.week1SickHours as Double?) ?: 0.0
+                val w2Sick = (w.week2SickHours as Double?) ?: 0.0
                 wageRepo.updateWageConfig(
                     w.copy(
                         holidayPayMultiplier = if (multRaw <= 0.0 && w.holidayPayRate == null) 1.5 else multRaw,
                         week1HolidayHours = w1Hol,
                         week2HolidayHours = w2Hol,
                         week1HolidayBonusAmount = w1Bonus,
-                        week2HolidayBonusAmount = w2Bonus
+                        week2HolidayBonusAmount = w2Bonus,
+                        week1SickHours = w1Sick,
+                        week2SickHours = w2Sick
                     )
                 )
             }

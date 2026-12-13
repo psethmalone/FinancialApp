@@ -664,6 +664,14 @@ class DebtsViewModel @Inject constructor(
                 }
                 viewModelScope.launch { wageRepo.persistActiveWageSnapshot() }
             }
+            is DebtsCashFlowUiEvent.SetWeekPtoInputs -> {
+                wageRepo.setWeekPtoInputs(
+                    weekNumber = event.weekNumber,
+                    holidayHours = event.holidayHours,
+                    sickHours = event.sickHours
+                )
+                viewModelScope.launch { wageRepo.persistActiveWageSnapshot() }
+            }
             DebtsCashFlowUiEvent.AdvanceShiftPunch -> viewModelScope.launch {
                 wageRepo.advanceShiftPunch(billRepo.paycheckConfig.value)
             }

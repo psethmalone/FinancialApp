@@ -1208,14 +1208,25 @@ fun WorkTimeClockHomeCard(
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
-                        text = String.format(
-                            Locale.US,
-                            "Today: %.2fh • Cycle: %.2fh",
-                            state.todayWorkedHours,
-                            state.cycleWorkedHours
-                        ),
+                        text = buildString {
+                            append(
+                                String.format(
+                                    Locale.US,
+                                    "Today: %.2fh • Cycle: %.2fh • OT: %.1fh",
+                                    state.todayWorkedHours,
+                                    state.cycleWorkedHours,
+                                    state.overtimeHours
+                                )
+                            )
+                            if (state.sickHours > 0.0) {
+                                append(String.format(Locale.US, " • Sick/Vac: %.1fh", state.sickHours))
+                            }
+                            if (state.holidayHours > 0.0) {
+                                append(String.format(Locale.US, " • Hol: %.1fh", state.holidayHours))
+                            }
+                        },
                         style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        color = if (state.overtimeHours > 0.0) semColors.income else MaterialTheme.colorScheme.onSurfaceVariant
                     )
                     Text(
                         text = buildString {

@@ -45,6 +45,7 @@ object WageCalculator {
     ): WageEstimate {
         val holidayRate = config.effectiveHolidayRate
         // Compute Week 1 wages using the central weekly gross formula.
+        // Sick/Vacation hours pay at regular hourlyWage without inflating the weekly OT threshold.
         val week1 = PaycheckCalculator.calculateWeeklyGrossPay(
             workedHours = config.week1Hours,
             hourlyRate = config.hourlyWage,
@@ -52,7 +53,9 @@ object WageCalculator {
             holidayHours = config.week1HolidayHours,
             holidayPayRate = holidayRate,
             holidayBonusAmount = config.week1HolidayBonusAmount,
-            overtimeThresholdHours = config.standardWeeklyHours
+            overtimeThresholdHours = config.standardWeeklyHours,
+            sickHours = config.week1SickHours,
+            sickPayRate = config.hourlyWage
         )
         // Weekly pay schedules only have Week 1; Bi-weekly/others also compute Week 2.
         val week2 = if (frequency == PayFrequency.WEEKLY) {
@@ -65,23 +68,27 @@ object WageCalculator {
                 holidayHours = config.week2HolidayHours,
                 holidayPayRate = holidayRate,
                 holidayBonusAmount = config.week2HolidayBonusAmount,
-                overtimeThresholdHours = config.standardWeeklyHours
+                overtimeThresholdHours = config.standardWeeklyHours,
+                sickHours = config.week2SickHours,
+                sickPayRate = config.hourlyWage
             )
         }
 
         val totalRegular = week1.regularHours + week2.regularHours
         val totalOvertime = week1.overtimeHours + week2.overtimeHours
         val totalHolidayHours = week1.holidayHours + week2.holidayHours
+        val totalSickHours = week1.sickHours + week2.sickHours
         val totalWorkedHours = if (frequency == PayFrequency.WEEKLY) {
             maxOf(0.0, config.week1Hours)
         } else {
             maxOf(0.0, config.week1Hours) + maxOf(0.0, config.week2Hours)
         }
-        val totalHours = totalWorkedHours + totalHolidayHours
+        val totalHours = totalWorkedHours + totalHolidayHours + totalSickHours
 
         val regularPay = week1.regularPay + week2.regularPay
         val overtimePay = week1.overtimePay + week2.overtimePay
         val holidayPay = week1.totalHolidayPay + week2.totalHolidayPay
+        val sickPay = week1.totalSickPay + week2.totalSickPay
         val grossPay = week1.totalGrossPay + week2.totalGrossPay
 
         // Apply the user's estimated tax/deduction percentage (clamped between 0% and 100%).
@@ -112,7 +119,9 @@ object WageCalculator {
             holidayPayRate = holidayRate,
             holidayPay = holidayPay,
             week1Breakdown = week1,
-            week2Breakdown = week2
+            week2Breakdown = week2,
+            sickHours = totalSickHours,
+            sickPay = sickPay
         )
     }
 
@@ -343,8 +352,10 @@ object WageCalculator {
         val holidayRate = wageConfig.effectiveHolidayRate
         val w1HolidayHours = if (summary.week1HolidayHours > 0.0) summary.week1HolidayHours else if (allowManualHolidayOverrides) wageConfig.week1HolidayHours else 0.0
         val w1HolidayBonus = if (summary.week1HolidayBonusAmount > 0.0) summary.week1HolidayBonusAmount else if (allowManualHolidayOverrides) wageConfig.week1HolidayBonusAmount else 0.0
+        val w1SickHours = if (summary.week1SickHours > 0.0) summary.week1SickHours else if (allowManualHolidayOverrides) wageConfig.week1SickHours else 0.0
         val w2HolidayHours = if (summary.week2HolidayHours > 0.0) summary.week2HolidayHours else if (allowManualHolidayOverrides) wageConfig.week2HolidayHours else 0.0
         val w2HolidayBonus = if (summary.week2HolidayBonusAmount > 0.0) summary.week2HolidayBonusAmount else if (allowManualHolidayOverrides) wageConfig.week2HolidayBonusAmount else 0.0
+        val w2SickHours = if (summary.week2SickHours > 0.0) summary.week2SickHours else if (allowManualHolidayOverrides) wageConfig.week2SickHours else 0.0
 
         val w1Gross = PaycheckCalculator.calculateWeeklyGrossPay(
             workedHours = effectiveW1,
@@ -354,7 +365,7 @@ object WageCalculator {
             holidayPayRate = holidayRate,
             holidayBonusAmount = w1HolidayBonus,
             overtimeThresholdHours = stdWeekly,
-            sickHours = summary.week1SickHours,
+            sickHours = w1SickHours,
             sickPayRate = wageConfig.hourlyWage,
             sickBonusAmount = summary.week1SickPayAmount
         )
@@ -369,7 +380,7 @@ object WageCalculator {
                 holidayPayRate = holidayRate,
                 holidayBonusAmount = w2HolidayBonus,
                 overtimeThresholdHours = stdWeekly,
-                sickHours = summary.week2SickHours,
+                sickHours = w2SickHours,
                 sickPayRate = wageConfig.hourlyWage,
                 sickBonusAmount = summary.week2SickPayAmount
             )
@@ -378,7 +389,9 @@ object WageCalculator {
         val regularHours = w1Gross.regularHours + w2Gross.regularHours
         val overtimeHours = w1Gross.overtimeHours + w2Gross.overtimeHours
         val holidayHours = w1Gross.holidayHours + w2Gross.holidayHours
-        val totalHours = effectiveW1 + effectiveW2 + holidayHours
+        val sickHours = w1Gross.sickHours + w2Gross.sickHours
+        val sickPay = w1Gross.totalSickPay + w2Gross.totalSickPay
+        val totalHours = effectiveW1 + effectiveW2 + holidayHours + sickHours
         val grossPay = w1Gross.totalGrossPay + w2Gross.totalGrossPay
         val deductionFraction = (wageConfig.estimatedDeductionPercent / 100.0).coerceIn(0.0, 1.0)
         val estimatedDeductions = grossPay * deductionFraction
@@ -413,7 +426,9 @@ object WageCalculator {
             holidayPayRate = holidayRate,
             holidayPay = w1Gross.totalHolidayPay + w2Gross.totalHolidayPay,
             week1Breakdown = w1Gross,
-            week2Breakdown = w2Gross
+            week2Breakdown = w2Gross,
+            sickHours = sickHours,
+            sickPay = sickPay
         )
     }
 

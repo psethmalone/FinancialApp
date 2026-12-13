@@ -453,4 +453,26 @@ class WageRepositoryTimePunchTest {
         // Gross = (32*30 = 960) + Holiday 460 + Sick 530 = 1950
         assertEquals(1950.0, group.estimatedGrossPay, 0.01)
     }
+
+    @Test
+    fun setWeekPtoInputs_persistsSickAndHolidayHoursAcrossReloadAndClearsOnPeriodReset() {
+        wageRepo.setWeekPtoInputs(weekNumber = 1, holidayHours = 8.0, sickHours = 4.0)
+        wageRepo.setWeekPtoInputs(weekNumber = 2, holidayHours = 0.0, sickHours = 8.0)
+
+        assertEquals(8.0, wageRepo.wageConfig.value.week1HolidayHours, 0.01)
+        assertEquals(4.0, wageRepo.wageConfig.value.week1SickHours, 0.01)
+        assertEquals(0.0, wageRepo.wageConfig.value.week2HolidayHours, 0.01)
+        assertEquals(8.0, wageRepo.wageConfig.value.week2SickHours, 0.01)
+        assertEquals(0.0, wageRepo.wageConfig.value.week1HolidayBonusAmount, 0.01)
+
+        // Verify SharedPreferences persistence survives recreating the repository
+        val reloaded = WageRepository(context, db.wageDao())
+        assertEquals(4.0, reloaded.wageConfig.value.week1SickHours, 0.01)
+        assertEquals(8.0, reloaded.wageConfig.value.week2SickHours, 0.01)
+
+        reloaded.resetForNextPayPeriod()
+        assertEquals(0.0, reloaded.wageConfig.value.week1HolidayHours, 0.01)
+        assertEquals(0.0, reloaded.wageConfig.value.week1SickHours, 0.01)
+        assertEquals(0.0, reloaded.wageConfig.value.week2SickHours, 0.01)
+    }
 }

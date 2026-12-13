@@ -640,6 +640,17 @@ class DashboardViewModel @Inject constructor(
                 .filter { it.shiftDateEpochDay in cycleStartEpoch until cycleEndEpoch }
                 .sumOf { wageRepo.computeNetWorkedMillis(it, nowMillis) } / 3_600_000.0 * 100.0)
                 .let { kotlin.math.round(it) / 100.0 }
+            val activeClockEstimate = WageCalculator.calculateProjectedPeriodEstimate(
+                period = workPeriod,
+                allPunches = payCore.timePunches,
+                wageConfig = wConfig,
+                frequency = pConfig.frequency,
+                allowVerifiedPay = false,
+                allowManualHolidayOverrides = true,
+                computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
+            )
+            val manualOtHours = maxOf(0.0, wConfig.week1Hours - wConfig.standardWeeklyHours) +
+                if (pConfig.frequency == PayFrequency.WEEKLY) 0.0 else maxOf(0.0, wConfig.week2Hours - wConfig.standardWeeklyHours)
             val periodFmt = java.time.format.DateTimeFormatter.ofPattern("MMM d", java.util.Locale.US)
             val timeClockState = HomeTimeClockState(
                 activeShift = activeShift,
@@ -650,7 +661,10 @@ class DashboardViewModel @Inject constructor(
                 week2Hours = wConfig.week2Hours,
                 isWeeklySchedule = pConfig.frequency == PayFrequency.WEEKLY,
                 currentWeekNumber = workPeriod.weekNumberFor(currentDate) ?: 1,
-                workPeriodLabel = "${workPeriod.startDate.format(periodFmt)}–${workPeriod.inclusiveEndDate.format(periodFmt)}"
+                workPeriodLabel = "${workPeriod.startDate.format(periodFmt)}–${workPeriod.inclusiveEndDate.format(periodFmt)}",
+                overtimeHours = maxOf(activeClockEstimate.overtimeHours, manualOtHours),
+                sickHours = activeClockEstimate.sickHours,
+                holidayHours = activeClockEstimate.holidayHours
             )
 
             // Pack every calculated value into one immutable `DashboardUiState` for the UI.

@@ -76,6 +76,8 @@ class WageRepository @Inject constructor(
         private const val KEY_WEEK2_HOLIDAY_HOURS = "wage_week2_holiday_hours"
         private const val KEY_WEEK1_HOLIDAY_BONUS = "wage_week1_holiday_bonus"
         private const val KEY_WEEK2_HOLIDAY_BONUS = "wage_week2_holiday_bonus"
+        private const val KEY_WEEK1_SICK_HOURS = "wage_week1_sick_hours"
+        private const val KEY_WEEK2_SICK_HOURS = "wage_week2_sick_hours"
         private const val KEY_LAST_SYNCED_PERIOD_START = "wage_last_synced_period_start"
         // Number of milliseconds in 1 hour (60 * 60 * 1000) used to convert shift spans into hours.
         private const val MILLIS_PER_HOUR = 3_600_000.0
@@ -110,6 +112,8 @@ class WageRepository @Inject constructor(
             .putFloat(KEY_WEEK2_HOLIDAY_HOURS, config.week2HolidayHours.toFloat())
             .putFloat(KEY_WEEK1_HOLIDAY_BONUS, config.week1HolidayBonusAmount.toFloat())
             .putFloat(KEY_WEEK2_HOLIDAY_BONUS, config.week2HolidayBonusAmount.toFloat())
+            .putFloat(KEY_WEEK1_SICK_HOURS, config.week1SickHours.toFloat())
+            .putFloat(KEY_WEEK2_SICK_HOURS, config.week2SickHours.toFloat())
             .apply()
         _wageConfig.value = config
         if (refreshWidgets) {
@@ -152,6 +156,34 @@ class WageRepository @Inject constructor(
         )
     }
 
+    /**
+     * Updates Holiday Hours and Sick/Vacation Hours for Week 1 or Week 2 of the active pay cycle,
+     * clearing any legacy flat holiday bonus for that week so pay reflects hours cleanly.
+     */
+    fun setWeekPtoInputs(
+        weekNumber: Int,
+        holidayHours: Double,
+        sickHours: Double
+    ) {
+        val current = _wageConfig.value
+        val clampedHol = maxOf(0.0, holidayHours)
+        val clampedSick = maxOf(0.0, sickHours)
+        val updated = if (weekNumber == 2) {
+            current.copy(
+                week2HolidayHours = clampedHol,
+                week2SickHours = clampedSick,
+                week2HolidayBonusAmount = 0.0
+            )
+        } else {
+            current.copy(
+                week1HolidayHours = clampedHol,
+                week1SickHours = clampedSick,
+                week1HolidayBonusAmount = 0.0
+            )
+        }
+        updateWageConfig(updated)
+    }
+
     /** Locks in the user's [actualNetPay] from a real paystub so projections match what hit the bank. */
     fun verifyPaycheck(actualNetPay: Double) {
         val current = _wageConfig.value
@@ -164,7 +196,7 @@ class WageRepository @Inject constructor(
         )
     }
 
-    /** Resets hours back to `standardWeeklyHours` and clears holiday/verified flags for a fresh pay cycle. */
+    /** Resets hours back to `standardWeeklyHours` and clears PTO/holiday/verified flags for a fresh pay cycle. */
     fun resetForNextPayPeriod() {
         val current = _wageConfig.value
         updateWageConfig(
@@ -175,6 +207,8 @@ class WageRepository @Inject constructor(
                 week2HolidayHours = 0.0,
                 week1HolidayBonusAmount = 0.0,
                 week2HolidayBonusAmount = 0.0,
+                week1SickHours = 0.0,
+                week2SickHours = 0.0,
                 isPaycheckVerified = false,
                 verifiedNetPay = null
             )
@@ -711,6 +745,8 @@ class WageRepository @Inject constructor(
         val w2HolidayHours = prefs.getFloat(KEY_WEEK2_HOLIDAY_HOURS, 0f).toDouble()
         val w1HolidayBonus = prefs.getFloat(KEY_WEEK1_HOLIDAY_BONUS, 0f).toDouble()
         val w2HolidayBonus = prefs.getFloat(KEY_WEEK2_HOLIDAY_BONUS, 0f).toDouble()
+        val w1SickHours = prefs.getFloat(KEY_WEEK1_SICK_HOURS, 0f).toDouble()
+        val w2SickHours = prefs.getFloat(KEY_WEEK2_SICK_HOURS, 0f).toDouble()
 
         return WageConfig(
             hourlyWage = wage,
@@ -728,7 +764,9 @@ class WageRepository @Inject constructor(
             week1HolidayHours = w1HolidayHours,
             week2HolidayHours = w2HolidayHours,
             week1HolidayBonusAmount = w1HolidayBonus,
-            week2HolidayBonusAmount = w2HolidayBonus
+            week2HolidayBonusAmount = w2HolidayBonus,
+            week1SickHours = w1SickHours,
+            week2SickHours = w2SickHours
         )
     }
 }

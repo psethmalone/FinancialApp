@@ -663,6 +663,9 @@ fun CashFlowScreen(
                     onSetWeekHolidayInputs = { weekNum, holHrs, holBonus ->
                         viewModel.onEvent(DebtsCashFlowUiEvent.SetWeekHolidayInputs(weekNum, holHrs, holBonus))
                     },
+                    onSetWeekPtoInputs = { weekNum, holHrs, sickHrs ->
+                        viewModel.onEvent(DebtsCashFlowUiEvent.SetWeekPtoInputs(weekNum, holHrs, sickHrs))
+                    },
                     onPunchShift = { viewModel.onEvent(DebtsCashFlowUiEvent.AdvanceShiftPunch) },
                     onResetActiveShift = { viewModel.onEvent(DebtsCashFlowUiEvent.ResetActiveShift) },
                     onEditShiftPunch = { punch ->

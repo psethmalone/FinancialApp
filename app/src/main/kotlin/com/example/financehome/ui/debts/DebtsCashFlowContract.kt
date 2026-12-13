@@ -209,6 +209,12 @@ sealed interface DebtsCashFlowUiEvent {
         val holidayHours: Double,
         val holidayBonusAmount: Double = 0.0
     ) : DebtsCashFlowUiEvent
+    /** Updates Holiday Hours and Sick/Vacation Hours together for Week 1 or Week 2. */
+    data class SetWeekPtoInputs(
+        val weekNumber: Int,
+        val holidayHours: Double,
+        val sickHours: Double
+    ) : DebtsCashFlowUiEvent
     data object AdvanceShiftPunch : DebtsCashFlowUiEvent
     data class SaveManualShiftPunch(val punch: TimePunchEntity) : DebtsCashFlowUiEvent
     data class DeleteShiftPunch(val punch: TimePunchEntity) : DebtsCashFlowUiEvent
