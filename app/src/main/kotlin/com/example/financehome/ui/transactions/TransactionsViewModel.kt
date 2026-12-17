@@ -153,20 +153,45 @@ class TransactionsViewModel @Inject constructor(
         )
     }
 
+    // Combines available travel trip names and yard numbers so detail sheets can offer 1-tap chips.
+    private val travelMetadataFlow = combine(
+        travelRepo.refundableExpenses,
+        travelRepo.travelInfoRecords
+    ) { expenses, infoRecords ->
+        val tripNames = (expenses.map { it.tripName.trim() } + infoRecords.mapNotNull { it.tripName?.trim() })
+            .filter { it.isNotBlank() }
+            .distinct()
+        val yards = (expenses.mapNotNull { it.yardNumber?.trim() } + infoRecords.mapNotNull { it.yardNumber?.trim() })
+            .filter { it.isNotBlank() }
+            .distinct()
+        val tripByExpenseId = expenses.associateBy({ it.id }, { it.tripName })
+        val tripByTxId = buildMap<String, String> {
+            expenses.forEach { exp ->
+                exp.linkedTransactionId?.let { txId -> put(txId, exp.tripName) }
+            }
+        }
+        TravelMetadataSnapshot(
+            availableTripNames = tripNames,
+            availableYardNumbers = yards,
+            tripNameByExpenseId = tripByExpenseId,
+            tripNameByTransactionId = tripByTxId
+        )
+    }
+
     /**
      * Public `StateFlow` watched by the UI screens.
-     * Merges the filtered transactions with live Bills, Debts, and receipt-scanning state.
+     * Merges the filtered transactions with live Bills, Debts, Travel metadata, and scanning state.
      * `flowOn(Dispatchers.Default)` runs filtering off the main UI thread so scrolling stays smooth.
      */
-        // Combines filtered transactions with live Bills, Debts, Custom Categories, and scanning state.
     val uiState: StateFlow<TransactionsUiState> =
         combine(
             filteredFlow,
-            billRepo.getAllBills(),
-            debtRepo.getAllDebts(),
+            combine(billRepo.getAllBills(), debtRepo.getAllDebts()) { bills, debts -> bills to debts },
             customCategoryRepo.customCategories,
+            travelMetadataFlow,
             isScanningReceipt
-        ) { filterSnap, bills, debts, customCats, scanning ->
+        ) { filterSnap, obligationsPair, customCats, travelMeta, scanning ->
+            val (bills, debts) = obligationsPair
             val debtsById = debts.associateBy { it.id }
             val qualifiedTotal = try {
                 filterSnap.filteredTransactions.filter { it.isQualifiedSpending(debtsById) }.sumOf { it.amount }
@@ -178,6 +203,14 @@ class TransactionsViewModel @Inject constructor(
                 customCategories = customCats,
                 extraNames = filterSnap.transactions.map { it.category }
             )
+            val resolvedTripByTxId = buildMap {
+                putAll(travelMeta.tripNameByTransactionId)
+                filterSnap.transactions.forEach { tx ->
+                    tx.linkedTravelExpenseId?.let { expId ->
+                        travelMeta.tripNameByExpenseId[expId]?.let { putIfAbsent(tx.id, it) }
+                    }
+                }
+            }
             TransactionsUiState(
                 transactions = filterSnap.transactions,
                 filteredTransactions = filterSnap.filteredTransactions,
@@ -190,6 +223,9 @@ class TransactionsViewModel @Inject constructor(
                 qualifiedSpendingTotal = qualifiedTotal,
                 customCategories = customCats,
                 availableCategories = mergedCategories,
+                availableTripNames = travelMeta.availableTripNames,
+                availableYardNumbers = travelMeta.availableYardNumbers,
+                tripNameByTransactionId = resolvedTripByTxId,
                 isScanningReceipt = scanning
             )
         }
@@ -243,6 +279,14 @@ class TransactionsViewModel @Inject constructor(
             is TransactionsUiEvent.SetReimbursementStatus -> viewModelScope.launch {
                 // Updates PENDING / SUBMITTED / REIMBURSED on both the transaction and its linked TravelExpense.
                 travelRepo.setTransactionReimbursementStatus(event.transaction, event.newStatus)
+            }
+            is TransactionsUiEvent.UpdateTransactionTravelMetadata -> viewModelScope.launch {
+                // Updates Deployment / Trip Name and Yard Number on both Transaction and TravelExpense.
+                travelRepo.updateTransactionTravelMetadata(
+                    transaction = event.transaction,
+                    tripName = event.tripName,
+                    yardNumber = event.yardNumber
+                )
             }
             is TransactionsUiEvent.DeleteTransaction -> viewModelScope.launch {
                 // Uses ObligationTransactionSyncHelper so deleting a transaction also rolls back any linked
@@ -495,5 +539,13 @@ class TransactionsViewModel @Inject constructor(
         val selectedDateFilter: TransactionDateFilter,
         val selectedTypeFilter: TransactionTypeFilter,
         val qualifiedSpendingTotal: Double
+    )
+
+    /** Internal bundle holding available travel trips, yards, and transaction-to-trip mappings. */
+    private data class TravelMetadataSnapshot(
+        val availableTripNames: List<String>,
+        val availableYardNumbers: List<String>,
+        val tripNameByExpenseId: Map<String, String>,
+        val tripNameByTransactionId: Map<String, String>
     )
 }

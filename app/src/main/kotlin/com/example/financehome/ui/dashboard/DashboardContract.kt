@@ -130,6 +130,10 @@ data class DashboardUiState(
     val selectedPeriod: AnalyticsPeriod = AnalyticsPeriod.THIS_MONTH,
     val analyticsReport: AnalyticsReport = AnalyticsEngine.generateReport(emptyList(), AnalyticsPeriod.THIS_MONTH),
     val isScanningReceipt: Boolean = false,
+    // Travel work trips, yard numbers, and linked trip names for inline work-reimbursement editing
+    val availableTripNames: List<String> = emptyList(),
+    val availableYardNumbers: List<String> = emptyList(),
+    val tripNameByTransactionId: Map<String, String> = emptyMap(),
     // In-app update banner & download progress state
     val availableUpdate: AppUpdateInfo? = null,
     val downloadState: DownloadState = DownloadState.Idle,
@@ -186,6 +190,11 @@ sealed interface DashboardUiEvent {
     data class ToggleDiscretionary(val transaction: Transaction, val isDiscretionary: Boolean) : DashboardUiEvent
     data class ToggleReimbursable(val transaction: Transaction, val isReimbursable: Boolean) : DashboardUiEvent
     data class SetReimbursementStatus(val transaction: Transaction, val newStatus: String) : DashboardUiEvent
+    data class UpdateTransactionTravelMetadata(
+        val transaction: Transaction,
+        val tripName: String,
+        val yardNumber: String?
+    ) : DashboardUiEvent
     data class DeleteTransaction(val transaction: Transaction) : DashboardUiEvent
     // Receipt scanning, itemized receipt editing & missing-receipt alert dismissal
     data class DismissMissingReceiptsBanner(val markAllAsNoReceipt: Boolean = false) : DashboardUiEvent

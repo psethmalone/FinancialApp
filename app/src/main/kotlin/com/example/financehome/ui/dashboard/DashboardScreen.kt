@@ -371,6 +371,9 @@ fun DashboardScreen(
             currencyFormat = currencyFormat,
             bills = uiState.bills,
             debts = uiState.debts,
+            availableTripNames = uiState.availableTripNames,
+            availableYardNumbers = uiState.availableYardNumbers,
+            currentTripName = uiState.tripNameByTransactionId[activeTx.id],
             onDismiss = {
                 selectedTransactionId = null
                 fallbackTransactionForDetail = null
@@ -404,6 +407,22 @@ fun DashboardScreen(
                     isReimbursable = status != "NONE",
                     reimbursementStatus = status,
                     isDiscretionary = if (status != "NONE") false else activeTx.isDiscretionary
+                )
+            },
+            onUpdateTravelMetadata = { tripName, yardNumber ->
+                val cleanYard = yardNumber?.trim()?.ifEmpty { null }
+                viewModel.onEvent(
+                    DashboardUiEvent.UpdateTransactionTravelMetadata(
+                        transaction = activeTx,
+                        tripName = tripName,
+                        yardNumber = cleanYard
+                    )
+                )
+                fallbackTransactionForDetail = activeTx.copy(
+                    isReimbursable = true,
+                    reimbursementStatus = activeTx.reimbursementStatus.takeIf { it != "NONE" } ?: "PENDING",
+                    isDiscretionary = false,
+                    yardNumber = cleanYard
                 )
             },
             onDelete = {

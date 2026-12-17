@@ -471,6 +471,68 @@ class TravelRepository @Inject constructor(
     }
 
     /**
+     * Updates the Deployment / Trip Name and Yard Number on a reimbursable bank [transaction] and its
+     * paired `RefundableExpenseEntity`, ensuring both stay linked and synced with the Travel Vault.
+     * Re-fetches the latest row from Room first so debounced saves never overwrite a freshly
+     * attached receipt URI or category chip change.
+     */
+    suspend fun updateTransactionTravelMetadata(
+        transaction: Transaction,
+        tripName: String,
+        yardNumber: String?
+    ) {
+        val latestTx = transactionDao.getTransactionById(transaction.id) ?: transaction
+        val existing = latestTx.linkedTravelExpenseId?.let { travelDao.getRefundableById(it) }
+            ?: travelDao.getRefundableByTransactionId(latestTx.id)
+        val expenseId = existing?.id ?: UUID.randomUUID().toString()
+        val resolvedStatus = existing?.status
+            ?: latestTx.reimbursementStatus.takeIf { it != RefundableStatus.NONE }
+            ?: RefundableStatus.PENDING
+        val cleanTrip = tripName.trim().ifBlank {
+            existing?.tripName?.takeIf { it.isNotBlank() } ?: "Work Trip"
+        }
+        val cleanYard = yardNumber?.trim()?.ifEmpty { null }
+        val mergedReceiptUri = latestTx.receiptImageUri ?: existing?.receiptImageUri
+
+        transactionDao.updateTransaction(
+            latestTx.copy(
+                isReimbursable = true,
+                reimbursementStatus = resolvedStatus,
+                linkedTravelExpenseId = expenseId,
+                isDiscretionary = false,
+                receiptImageUri = mergedReceiptUri,
+                yardNumber = cleanYard
+            )
+        )
+
+        travelDao.upsertRefundableExpense(
+            existing?.copy(
+                merchant = latestTx.merchant,
+                amount = latestTx.amount,
+                category = latestTx.category,
+                tripName = cleanTrip,
+                yardNumber = cleanYard,
+                status = resolvedStatus,
+                linkedTransactionId = latestTx.id,
+                notes = latestTx.notes,
+                receiptImageUri = mergedReceiptUri
+            ) ?: RefundableExpenseEntity(
+                id = expenseId,
+                merchant = latestTx.merchant,
+                amount = latestTx.amount,
+                category = latestTx.category,
+                tripName = cleanTrip,
+                expenseDateMillis = latestTx.timestampMillis,
+                status = resolvedStatus,
+                linkedTransactionId = latestTx.id,
+                notes = latestTx.notes,
+                receiptImageUri = mergedReceiptUri,
+                yardNumber = cleanYard
+            )
+        )
+    }
+
+    /**
      * Updates a transaction's reimbursement status (`NONE`, `PENDING`, `SUBMITTED`, or
      * `REIMBURSED`), creating a `RefundableExpenseEntity` if needed and optionally logging a
      * reimbursement `CREDIT` transaction when paid back.

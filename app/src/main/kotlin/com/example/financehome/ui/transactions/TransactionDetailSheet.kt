@@ -27,6 +27,7 @@ import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -110,6 +111,9 @@ fun TransactionDetailSheetHost(
         bills = uiState.bills,
         debts = uiState.debts,
         availableCategories = uiState.availableCategories,
+        availableTripNames = uiState.availableTripNames,
+        availableYardNumbers = uiState.availableYardNumbers,
+        currentTripName = uiState.tripNameByTransactionId[liveTransaction.id],
         onAddCustomCategory = { name, icon, defaultDisc ->
             viewModel.onEvent(
                 TransactionsUiEvent.AddCustomCategory(
@@ -132,7 +136,13 @@ fun TransactionDetailSheetHost(
         },
         onToggleDiscretionary = { isDiscretionary ->
             viewModel.onEvent(TransactionsUiEvent.ToggleDiscretionary(liveTransaction, isDiscretionary))
-            onTransactionUpdated(liveTransaction.copy(isDiscretionary = isDiscretionary))
+            onTransactionUpdated(
+                liveTransaction.copy(
+                    isReimbursable = liveTransaction.isReimbursable,
+                    reimbursementStatus = liveTransaction.reimbursementStatus,
+                    isDiscretionary = isDiscretionary
+                )
+            )
         },
         onToggleReimbursable = { isReimbursable ->
             viewModel.onEvent(TransactionsUiEvent.ToggleReimbursable(liveTransaction, isReimbursable))
@@ -151,6 +161,24 @@ fun TransactionDetailSheetHost(
                     isReimbursable = newStatus != "NONE",
                     reimbursementStatus = newStatus,
                     isDiscretionary = if (newStatus != "NONE") false else liveTransaction.isDiscretionary
+                )
+            )
+        },
+        onUpdateTravelMetadata = { tripName, yardNumber ->
+            val cleanYard = yardNumber?.trim()?.ifEmpty { null }
+            viewModel.onEvent(
+                TransactionsUiEvent.UpdateTransactionTravelMetadata(
+                    transaction = liveTransaction,
+                    tripName = tripName,
+                    yardNumber = cleanYard
+                )
+            )
+            onTransactionUpdated(
+                liveTransaction.copy(
+                    isReimbursable = true,
+                    reimbursementStatus = liveTransaction.reimbursementStatus.takeIf { it != "NONE" } ?: "PENDING",
+                    isDiscretionary = false,
+                    yardNumber = cleanYard
                 )
             )
         },
@@ -240,7 +268,11 @@ fun TransactionDetailSheet(
     initialOpenReceiptCapture: Boolean = false,
     onClearReceiptCapture: () -> Unit = {},
     availableCategories: List<String> = PREDEFINED_CATEGORIES,
-    onAddCustomCategory: ((name: String, icon: String, defaultIsDiscretionary: Boolean) -> Unit)? = null
+    onAddCustomCategory: ((name: String, icon: String, defaultIsDiscretionary: Boolean) -> Unit)? = null,
+    availableTripNames: List<String> = emptyList(),
+    availableYardNumbers: List<String> = emptyList(),
+    currentTripName: String? = null,
+    onUpdateTravelMetadata: ((tripName: String, yardNumber: String?) -> Unit)? = null
 ) {
     // Temporary popup & inline-editor states kept while this sheet is open.
     var showZoomImage by remember { mutableStateOf(false) }
@@ -263,6 +295,51 @@ fun TransactionDetailSheet(
     }
     var editNotes by remember(transaction.id, transaction.notes) {
         mutableStateOf(transaction.notes.orEmpty())
+    }
+    val isWorkReimbursable = transaction.isReimbursable || transaction.reimbursementStatus != "NONE"
+    var reimbTripNameText by remember(transaction.id) { mutableStateOf(currentTripName.orEmpty()) }
+    var reimbYardNumberText by remember(transaction.id) { mutableStateOf(transaction.yardNumber.orEmpty()) }
+    var userEditedTripName by remember(transaction.id) { mutableStateOf(false) }
+    var userEditedYardNumber by remember(transaction.id) { mutableStateOf(false) }
+    LaunchedEffect(transaction.id, currentTripName) {
+        val incoming = currentTripName.orEmpty()
+        if (!userEditedTripName && incoming.isNotBlank() && reimbTripNameText.isBlank()) {
+            reimbTripNameText = incoming
+        }
+    }
+    LaunchedEffect(transaction.id, transaction.yardNumber) {
+        val incoming = transaction.yardNumber.orEmpty()
+        if (!userEditedYardNumber && incoming.isNotBlank() && reimbYardNumberText.isBlank()) {
+            reimbYardNumberText = incoming
+        }
+    }
+    fun hasPendingTravelMetadataEdits(): Boolean {
+        val persistedTrip = currentTripName?.trim().orEmpty()
+        val editedTrip = reimbTripNameText.trim()
+        val tripChanged = editedTrip.isNotBlank() && editedTrip != persistedTrip
+        val persistedYard = transaction.yardNumber?.trim().orEmpty()
+        val editedYard = reimbYardNumberText.trim()
+        val yardChanged = editedYard != persistedYard
+        return isWorkReimbursable && onUpdateTravelMetadata != null && (tripChanged || yardChanged)
+    }
+    // Save typed Trip / Yard changes automatically after the user pauses typing for 350ms.
+    LaunchedEffect(isWorkReimbursable, reimbTripNameText, reimbYardNumberText, transaction.yardNumber, currentTripName) {
+        if (hasPendingTravelMetadataEdits()) {
+            kotlinx.coroutines.delay(350L)
+            onUpdateTravelMetadata?.invoke(
+                reimbTripNameText.trim().ifBlank { "Work Trip" },
+                reimbYardNumberText.trim().ifEmpty { null }
+            )
+        }
+    }
+    val dismissWithFlush: () -> Unit = {
+        if (hasPendingTravelMetadataEdits()) {
+            onUpdateTravelMetadata?.invoke(
+                reimbTripNameText.trim().ifBlank { "Work Trip" },
+                reimbYardNumberText.trim().ifEmpty { null }
+            )
+        }
+        onDismiss()
     }
     var editingItem by remember { mutableStateOf<ReceiptItem?>(null) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
@@ -339,7 +416,7 @@ fun TransactionDetailSheet(
     }.sumOf { it.price }
 
     ModalBottomSheet(
-        onDismissRequest = onDismiss,
+        onDismissRequest = dismissWithFlush,
         sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ) {
         Column(
@@ -497,9 +574,21 @@ fun TransactionDetailSheet(
                             value = editYardNumber,
                             onValueChange = { editYardNumber = it },
                             label = { Text("Yard Number (Optional)") },
+                            placeholder = { Text("e.g. 412") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth()
                         )
+                        if (availableYardNumbers.isNotEmpty()) {
+                            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                items(availableYardNumbers) { yard ->
+                                    FilterChip(
+                                        selected = editYardNumber.trim().equals(yard, ignoreCase = true),
+                                        onClick = { editYardNumber = yard },
+                                        label = { Text("Yard #$yard", maxLines = 1, softWrap = false) }
+                                    )
+                                }
+                            }
+                        }
                         OutlinedTextField(
                             value = editNotes,
                             onValueChange = { editNotes = it },
@@ -516,15 +605,18 @@ fun TransactionDetailSheet(
                             Button(
                                 onClick = {
                                     val cleanAmt = parsedAmount ?: transaction.amount
+                                    val cleanYard = editYardNumber.trim().ifEmpty { null }
                                     val updated = transaction.copy(
                                         merchant = editMerchant.trim().ifBlank { transaction.merchant },
                                         amount = maxOf(0.0, cleanAmt),
                                         type = editType,
                                         category = editCategory.trim().ifBlank { transaction.category },
                                         timestampMillis = editTimestampMillis,
-                                        yardNumber = editYardNumber.trim().ifEmpty { null },
+                                        yardNumber = cleanYard,
                                         notes = editNotes.trim().ifEmpty { null }
                                     )
+                                    reimbYardNumberText = cleanYard.orEmpty()
+                                    userEditedYardNumber = false
                                     onUpdateTransaction(updated)
                                     showEditDetails = false
                                 },
@@ -562,43 +654,157 @@ fun TransactionDetailSheet(
             }
 
             if (onToggleReimbursable != null && transaction.type == TransactionType.DEBIT) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                Card(
+                    shape = RoundedCornerShape(14.dp),
+                    colors = CardDefaults.cardColors(
+                        containerColor = if (isWorkReimbursable) {
+                            MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.45f)
+                        } else {
+                            MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)
+                        }
+                    ),
+                    modifier = Modifier.fillMaxWidth()
                 ) {
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(
-                            text = "Refundable Work Expense",
-                            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
-                        )
-                        Text(
-                            text = "Syncs with Work Travel Reimbursements and excludes from personal Safe-to-Spend",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    Switch(
-                        checked = transaction.isReimbursable || transaction.reimbursementStatus != "NONE",
-                        onCheckedChange = { onToggleReimbursable(it) }
-                    )
-                }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "Refundable Work Expense",
+                                    style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold)
+                                )
+                                Text(
+                                    text = if (isWorkReimbursable) {
+                                        "Active — synced with Travel Vault & excluded from Safe-to-Spend"
+                                    } else {
+                                        "Syncs with Work Travel Reimbursements and excludes from personal Safe-to-Spend"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Switch(
+                                checked = isWorkReimbursable,
+                                onCheckedChange = { onToggleReimbursable(it) }
+                            )
+                        }
 
-                if ((transaction.isReimbursable || transaction.reimbursementStatus != "NONE") && onSetReimbursementStatus != null) {
-                    val activeStatus = transaction.reimbursementStatus.takeIf { it != "NONE" } ?: "PENDING"
-                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(
-                            listOf(
-                                "PENDING" to "Pending Reimb.",
-                                "SUBMITTED" to "Submitted",
-                                "REIMBURSED" to "Reimbursed"
-                            )
-                        ) { (code, label) ->
-                            FilterChip(
-                                selected = activeStatus == code,
-                                onClick = { onSetReimbursementStatus(code) },
-                                label = { Text(label) }
-                            )
+                        AnimatedVisibility(visible = isWorkReimbursable) {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                if (onSetReimbursementStatus != null) {
+                                    val activeStatus = transaction.reimbursementStatus.takeIf { it != "NONE" } ?: "PENDING"
+                                    Text(
+                                        text = "Reimbursement Status",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        items(
+                                            listOf(
+                                                "PENDING" to "Pending Reimb.",
+                                                "SUBMITTED" to "Submitted",
+                                                "REIMBURSED" to "Reimbursed"
+                                            )
+                                        ) { (code, label) ->
+                                            FilterChip(
+                                                selected = activeStatus == code,
+                                                onClick = { onSetReimbursementStatus(code) },
+                                                label = { Text(label) }
+                                            )
+                                        }
+                                    }
+                                }
+
+                                Text(
+                                    text = "Travel Expense Category",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    items(listOf("Gas", "Airfare", "Laundry", "Hotel", "Meals", "Work Travel")) { travelCat ->
+                                        FilterChip(
+                                            selected = transaction.category.equals(travelCat, ignoreCase = true) ||
+                                                (travelCat == "Gas" && transaction.category.equals("Gas & Fuel", ignoreCase = true)),
+                                            onClick = { onUpdateCategory(travelCat) },
+                                            label = { Text(travelCat, maxLines = 1, softWrap = false) }
+                                        )
+                                    }
+                                }
+
+                                if (onUpdateTravelMetadata != null) {
+                                    OutlinedTextField(
+                                        value = reimbTripNameText,
+                                        onValueChange = {
+                                            userEditedTripName = true
+                                            reimbTripNameText = it
+                                        },
+                                        label = { Text("Deployment / Trip Name") },
+                                        placeholder = { Text("e.g. Chicago Conf (defaults to Work Trip)") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (availableTripNames.isNotEmpty()) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(availableTripNames) { trip ->
+                                                FilterChip(
+                                                    selected = reimbTripNameText.trim().equals(trip, ignoreCase = true),
+                                                    onClick = {
+                                                        userEditedTripName = true
+                                                        reimbTripNameText = trip
+                                                        onUpdateTravelMetadata(
+                                                            trip,
+                                                            reimbYardNumberText.trim().ifEmpty { null }
+                                                        )
+                                                    },
+                                                    label = { Text(trip, maxLines = 1, softWrap = false) }
+                                                )
+                                            }
+                                        }
+                                    }
+
+                                    OutlinedTextField(
+                                        value = reimbYardNumberText,
+                                        onValueChange = {
+                                            userEditedYardNumber = true
+                                            reimbYardNumberText = it
+                                        },
+                                        label = { Text("Yard Number") },
+                                        placeholder = { Text("Required to expense, e.g. 412") },
+                                        singleLine = true,
+                                        shape = RoundedCornerShape(10.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    )
+                                    if (availableYardNumbers.isNotEmpty()) {
+                                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            items(availableYardNumbers) { yard ->
+                                                FilterChip(
+                                                    selected = reimbYardNumberText.trim().equals(yard, ignoreCase = true),
+                                                    onClick = {
+                                                        userEditedYardNumber = true
+                                                        reimbYardNumberText = yard
+                                                        editYardNumber = yard
+                                                        onUpdateTravelMetadata(
+                                                            reimbTripNameText.trim().ifBlank { "Work Trip" },
+                                                            yard
+                                                        )
+                                                    },
+                                                    label = { Text("Yard #$yard", maxLines = 1, softWrap = false) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }

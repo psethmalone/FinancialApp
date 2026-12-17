@@ -13,10 +13,19 @@ import com.example.financehome.data.model.BillRecurrence
 import com.example.financehome.data.model.DebtType
 import com.example.financehome.data.model.ShiftStatus
 import com.example.financehome.data.model.TimePunchEntity
+import com.example.financehome.data.model.Transaction
+import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.data.remote.YahooChart
+import com.example.financehome.data.remote.YahooFinanceApi
+import com.example.financehome.data.remote.YahooFinanceResponse
+import com.example.financehome.data.repository.AppUpdateRepository
 import com.example.financehome.data.repository.BillRepository
 import com.example.financehome.data.repository.CustomCategoryRepository
 import com.example.financehome.data.repository.DebtRepository
+import com.example.financehome.data.repository.HomeModulesRepository
+import com.example.financehome.data.repository.MarketDataRepository
+import com.example.financehome.data.repository.PortfolioRepository
 import com.example.financehome.data.repository.ReceiptRepository
 import com.example.financehome.data.repository.SpendingAlertRepository
 import com.example.financehome.data.repository.TransactionRepository
@@ -24,6 +33,9 @@ import com.example.financehome.data.repository.TravelRepository
 import com.example.financehome.data.repository.UnrecognizedNotificationRepository
 import com.example.financehome.data.repository.PaydayDepositSyncHelper
 import com.example.financehome.data.repository.WageRepository
+import com.example.financehome.ui.dashboard.DashboardUiEvent
+import com.example.financehome.ui.dashboard.DashboardViewModel
+import okhttp3.OkHttpClient
 import com.example.financehome.domain.AnalyticsEngine
 import com.example.financehome.domain.AnalyticsPeriod
 import com.example.financehome.domain.PayFrequency
@@ -1481,6 +1493,174 @@ class UiStateEventsTest {
         } finally {
             collector.cancel()
             store.clear()
+        }
+    }
+
+    @Test
+    fun reimbursableTravelMetadata_updatesYardAndTripAcrossDashboardAndTransactions() = runBlocking {
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val debtRepo = DebtRepository(db.debtDao())
+        val receiptRepo = ReceiptRepository(context, db.receiptDao(), db.transactionDao())
+        val billRepo = BillRepository(
+            db.billDao(),
+            db.billOccurrenceDao(),
+            db.merchantBillRuleDao(),
+            db.transactionDao(),
+            context
+        )
+        val wageRepo = WageRepository(context, db.wageDao())
+        val alertRepo = SpendingAlertRepository(context)
+        val alertManager = SpendingAlertManager(
+            context,
+            alertRepo,
+            billRepo,
+            db.billDao(),
+            db.debtDao(),
+            db.transactionDao(),
+            wageRepo
+        )
+        val homeModulesRepo = HomeModulesRepository(context)
+        val offlineClient = OkHttpClient.Builder()
+            .addInterceptor { throw java.io.IOException("offline test") }
+            .build()
+        val appUpdateRepo = AppUpdateRepository(context, offlineClient).apply {
+            setAutoCheckEnabled(false)
+        }
+        val fakeApi = object : YahooFinanceApi {
+            override suspend fun getHistoricalData(
+                symbol: String,
+                interval: String,
+                periodStart: Long,
+                periodEnd: Long
+            ) = YahooFinanceResponse(YahooChart(result = null, error = null))
+
+            override suspend fun getChart(
+                symbol: String,
+                range: String,
+                interval: String
+            ) = YahooFinanceResponse(YahooChart(result = null, error = null))
+        }
+        val marketDataRepo = MarketDataRepository(fakeApi, db.marketPriceDao())
+        val portfolioRepo = PortfolioRepository(db.portfolioDao(), marketDataRepo)
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val customCategoryRepo = CustomCategoryRepository(context)
+
+        val now = System.currentTimeMillis()
+        val tx1 = Transaction(
+            id = "tx-reimb-dash-1",
+            amount = 48.25,
+            merchant = "Shell",
+            category = "Gas",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.NOTIFICATION,
+            timestampMillis = now,
+            rawNotificationText = "Card spent \$48.25 at Shell",
+            notes = null,
+            isDiscretionary = true
+        )
+        val tx2 = Transaction(
+            id = "tx-reimb-txs-2",
+            amount = 112.40,
+            merchant = "Delta",
+            category = "Airfare",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.NOTIFICATION,
+            timestampMillis = now - 60_000L,
+            rawNotificationText = "Card spent \$112.40 at Delta",
+            notes = null,
+            isDiscretionary = true
+        )
+        txRepo.insertTransaction(tx1)
+        txRepo.insertTransaction(tx2)
+
+        val store = ViewModelStore()
+        val dashboardVm = store.obtain(DashboardViewModel::class.java) {
+            DashboardViewModel(
+                txRepo,
+                debtRepo,
+                appUpdateRepo,
+                receiptRepo,
+                billRepo,
+                wageRepo,
+                alertRepo,
+                alertManager,
+                homeModulesRepo,
+                portfolioRepo,
+                marketDataRepo,
+                travelRepo
+            )
+        }
+        val txVm = store.obtain(TransactionsViewModel::class.java) {
+            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo, customCategoryRepo)
+        }
+
+        val dashCollector = launch(mainDispatcher) { dashboardVm.uiState.collect {} }
+        val txCollector = launch(mainDispatcher) { txVm.uiState.collect {} }
+
+        try {
+            // 1. Toggle reimbursable ON from Home/Dashboard and attach receipt + travel metadata
+            dashboardVm.onEvent(DashboardUiEvent.ToggleReimbursable(tx1, true))
+            val latestTx1WithReceipt = db.transactionDao().getTransactionById(tx1.id)!!.copy(
+                receiptImageUri = "file:///cache/receipt_shell.jpg"
+            )
+            txRepo.insertTransaction(latestTx1WithReceipt)
+            // Deliberately pass stale `tx1` snapshot to verify latest Room fields (receipt URI) are preserved
+            dashboardVm.onEvent(
+                DashboardUiEvent.UpdateTransactionTravelMetadata(
+                    transaction = tx1,
+                    tripName = "Dallas CAT",
+                    yardNumber = "412"
+                )
+            )
+
+            val dashUpdated = withTimeout(15000) {
+                dashboardVm.uiState.first { state ->
+                    val row = state.allTransactions.firstOrNull { it.id == tx1.id }
+                    row?.isReimbursable == true &&
+                        row.yardNumber == "412" &&
+                        state.tripNameByTransactionId[tx1.id] == "Dallas CAT" &&
+                        "Dallas CAT" in state.availableTripNames &&
+                        "412" in state.availableYardNumbers
+                }
+            }
+            val savedDashTx1 = dashUpdated.allTransactions.first { it.id == tx1.id }
+            assertEquals("412", savedDashTx1.yardNumber)
+            assertEquals("file:///cache/receipt_shell.jpg", savedDashTx1.receiptImageUri)
+            val refund1 = db.travelDao().getRefundableByTransactionId(tx1.id)!!
+            assertEquals("Dallas CAT", refund1.tripName)
+            assertEquals("412", refund1.yardNumber)
+            assertEquals("file:///cache/receipt_shell.jpg", refund1.receiptImageUri)
+
+            // 2. Toggle reimbursable ON via TransactionsViewModel and attach yard + trip
+            txVm.onEvent(TransactionsUiEvent.ToggleReimbursable(tx2, true))
+            txVm.onEvent(
+                TransactionsUiEvent.UpdateTransactionTravelMetadata(
+                    transaction = tx2,
+                    tripName = "Houston Audit",
+                    yardNumber = "905"
+                )
+            )
+
+            val txUpdated = withTimeout(15000) {
+                txVm.uiState.first { state ->
+                    val row = state.transactions.firstOrNull { it.id == tx2.id }
+                    row?.isReimbursable == true &&
+                        row.yardNumber == "905" &&
+                        state.tripNameByTransactionId[tx2.id] == "Houston Audit" &&
+                        "Houston Audit" in state.availableTripNames &&
+                        "905" in state.availableYardNumbers
+                }
+            }
+            assertEquals("905", txUpdated.transactions.first { it.id == tx2.id }.yardNumber)
+            val refund2 = db.travelDao().getRefundableByTransactionId(tx2.id)!!
+            assertEquals("Houston Audit", refund2.tripName)
+            assertEquals("905", refund2.yardNumber)
+        } finally {
+            dashCollector.cancel()
+            txCollector.cancel()
+            store.clear()
+            context.getSharedPreferences("finance_home_modules_prefs", Context.MODE_PRIVATE).edit().clear().commit()
+            context.getSharedPreferences("app_update_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         }
     }
 }

@@ -76,6 +76,11 @@ data class TransactionsUiState(
     val customCategories: List<CustomCategory> = emptyList(),
     /** Combined list of built-in categories plus user-created custom categories (and in-use names). */
     val availableCategories: List<String> = PREDEFINED_CATEGORIES,
+    /** Travel deployment/trip names and yard numbers available for inline reimbursement tagging. */
+    val availableTripNames: List<String> = emptyList(),
+    val availableYardNumbers: List<String> = emptyList(),
+    /** Maps transaction IDs to their linked travel deployment/trip name. */
+    val tripNameByTransactionId: Map<String, String> = emptyMap(),
     /** `true` while ML Kit is scanning a receipt image in the background. */
     val isScanningReceipt: Boolean = false
 )
@@ -107,6 +112,12 @@ sealed interface TransactionsUiEvent {
     data class ToggleReimbursable(val transaction: Transaction, val isReimbursable: Boolean) : TransactionsUiEvent
     /** User changed work reimbursement stage: PENDING, SUBMITTED, or REIMBURSED. */
     data class SetReimbursementStatus(val transaction: Transaction, val newStatus: String) : TransactionsUiEvent
+    /** User updated Deployment / Trip Name or Yard Number on a reimbursable transaction. */
+    data class UpdateTransactionTravelMetadata(
+        val transaction: Transaction,
+        val tripName: String,
+        val yardNumber: String?
+    ) : TransactionsUiEvent
     /** User deleted a transaction (also rolls back any linked bill or debt payment). */
     data class DeleteTransaction(val transaction: Transaction) : TransactionsUiEvent
     /** User toggled whether a transaction needs a receipt photo. */

@@ -303,6 +303,7 @@ class DashboardViewModel @Inject constructor(
             travelSummary = travelSum,
             // Show pinned travel records first; if none are pinned, fall back to the first 3 records.
             pinnedTravelInfos = infoRecords.filter { it.isPinned }.ifEmpty { infoRecords.take(3) },
+            allTravelInfoRecords = infoRecords,
             uncategorizedCount = uncategorized.size,
             categoryTotals = catTotals,
             transactionsMissingReceipts = missingReceipts
@@ -672,6 +673,28 @@ class DashboardViewModel @Inject constructor(
                 holidayHours = activeClockEstimate.holidayHours
             )
 
+            // Build unique lists of trips and yards so tapping a Home transaction offers the same quick-pick options
+            // as adding a transaction manually.
+            val availableTripNames = (payCore.refundableExpenses.map { it.tripName.trim() } +
+                meta.allTravelInfoRecords.mapNotNull { it.tripName?.trim() })
+                .filter { it.isNotBlank() }
+                .distinct()
+            val availableYardNumbers = (payCore.refundableExpenses.mapNotNull { it.yardNumber?.trim() } +
+                meta.allTravelInfoRecords.mapNotNull { it.yardNumber?.trim() })
+                .filter { it.isNotBlank() }
+                .distinct()
+            val tripNameByExpenseId = payCore.refundableExpenses.associateBy({ it.id }, { it.tripName })
+            val tripNameByTransactionId = buildMap<String, String> {
+                payCore.refundableExpenses.forEach { exp ->
+                    exp.linkedTransactionId?.let { txId -> put(txId, exp.tripName) }
+                }
+                obTx.transactions.forEach { tx ->
+                    tx.linkedTravelExpenseId?.let { expId ->
+                        tripNameByExpenseId[expId]?.let { putIfAbsent(tx.id, it) }
+                    }
+                }
+            }
+
             // Pack every calculated value into one immutable `DashboardUiState` for the UI.
             DashboardUiState(
                 currentCashBalance = payCore.currentCashBalance,
@@ -707,6 +730,9 @@ class DashboardViewModel @Inject constructor(
                     AnalyticsEngine.generateReport(emptyList(), ctrl.selectedPeriod, debts = obTx.debts)
                 },
                 isScanningReceipt = upd.isScanningReceipt,
+                availableTripNames = availableTripNames,
+                availableYardNumbers = availableYardNumbers,
+                tripNameByTransactionId = tripNameByTransactionId,
                 availableUpdate = upd.availableUpdate,
                 downloadState = upd.downloadState,
                 showUpdateDialog = upd.showUpdateDialog
@@ -859,6 +885,13 @@ class DashboardViewModel @Inject constructor(
             }
             is DashboardUiEvent.SetReimbursementStatus -> viewModelScope.launch {
                 travelRepo.setTransactionReimbursementStatus(event.transaction, event.newStatus)
+            }
+            is DashboardUiEvent.UpdateTransactionTravelMetadata -> viewModelScope.launch {
+                travelRepo.updateTransactionTravelMetadata(
+                    transaction = event.transaction,
+                    tripName = event.tripName,
+                    yardNumber = event.yardNumber
+                )
             }
             is DashboardUiEvent.DeleteTransaction -> viewModelScope.launch {
                 // Roll back any bill/debt paid mark that was tied to this transaction before deleting.
@@ -1136,6 +1169,7 @@ class DashboardViewModel @Inject constructor(
         val homeModules: List<HomeModuleType>,
         val travelSummary: TravelDashboardSummary,
         val pinnedTravelInfos: List<TravelInfoRecordEntity>,
+        val allTravelInfoRecords: List<TravelInfoRecordEntity>,
         val uncategorizedCount: Int,
         val categoryTotals: List<CategoryTotal>,
         val transactionsMissingReceipts: List<Transaction>
