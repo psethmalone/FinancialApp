@@ -231,6 +231,7 @@ data class PaycheckBreakdown(
     val combinedAnticipatedPayout: Double = currentTakeHomePay,
     val fundedFromPayDate: LocalDate? = null,
     val fundedFromTakeHomePay: Double? = null,
+    val fundedFromTravelExtra: Double = 0.0,
     val activeWorkPeriodStart: LocalDate? = null,
     val activeWorkPeriodInclusiveEnd: LocalDate? = null
 ) {
@@ -328,3 +329,20 @@ data class MultiMonthOutlookResult(
     val immediateNextEvent: MonthlyEventItem?,
     val monthlyIncomeBreakdown: MonthlyIncomeBreakdown? = null
 )
+
+/**
+ * Single source of truth for one paycheck's expected net deposit:
+ * net wages + tax-free per diem + after-tax weekly travel bonus (or locked `verifiedNetPay`).
+ */
+data class PaycheckEstimateSummary(
+    val workPeriod: WorkPayPeriod,
+    val wageEstimate: WageEstimate,
+    val travelCompensation: PayPeriodTravelCompensation,
+    val isVerified: Boolean,
+    val netWages: Double,
+    val taxFreePerDiem: Double,
+    val netTravelBonus: Double,
+    val totalExpectedDeposit: Double
+) {
+    val netTravelExtra: Double get() = if (isVerified) 0.0 else taxFreePerDiem + netTravelBonus
+}

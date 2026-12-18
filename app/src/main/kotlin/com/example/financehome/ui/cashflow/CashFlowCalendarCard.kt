@@ -69,6 +69,8 @@ import androidx.compose.ui.unit.sp
 import com.example.financehome.data.model.Bill
 import com.example.financehome.data.model.BillOccurrenceEntity
 import com.example.financehome.data.model.Debt
+import com.example.financehome.data.model.TimePunchEntity
+import com.example.financehome.data.model.TravelWeekEntity
 import com.example.financehome.data.model.isBillPaidForDate
 import com.example.financehome.domain.ObligationType
 import com.example.financehome.domain.PayFrequency
@@ -77,7 +79,9 @@ import com.example.financehome.domain.PaycheckBreakdown
 import com.example.financehome.domain.PaycheckCalculator
 import com.example.financehome.domain.PaycheckConfig
 import com.example.financehome.domain.SafeToSpendStatus
+import com.example.financehome.domain.TravelPayConfig
 import com.example.financehome.domain.UpcomingObligationItem
+import com.example.financehome.domain.WageConfig
 import com.example.financehome.domain.WageEstimate
 import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
@@ -117,7 +121,11 @@ fun CashFlowCalendarCard(
     onToggleBillPaid: (Bill, LocalDate) -> Unit,
     onToggleDebtPaid: (Debt, LocalDate) -> Unit,
     onToggleObligationPaid: (UpcomingObligationItem) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    wageConfig: WageConfig = WageConfig(),
+    timePunches: List<TimePunchEntity> = emptyList(),
+    travelWeeks: List<TravelWeekEntity> = emptyList(),
+    travelPayConfig: TravelPayConfig = TravelPayConfig()
 ) {
     // Tracks which month is currently visible, which day number is tapped (saved across rotations),
     // and which upcoming paycheck sheet (if any) is open.
@@ -135,14 +143,21 @@ fun CashFlowCalendarCard(
     val today = LocalDate.now()
     val monthHeaderFormatter = remember { DateTimeFormatter.ofPattern("MMMM yyyy", Locale.US) }
     val dayDetailFormatter = remember { DateTimeFormatter.ofPattern("EEE, MMM d", Locale.US) }
-    // Ask `PaycheckCalculator` which day numbers in `displayedMonth` are paydays.
-    val payDays = remember(displayedMonth, anchorDate, paycheckConfig.frequency) {
-        PaycheckCalculator.getPayDatesForMonth(
+    // Ask `PaycheckCalculator` which day numbers in `displayedMonth` are paydays (keeping nominal dates
+    // so tapping any payday computes that exact paycheck using the unified calculator).
+    val payDateEntries = remember(displayedMonth, anchorDate, paycheckConfig.frequency) {
+        PaycheckCalculator.getPayDateEntriesForMonth(
             year = displayedMonth.year,
             month = displayedMonth.monthValue,
             anchorPayDate = anchorDate,
             frequency = paycheckConfig.frequency
         )
+    }
+    val payDays = remember(payDateEntries) {
+        payDateEntries.map { it.second.dayOfMonth }
+    }
+    val effectivePayDayToNominal = remember(payDateEntries) {
+        payDateEntries.associate { (nominal, effective) -> effective.dayOfMonth to nominal }
     }
     // Group all recurring bills by the day-of-month they fall on in `displayedMonth`.
     val billDays = remember(bills, displayedMonth) {
@@ -420,6 +435,32 @@ fun CashFlowCalendarCard(
                     }
 
                     if (isPayday) {
+                        val nominalForDay = effectivePayDayToNominal[clampedDay] ?: dayDate
+                        val dayPayEstimate = remember(
+                            nominalForDay,
+                            dayDate,
+                            paycheckConfig,
+                            wageConfig,
+                            timePunches,
+                            travelWeeks,
+                            travelPayConfig,
+                            today
+                        ) {
+                            PaycheckCalculator.estimatePaycheckForPayDate(
+                                nominalPayDate = nominalForDay,
+                                effectivePayDate = dayDate,
+                                paycheckConfig = paycheckConfig,
+                                wageConfig = wageConfig,
+                                timePunches = timePunches,
+                                travelWeeks = travelWeeks,
+                                travelPayConfig = travelPayConfig,
+                                currentDate = today
+                            )
+                        }
+                        val depositAmountText = currencyFormat.format(dayPayEstimate.totalExpectedDeposit)
+                        val travelSuffix = if (dayPayEstimate.netTravelExtra > 0.01) {
+                            " (incl. ${currencyFormat.format(dayPayEstimate.netTravelExtra)} travel)"
+                        } else ""
                         Surface(
                             shape = RoundedCornerShape(8.dp),
                             color = ColorIncome.copy(alpha = 0.15f),
@@ -432,9 +473,13 @@ fun CashFlowCalendarCard(
                             ) {
                                 Icon(Icons.Default.MonetizationOn, contentDescription = null, tint = ColorIncome, modifier = Modifier.size(20.dp))
                                 Column {
-                                    Text("Payday Estimated Deposit", style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold), color = ColorIncome)
                                     Text(
-                                        "${currencyFormat.format(wageEstimate?.effectiveTakeHomePay ?: paycheckConfig.typicalTakeHomePay)} (${paycheckConfig.frequency.displayName})",
+                                        if (dayPayEstimate.isVerified) "Verified Paycheck Deposit" else "Payday Estimated Deposit",
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold),
+                                        color = ColorIncome
+                                    )
+                                    Text(
+                                        "$depositAmountText$travelSuffix (${paycheckConfig.frequency.displayName})",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

@@ -154,7 +154,23 @@ data class PayPeriodTravelCompensation(
     val totalExtraIncome: Double = perDiemTotal + bonusTotal,
     val activeDaysOut: Int = 0,
     val matchedWeeksCount: Int = 0
-)
+) {
+    /** Estimated tax/deduction withheld on the taxable Weekly Travel Bonus only (Per Diem is 0% tax-free). */
+    fun estimatedBonusDeductions(deductionPercent: Double): Double {
+        val fraction = (deductionPercent / 100.0).coerceIn(0.0, 1.0)
+        return maxOf(0.0, bonusTotal) * fraction
+    }
+
+    /** After-tax Weekly Travel Bonus after applying [deductionPercent]. */
+    fun netBonusTotal(deductionPercent: Double): Double {
+        return maxOf(0.0, bonusTotal - estimatedBonusDeductions(deductionPercent))
+    }
+
+    /** Expected net take-home travel deposit: 100% tax-free Per Diem + after-tax Travel Bonus. */
+    fun netTakeHomeExtra(deductionPercent: Double): Double {
+        return maxOf(0.0, perDiemTotal) + netBonusTotal(deductionPercent)
+    }
+}
 
 /**
  * One collapsible past pay-period group in Work Travel History.

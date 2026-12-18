@@ -29,6 +29,7 @@ import com.example.financehome.data.model.Debt
 import com.example.financehome.data.model.DebtType
 import com.example.financehome.data.model.TimePunchEntity
 import com.example.financehome.data.model.TransactionType
+import com.example.financehome.data.model.TravelWeekEntity
 import com.example.financehome.data.model.UnrecognizedNotification
 import com.example.financehome.domain.BillCycleStatus
 import com.example.financehome.domain.BillPaymentRecord
@@ -50,6 +51,7 @@ import com.example.financehome.domain.PayoffStrategy
 import com.example.financehome.domain.SafeToSpendStatus
 import com.example.financehome.domain.SpendingAlertConfig
 import com.example.financehome.domain.TravelDashboardSummary
+import com.example.financehome.domain.TravelPayConfig
 import com.example.financehome.domain.WageCalculator
 import com.example.financehome.domain.WageConfig
 import com.example.financehome.domain.WageEstimate
@@ -97,6 +99,8 @@ data class DebtsCashFlowUiState(
     val travelSummary: TravelDashboardSummary = TravelDashboardSummary(),
     val travelCompensation: PayPeriodTravelCompensation = PayPeriodTravelCompensation(),
     val travelExtraIncomeIncluded: Double = 0.0,
+    val travelWeeks: List<TravelWeekEntity> = emptyList(),
+    val travelPayConfig: TravelPayConfig = TravelPayConfig(),
     val timePunches: List<TimePunchEntity> = emptyList(),
     val shiftHistoryGroups: List<WorkPeriodShiftHistoryGroup> = emptyList(),
     val activeShift: TimePunchEntity? = null,

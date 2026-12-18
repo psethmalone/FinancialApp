@@ -269,23 +269,28 @@ class DebtsViewModel @Inject constructor(
         )
         val isArrears = pConfig.anchorWorkPeriodStartEpochDay != null
         val allowActiveVerified = !isArrears || !currentDate.isBefore(workPeriod.endDate.minusDays(2))
-        val projectedActiveWageEst = WageCalculator.calculateProjectedPeriodEstimate(
-            period = workPeriod,
-            allPunches = punches,
+        val activeCheck = PaycheckCalculator.estimatePaycheckForWorkPeriod(
+            workPeriod = workPeriod,
+            paycheckConfig = pConfig,
             wageConfig = wConfig,
-            frequency = pConfig.frequency,
+            timePunches = punches,
+            travelWeeks = travelPair.first,
+            travelPayConfig = travelPair.second,
             allowVerifiedPay = allowActiveVerified,
             allowManualHolidayOverrides = true,
+            includePaidOutTravel = false,
+            currentDate = currentDate,
             computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
         )
         PayGroupSnapshot(
             paycheckConfig = pConfig,
             currentCashBalance = cashBalance,
             wageConfig = wConfig,
-            wageEstimate = projectedActiveWageEst,
+            wageEstimate = activeCheck.wageEstimate,
             baselineWageEstimate = WageCalculator.calculateBaselineEstimate(wConfig, pConfig.frequency),
-            travelCompensation = travelComp,
-            travelExtraIncomeIncluded = travelComp.totalExtraIncome,
+            travelCompensation = activeCheck.travelCompensation,
+            // Per Diem is 100% tax-free; Weekly Travel Bonuses are taxed (and $0 extra if verified bank deposit).
+            travelExtraIncomeIncluded = activeCheck.netTravelExtra,
             travelSummary = travelSum,
             travelWeeks = travelPair.first,
             travelPayConfig = travelPair.second,
@@ -398,6 +403,7 @@ class DebtsViewModel @Inject constructor(
             val breakdown = rawBreakdown.copy(
                 fundedFromPayDate = fundedCheck.fundedPayDate,
                 fundedFromTakeHomePay = fundedCheck.fundedTakeHomePay,
+                fundedFromTravelExtra = fundedCheck.fundedTravelExtra,
                 activeWorkPeriodStart = fundedCheck.activeWorkPeriod.startDate,
                 activeWorkPeriodInclusiveEnd = fundedCheck.activeWorkPeriod.inclusiveEndDate,
                 obligationsDueInPeriod = if (fundedCheck.fundedTakeHomePay != null) fundedObligations else rawBreakdown.obligationsDueInPeriod,
@@ -548,6 +554,8 @@ class DebtsViewModel @Inject constructor(
                 travelSummary = pay.travelSummary,
                 travelCompensation = pay.travelCompensation,
                 travelExtraIncomeIncluded = pay.travelExtraIncomeIncluded,
+                travelWeeks = pay.travelWeeks,
+                travelPayConfig = pay.travelPayConfig,
                 timePunches = pay.timePunches,
                 shiftHistoryGroups = pay.shiftHistoryGroups,
                 activeShift = pay.activeShift,

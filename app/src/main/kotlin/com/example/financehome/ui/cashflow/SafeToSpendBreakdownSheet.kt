@@ -226,13 +226,20 @@ fun SafeToSpendBreakdownSheet(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
+                    val cycleCheckDate = breakdown?.fundedFromPayDate
+                    val hasFundedCheck = cycleCheckDate != null && breakdown.fundedFromTakeHomePay != null
+                    val displayTravel = if (hasFundedCheck) breakdown!!.fundedFromTravelExtra else travelExtraIncluded
                     FormulaStepRow(
                         icon = Icons.Default.Payments,
-                        label = "Expected Deposit",
-                        description = if (travelExtraIncluded > 0.0) {
-                            "Net income incl. +${currencyFormat.format(travelExtraIncluded)} travel compensation"
+                        label = if (hasFundedCheck) {
+                            "Current Cycle Check (${cycleCheckDate!!.format(obligationDtf)})"
                         } else {
-                            "Net income arriving in this window"
+                            "Expected Deposit"
+                        },
+                        description = if (displayTravel > 0.01) {
+                            "Net deposit incl. ${currencyFormat.format(displayTravel)} travel (per diem tax-free)"
+                        } else {
+                            "Net deposit funding this spending window"
                         },
                         amount = currencyFormat.format(summary.expectedDeposit),
                         color = MaterialTheme.colorScheme.primary,

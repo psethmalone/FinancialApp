@@ -880,14 +880,14 @@ private fun MonthlyIncomeBreakdownCard(
             )
             if (outlook.estimatedPerDiemIncome > 0.01) {
                 IncomeBreakdownLine(
-                    label = "Travel Per Diem",
+                    label = "Travel Per Diem (Tax-Free)",
                     amount = outlook.estimatedPerDiemIncome,
                     currencyFormat = currencyFormat
                 )
             }
             if (outlook.estimatedTravelBonusIncome > 0.01) {
                 IncomeBreakdownLine(
-                    label = "Travel Weekly Bonuses",
+                    label = "Travel Weekly Bonuses (After Tax)",
                     amount = outlook.estimatedTravelBonusIncome,
                     currencyFormat = currencyFormat
                 )

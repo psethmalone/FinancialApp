@@ -171,7 +171,7 @@ object WidgetDataLoader {
         val holdings = portfolioRepo.holdings.first()
         val cashBuffer = billRepo.getLiveCashBufferStateSync()
 
-        // Determine the active paycheck date window and any extra travel pay earned in it
+        // Determine the active paycheck date window and use the unified paycheck estimator
         val anchorPayDate = LocalDate.ofEpochDay(paycheckConfig.anchorPayDateEpochDay)
         val payPeriodRange = DateRangeHelper.getPayPeriodRange(
             anchorPayDate = anchorPayDate,
@@ -179,21 +179,34 @@ object WidgetDataLoader {
             currentDate = currentDate
         )
         val workPeriod = PaycheckCalculator.getActiveWorkPeriod(paycheckConfig, currentDate)
-        val travelComp = travelRepo.getActivePayPeriodCompensationSync(
-            cycleStartDate = workPeriod.startDate,
-            cycleEndDate = workPeriod.endDate
+        val allPunches = wageRepo.allTimePunches.first()
+        val allTravelWeeks = travelRepo.travelWeeks.first()
+        val travelPayConfig = travelRepo.travelPayConfig.value
+        val isArrears = paycheckConfig.anchorWorkPeriodStartEpochDay != null
+        val allowActiveVerified = !isArrears || !currentDate.isBefore(workPeriod.endDate.minusDays(2))
+        val activeCheck = PaycheckCalculator.estimatePaycheckForWorkPeriod(
+            workPeriod = workPeriod,
+            paycheckConfig = paycheckConfig,
+            wageConfig = wageConfig,
+            timePunches = allPunches,
+            travelWeeks = allTravelWeeks,
+            travelPayConfig = travelPayConfig,
+            allowVerifiedPay = allowActiveVerified,
+            allowManualHolidayOverrides = true,
+            includePaidOutTravel = false,
+            currentDate = currentDate,
+            computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
         )
 
-        // Compute expected take-home pay (using WageCalculator if auto-sync is on, plus travel pay)
-        val wageEst = WageCalculator.calculateEstimate(wageConfig, paycheckConfig.frequency)
+        val wageEst = activeCheck.wageEstimate
+        val travelComp = activeCheck.travelCompensation
         val baseWageEst = WageCalculator.calculateBaselineEstimate(wageConfig, paycheckConfig.frequency)
-        val baseCurrentTakeHome = if (wageConfig.autoSyncPaycheckPlanner) wageEst.effectiveTakeHomePay else paycheckConfig.typicalTakeHomePay
-        val currentTakeHome = baseCurrentTakeHome + travelComp.totalExtraIncome
+        val currentTakeHome = activeCheck.totalExpectedDeposit
         val baselineTakeHome = if (wageConfig.autoSyncPaycheckPlanner) baseWageEst.effectiveTakeHomePay else paycheckConfig.typicalTakeHomePay
 
         // Subtract protected low-cushion threshold so alerts/widgets only count usable buffer cash
         val bufferCushion = (cashBuffer.liveBalance - alertConfig.lowCushionThreshold).coerceAtLeast(0.0)
-        val breakdown = PaycheckCalculator.calculateBreakdown(
+        val rawBreakdown = PaycheckCalculator.calculateBreakdown(
             bills = bills,
             debts = debts,
             config = paycheckConfig,
@@ -207,6 +220,35 @@ object WidgetDataLoader {
             wageEstimate = if (wageConfig.autoSyncPaycheckPlanner) wageEst else null,
             travelCompensation = travelComp
         )
+        val fundedCheck = PaycheckCalculator.resolveCurrentFundedCheck(
+            bills = bills,
+            debts = debts,
+            paycheckConfig = paycheckConfig,
+            wageConfig = wageConfig,
+            timePunches = allPunches,
+            travelWeeks = allTravelWeeks,
+            travelPayConfig = travelPayConfig,
+            occurrences = occurrences,
+            currentDate = currentDate,
+            computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
+        )
+        val fundedObligations = fundedCheck.obligationsInSpendingCycle
+        val breakdown = if (fundedCheck.fundedTakeHomePay != null) {
+            val fundedSafe = fundedCheck.fundedTakeHomePay - rawBreakdown.perPaycheckReserve
+            rawBreakdown.copy(
+                fundedFromPayDate = fundedCheck.fundedPayDate,
+                fundedFromTakeHomePay = fundedCheck.fundedTakeHomePay,
+                fundedFromTravelExtra = fundedCheck.fundedTravelExtra,
+                obligationsDueInPeriod = fundedObligations,
+                windowObligationsTotal = fundedObligations.sumOf { it.amount },
+                unpaidWindowObligationsTotal = fundedObligations.filter { !it.isPaid }.sumOf { it.amount },
+                currentTakeHomePay = fundedCheck.fundedTakeHomePay,
+                currentSafeToSpend = fundedSafe,
+                perPaycheckSafeToSpend = fundedSafe
+            )
+        } else {
+            rawBreakdown
+        }
 
         // Filter transactions to the current pay cycle and exclude fixed bills/debts/rent
         val paidOccurrenceTxIds = occurrences.mapNotNull { it.matchedTransactionId }.toSet()
@@ -311,7 +353,6 @@ object WidgetDataLoader {
         }
         val todayHours = wageRepo.getTodayWorkedHoursSync(currentDate, nowMillis)
         val cycleHours = wageRepo.getCycleWorkedHoursSync(paycheckConfig, currentDate, nowMillis)
-        val allPunches = wageRepo.allTimePunches.first()
         val cycleStartEpoch = workPeriod.startDate.toEpochDay()
         val cycleEndEpoch = workPeriod.endDate.toEpochDay()
         val activePeriodSummary = WageCalculator.summarizePeriodPunches(

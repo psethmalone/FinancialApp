@@ -230,22 +230,12 @@ fun CashFlowHeroCard(
                                 )
                             }
                             if (travelExtraIncluded > 0.0) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.FlightTakeoff,
-                                        contentDescription = null,
-                                        tint = ColorIncome,
-                                        modifier = Modifier.size(11.dp)
-                                    )
-                                    Text(
-                                        text = "+${currencyFormat.format(travelExtraIncluded)}",
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = ColorIncome
-                                    )
-                                }
+                                Text(
+                                    text = "• incl. ${currencyFormat.format(travelExtraIncluded)} travel",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                    color = ColorIncome,
+                                    maxLines = 1
+                                )
                             }
                         }
                     }
@@ -816,8 +806,8 @@ fun CashFlowQuickClockAndPayStrip(
         String.format(Locale.US, "W1 %.1fh • W2 %.1fh%s", week1ClockedHours, week2ClockedHours, wkTag)
     }
 
-    // Combine take-home wage pay with any extra travel/per-diem income for this paycheck.
-    val combinedPayout = wageEstimate.effectiveTakeHomePay + travelCompensation.totalExtraIncome
+    // Hours strip focuses strictly on live clock punches & weekly hour breakdowns
+    // (Next Check is shown cleanly in the Cash Flow Hero Card right above).
 
     Surface(
         onClick = onOpenFullEstimator,
@@ -882,10 +872,6 @@ fun CashFlowQuickClockAndPayStrip(
                             }
                             if (displayHoliday > 0.0) {
                                 append(String.format(Locale.US, " • Hol %.1fh", displayHoliday))
-                            }
-                            append(" • ${currencyFormat.format(combinedPayout)}")
-                            if (travelCompensation.totalExtraIncome > 0.0) {
-                                append(" +Travel")
                             }
                         },
                         style = MaterialTheme.typography.labelSmall,

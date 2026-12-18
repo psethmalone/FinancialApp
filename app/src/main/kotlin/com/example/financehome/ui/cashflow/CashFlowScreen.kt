@@ -435,6 +435,10 @@ fun CashFlowScreen(
                                 safeToSpendStatus = uiState.safeToSpendStatus,
                                 wageEstimate = uiState.wageEstimate,
                                 currencyFormat = currencyFormat,
+                                wageConfig = uiState.wageConfig,
+                                timePunches = uiState.timePunches,
+                                travelWeeks = uiState.travelWeeks,
+                                travelPayConfig = uiState.travelPayConfig,
                                 onToggleBillPaid = { bill, date ->
                                     val isPaid = uiState.occurrences.isBillPaidForDate(bill.id, date)
                                         ?: bill.isPaidForDate(date, LocalDate.now())
@@ -571,7 +575,7 @@ fun CashFlowScreen(
     // Popup to lock in the actual net paycheck deposited into your bank account.
     if (showVerifyPaydayDialog) {
         CashFlowVerifyPaydayDialog(
-            estimatedNet = uiState.wageEstimate.effectiveTakeHomePay,
+            estimatedNet = uiState.paycheckBreakdown.currentTakeHomePay,
             currencyFormat = currencyFormat,
             onDismiss = { showVerifyPaydayDialog = false },
             onConfirm = { actualNet ->

@@ -1238,6 +1238,73 @@ class UiStateEventsTest {
     }
 
     @Test
+    fun paydayDepositSync_keepsPerDiemTaxFreeWhileTaxingBonus() = runBlocking {
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val wageRepo = WageRepository(context, db.wageDao())
+        val billRepo = BillRepository(
+            db.billDao(),
+            db.billOccurrenceDao(),
+            db.merchantBillRuleDao(),
+            db.transactionDao(),
+            context
+        )
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+
+        val payday = LocalDate.of(2026, 12, 11)
+        val workStart = payday.minusDays(18) // Nov 23..Dec 6 work period -> paid Dec 11
+        billRepo.updateCurrentCashBalance(
+            500.0,
+            anchorTimestampMillis = payday.minusDays(1).atTime(12, 0)
+                .atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+        )
+        // 80h @ $25/hr = $2000 gross; 20% deduction -> $1600 net wages
+        wageRepo.saveWageConfig(
+            wageRepo.wageConfig.value.copy(
+                hourlyWage = 25.0,
+                estimatedDeductionPercent = 20.0,
+                standardWeeklyHours = 40.0,
+                autoSyncPaycheckPlanner = true
+            ),
+            refreshWidgets = false
+        )
+        billRepo.updatePaycheckConfig(
+            PaycheckConfig(
+                frequency = PayFrequency.BI_WEEKLY,
+                typicalTakeHomePay = 1600.0,
+                anchorPayDateEpochDay = payday.toEpochDay(),
+                anchorWorkPeriodStartEpochDay = workStart.toEpochDay()
+            )
+        )
+        // Travel week inside Nov 23..Dec 6: 7 days * $45 = $315 (0% tax) + $250 bonus * 0.80 = $200 net
+        db.travelDao().upsertTravelWeek(
+            com.example.financehome.data.model.TravelWeekEntity(
+                id = "tw-sync-tax",
+                weekStartEpochDay = workStart.toEpochDay(),
+                weekLabel = "Work Week",
+                daysOut = 7,
+                perDiemDailyRate = 45.0,
+                weeklyBonusRate = 250.0,
+                bonusMode = TravelBonusMode.FLAT_WHEN_OUT.name,
+                targetDaysForFullBonus = 7,
+                autoIncrementDays = false,
+                isIncludedInPaycheck = true,
+                isPaidOut = true
+            )
+        )
+
+        val inserted = PaydayDepositSyncHelper.syncDuePaydayDeposits(
+            billRepo = billRepo,
+            wageRepo = wageRepo,
+            travelRepo = travelRepo,
+            transactionRepo = txRepo,
+            currentDate = payday
+        )
+        assertEquals(1, inserted.size)
+        // Expected deposit = $1600 net wages + $315 tax-free per diem + $200 net bonus = $2115.00
+        assertEquals(2115.0, inserted.first().amount, 0.01)
+    }
+
+    @Test
     fun unrecognizedCreditLoggingAndResolveAll_workWithoutErrors() = runBlocking {
         val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
         val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())

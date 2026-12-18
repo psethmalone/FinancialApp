@@ -520,4 +520,31 @@ class TravelModelsTest {
         assertEquals(180.0, paidOutBreakdown.perDiemTotal, 0.001)
         assertEquals(400.0 / 7.0, paidOutBreakdown.weeklyBonusTotal, 0.01)
     }
+
+    @Test
+    fun payPeriodTravelCompensation_keepsPerDiemTaxFreeWhileTaxingBonus() {
+        val comp = PayPeriodTravelCompensation(
+            perDiemTotal = 315.0,
+            bonusTotal = 250.0,
+            activeDaysOut = 7,
+            matchedWeeksCount = 1
+        )
+        // Gross total preserves full Per Diem + full Bonus
+        assertEquals(565.0, comp.totalExtraIncome, 0.001)
+
+        // 0% deduction: both Per Diem and Bonus pass through 100%
+        assertEquals(0.0, comp.estimatedBonusDeductions(0.0), 0.001)
+        assertEquals(250.0, comp.netBonusTotal(0.0), 0.001)
+        assertEquals(565.0, comp.netTakeHomeExtra(0.0), 0.001)
+
+        // 18% deduction: Per Diem ($315) is untouched; Bonus ($250) withholds $45 -> $205 net bonus -> $520 net total
+        assertEquals(45.0, comp.estimatedBonusDeductions(18.0), 0.001)
+        assertEquals(205.0, comp.netBonusTotal(18.0), 0.001)
+        assertEquals(520.0, comp.netTakeHomeExtra(18.0), 0.001)
+
+        // 25% deduction: Per Diem ($315) is untouched; Bonus ($250) withholds $62.50 -> $187.50 net -> $502.50 net total
+        assertEquals(62.50, comp.estimatedBonusDeductions(25.0), 0.001)
+        assertEquals(187.50, comp.netBonusTotal(25.0), 0.001)
+        assertEquals(502.50, comp.netTakeHomeExtra(25.0), 0.001)
+    }
 }

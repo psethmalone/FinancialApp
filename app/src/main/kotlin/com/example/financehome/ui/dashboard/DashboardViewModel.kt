@@ -340,23 +340,26 @@ class DashboardViewModel @Inject constructor(
             val isArrears = pConfig.anchorWorkPeriodStartEpochDay != null
             val allowActiveVerified = !isArrears || !currentDate.isBefore(activeWorkPeriod.endDate.minusDays(2))
 
-            // 1. Wage & Paycheck Take-Home Math:
+            // 1. Wage & Paycheck Take-Home Math (unified single estimator):
             // `wageEst` assumes 40h/week unless punches inside this active work period pass 40h;
             // `baseWageEst` uses normal scheduled hours for future months.
-            val wageEst = WageCalculator.calculateProjectedPeriodEstimate(
-                period = activeWorkPeriod,
-                allPunches = payCore.timePunches,
+            val activeCheck = PaycheckCalculator.estimatePaycheckForWorkPeriod(
+                workPeriod = activeWorkPeriod,
+                paycheckConfig = pConfig,
                 wageConfig = wConfig,
-                frequency = pConfig.frequency,
+                timePunches = payCore.timePunches,
+                travelWeeks = payCore.travelWeeks,
+                travelPayConfig = payCore.travelPayConfig,
                 allowVerifiedPay = allowActiveVerified,
                 allowManualHolidayOverrides = true,
+                includePaidOutTravel = false,
+                currentDate = currentDate,
                 computeNetWorkedMillis = { wageRepo.computeNetWorkedMillis(it, nowMillis) }
             )
+            val wageEst = activeCheck.wageEstimate
             val baseWageEst = WageCalculator.calculateBaselineEstimate(wConfig, pConfig.frequency)
 
-            val baseCurrentTakeHome = if (wConfig.autoSyncPaycheckPlanner) wageEst.effectiveTakeHomePay else pConfig.typicalTakeHomePay
-            // Add extra travel per-diem/bonus earned during this pay cycle to the current check.
-            val currentTakeHome = baseCurrentTakeHome + payCore.travelExtra
+            val currentTakeHome = activeCheck.totalExpectedDeposit
             val baselineTakeHome = if (wConfig.autoSyncPaycheckPlanner) baseWageEst.effectiveTakeHomePay else pConfig.typicalTakeHomePay
 
             // 2. Paycheck Breakdown & Safe-to-Spend Math:
@@ -393,6 +396,7 @@ class DashboardViewModel @Inject constructor(
             val breakdown = rawBreakdown.copy(
                 fundedFromPayDate = fundedCheck.fundedPayDate,
                 fundedFromTakeHomePay = fundedCheck.fundedTakeHomePay,
+                fundedFromTravelExtra = fundedCheck.fundedTravelExtra,
                 activeWorkPeriodStart = fundedCheck.activeWorkPeriod.startDate,
                 activeWorkPeriodInclusiveEnd = fundedCheck.activeWorkPeriod.inclusiveEndDate,
                 obligationsDueInPeriod = if (fundedCheck.fundedTakeHomePay != null) fundedObligations else rawBreakdown.obligationsDueInPeriod,

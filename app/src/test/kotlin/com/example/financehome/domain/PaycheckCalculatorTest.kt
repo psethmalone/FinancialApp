@@ -1590,11 +1590,12 @@ class PaycheckCalculatorTest {
             travelWeeks = listOf(activeTravel),
             currentDate = today
         )
-        // Dec 10 = $1600 + Dec 24 = $1780 -> $3380 wages + $90 per diem + $28.57 bonus
+        // Dec 10 = $1600 + Dec 24 = $1780 -> $3380 wages + $90 tax-free per diem + $22.86 net bonus ($200/7 * 0.80)
+        val expectedNetBonus = (200.0 / 7.0) * 0.80
         assertEquals(3380.0, otAndTravelMonth.totalWages, 0.01)
         assertEquals(90.0, otAndTravelMonth.totalTravelPerDiem, 0.01)
-        assertEquals(200.0 / 7.0, otAndTravelMonth.totalTravelBonus, 0.05)
-        assertEquals(3380.0 + 90.0 + (200.0 / 7.0), otAndTravelMonth.totalEstimatedIncome, 0.05)
+        assertEquals(expectedNetBonus, otAndTravelMonth.totalTravelBonus, 0.05)
+        assertEquals(3380.0 + 90.0 + expectedNetBonus, otAndTravelMonth.totalEstimatedIncome, 0.05)
     }
 
     @Test
@@ -1681,6 +1682,172 @@ class PaycheckCalculatorTest {
         assertEquals(paydayDec24, onDec24Funded.fundedPayDate)
         assertEquals(1500.0, onDec24Funded.fundedTakeHomePay ?: 0.0, 0.01)
         assertEquals(LocalDate.of(2026, 12, 6), onDec24Funded.fundedWorkPeriod?.startDate)
+    }
+
+    @Test
+    fun resolveCurrentFundedCheck_keepsPerDiemTaxFreeWhileTaxingTravelBonus() {
+        val paydayDec10 = LocalDate.of(2026, 12, 10)
+        val nov22Start = LocalDate.of(2026, 11, 22)
+        val dec6Start = LocalDate.of(2026, 12, 6)
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            typicalTakeHomePay = 1600.0,
+            anchorPayDateEpochDay = paydayDec10.toEpochDay(),
+            anchorWorkPeriodStartEpochDay = dec6Start.toEpochDay()
+        )
+        // 80h @ $25/hr = $2000 gross; 20% deductions -> $1600 net wages
+        val wageConfig = WageConfig(
+            hourlyWage = 25.0,
+            overtimeMultiplier = 1.5,
+            estimatedDeductionPercent = 20.0,
+            standardWeeklyHours = 40.0,
+            autoSyncPaycheckPlanner = true
+        )
+        val travelWeekInNov22Period = TravelWeekEntity(
+            id = "tw-nov22-tax",
+            weekStartEpochDay = nov22Start.toEpochDay(),
+            weekLabel = "Nov 22 – Nov 28",
+            daysOut = 7,
+            perDiemDailyRate = 45.0,      // $315.00 tax-free
+            weeklyBonusRate = 250.0,      // $250.00 taxable at 20% -> $200.00 net
+            bonusMode = TravelBonusMode.FLAT_WHEN_OUT.name,
+            targetDaysForFullBonus = 7,
+            autoIncrementDays = false,
+            isIncludedInPaycheck = true,
+            isPaidOut = true
+        )
+
+        val funded = PaycheckCalculator.resolveCurrentFundedCheck(
+            bills = emptyList(),
+            debts = emptyList(),
+            paycheckConfig = config,
+            wageConfig = wageConfig,
+            timePunches = emptyList(),
+            travelWeeks = listOf(travelWeekInNov22Period),
+            travelPayConfig = TravelPayConfig(),
+            currentDate = LocalDate.of(2026, 12, 12)
+        )
+        // Expected: $1600 net wages + $315 tax-free per diem + $200 net bonus ($250 * 0.80) = $2115.00
+        assertEquals(2115.0, funded.fundedTakeHomePay ?: 0.0, 0.01)
+    }
+
+    @Test
+    fun unifiedEstimator_matchesMonthlyOutlookCalendarAndFundedCheckIncludingVerifiedDeposit() {
+        val paydayDec10 = LocalDate.of(2026, 12, 10)
+        val paydayDec24 = LocalDate.of(2026, 12, 24)
+        val dec6Start = LocalDate.of(2026, 12, 6)
+        val config = PaycheckConfig(
+            frequency = PayFrequency.BI_WEEKLY,
+            typicalTakeHomePay = 1600.0,
+            anchorPayDateEpochDay = paydayDec10.toEpochDay(),
+            anchorWorkPeriodStartEpochDay = dec6Start.toEpochDay()
+        )
+        // Base 80h @ $25/hr * 0.80 = $1600; 10h OT @ $37.50 * 0.80 = +$300 -> $1900 net wages
+        val unverifiedWage = WageConfig(
+            hourlyWage = 25.0,
+            overtimeMultiplier = 1.5,
+            estimatedDeductionPercent = 20.0,
+            standardWeeklyHours = 40.0,
+            autoSyncPaycheckPlanner = true
+        )
+        val otPunch = TimePunchEntity(
+            shiftDate = "2026-12-08",
+            shiftDateEpochDay = LocalDate.of(2026, 12, 8).toEpochDay(),
+            status = ShiftStatus.CLOCKED_OUT.name,
+            netWorkedMillis = 50L * 3_600_000L // Week 1 = 50h -> 40h reg + 10h OT
+        )
+        val travelWeek = TravelWeekEntity(
+            id = "tw-dec6-unified",
+            weekStartEpochDay = dec6Start.toEpochDay(),
+            weekLabel = "Dec 6 – Dec 12",
+            daysOut = 7,
+            perDiemDailyRate = 45.0, // $315.00 tax-free
+            weeklyBonusRate = 100.0, // $100.00 * 0.80 = $80.00 net bonus
+            bonusMode = TravelBonusMode.FLAT_WHEN_OUT.name,
+            targetDaysForFullBonus = 7,
+            autoIncrementDays = false,
+            isIncludedInPaycheck = true,
+            isPaidOut = false
+        )
+
+        val today = LocalDate.of(2026, 12, 18)
+        val dec24Unified = PaycheckCalculator.estimatePaycheckForPayDate(
+            nominalPayDate = paydayDec24,
+            effectivePayDate = paydayDec24,
+            paycheckConfig = config,
+            wageConfig = unverifiedWage,
+            timePunches = listOf(otPunch),
+            travelWeeks = listOf(travelWeek),
+            travelPayConfig = TravelPayConfig(),
+            currentDate = today
+        )
+        val monthly = PaycheckCalculator.calculateMonthlyIncomeBreakdown(
+            yearMonth = YearMonth.of(2026, 12),
+            paycheckConfig = config,
+            wageConfig = unverifiedWage,
+            timePunches = listOf(otPunch),
+            travelWeeks = listOf(travelWeek),
+            travelPayConfig = TravelPayConfig(),
+            currentDate = today
+        )
+        val dec24MonthlyCycle = monthly.payCycles.first { it.payDate == paydayDec24 }
+        // On Dec 24 payday, funded check resolves the Dec 6-19 work period check.
+        val fundedOnDec24 = PaycheckCalculator.resolveCurrentFundedCheck(
+            bills = emptyList(),
+            debts = emptyList(),
+            paycheckConfig = config,
+            wageConfig = unverifiedWage,
+            timePunches = listOf(otPunch),
+            travelWeeks = listOf(travelWeek),
+            travelPayConfig = TravelPayConfig(),
+            currentDate = paydayDec24
+        )
+        // $1900 net wages + $315 tax-free per diem + $80 net bonus = $2295.00 everywhere
+        assertEquals(2295.0, dec24Unified.totalExpectedDeposit, 0.01)
+        assertEquals(dec24Unified.totalExpectedDeposit, dec24MonthlyCycle.totalPaycheckAmount, 0.01)
+        assertEquals(dec24Unified.totalExpectedDeposit, fundedOnDec24.fundedTakeHomePay ?: 0.0, 0.01)
+        assertEquals(395.0, fundedOnDec24.fundedTravelExtra, 0.01)
+
+        // When actual deposit is verified on Dec 24 ($1,950.00), travel is NOT added twice.
+        val verifiedWage = unverifiedWage.copy(
+            isPaycheckVerified = true,
+            verifiedNetPay = 1950.0,
+            lastVerifiedEpochDay = paydayDec24.toEpochDay()
+        )
+        val verifiedUnified = PaycheckCalculator.estimatePaycheckForPayDate(
+            nominalPayDate = paydayDec24,
+            effectivePayDate = paydayDec24,
+            paycheckConfig = config,
+            wageConfig = verifiedWage,
+            timePunches = listOf(otPunch),
+            travelWeeks = listOf(travelWeek),
+            travelPayConfig = TravelPayConfig(),
+            currentDate = paydayDec24
+        )
+        val verifiedMonthly = PaycheckCalculator.calculateMonthlyIncomeBreakdown(
+            yearMonth = YearMonth.of(2026, 12),
+            paycheckConfig = config,
+            wageConfig = verifiedWage,
+            timePunches = listOf(otPunch),
+            travelWeeks = listOf(travelWeek),
+            travelPayConfig = TravelPayConfig(),
+            currentDate = paydayDec24
+        )
+        val verifiedFunded = PaycheckCalculator.resolveCurrentFundedCheck(
+            bills = emptyList(),
+            debts = emptyList(),
+            paycheckConfig = config,
+            wageConfig = verifiedWage,
+            timePunches = listOf(otPunch),
+            travelWeeks = listOf(travelWeek),
+            travelPayConfig = TravelPayConfig(),
+            currentDate = paydayDec24
+        )
+        assertTrue(verifiedUnified.isVerified)
+        assertEquals(1950.0, verifiedUnified.totalExpectedDeposit, 0.01)
+        assertEquals(1950.0, verifiedMonthly.payCycles.first { it.payDate == paydayDec24 }.totalPaycheckAmount, 0.01)
+        assertEquals(1950.0, verifiedFunded.fundedTakeHomePay ?: 0.0, 0.01)
+        assertEquals(0.0, verifiedFunded.fundedTravelExtra, 0.01)
     }
 }
 

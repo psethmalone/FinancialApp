@@ -87,6 +87,7 @@ import com.example.financehome.domain.WageEstimate
 import com.example.financehome.domain.WeeklyGrossBreakdown
 import com.example.financehome.domain.WorkPayPeriod
 import com.example.financehome.domain.WorkPeriodShiftHistoryGroup
+import com.example.financehome.ui.theme.ColorExpense
 import com.example.financehome.ui.theme.ColorIncome
 import java.text.NumberFormat
 import java.time.Instant
@@ -146,9 +147,17 @@ fun CashFlowWageHoursCard(
     week2ClockedHours: Double = 0.0,
     onFixWeekPunch: (Int, LocalDate) -> Unit = { _, _ -> onEditShiftPunch(activeShift ?: recentPunches.firstOrNull()) }
 ) {
-    // Combine wage pay with travel per-diem/bonuses for gross and take-home totals.
+    // Combine wage pay with travel pay: Per Diem is 100% tax-free, while Weekly Travel Bonuses are taxed at estimatedDeductionPercent.
+    // When a verified bank deposit is locked in, travel is already inside verifiedNetPay and must not be added twice.
+    val isVerifiedCheck = wageConfig.isPaycheckVerified &&
+        wageConfig.verifiedNetPay != null &&
+        wageConfig.verifiedNetPay > 0.0
     val combinedGrossPayout = wageEstimate.grossPay + travelCompensation.totalExtraIncome
-    val combinedNetPayout = wageEstimate.effectiveTakeHomePay + travelCompensation.totalExtraIncome
+    val bonusDeductions = travelCompensation.estimatedBonusDeductions(wageConfig.estimatedDeductionPercent)
+    val totalTaxDeductions = wageEstimate.estimatedDeductions + bonusDeductions
+    val netTravelExtra = travelCompensation.netTakeHomeExtra(wageConfig.estimatedDeductionPercent)
+    val effectiveNetTravel = if (isVerifiedCheck) 0.0 else netTravelExtra
+    val combinedNetPayout = wageEstimate.effectiveTakeHomePay + effectiveNetTravel
     val today = LocalDate.now()
     // Ask `PaycheckCalculator` for the active work period dates so Week 1 / Week 2 labels match your employer's workweek.
     val workPeriod = remember(paycheckConfig, today) {
@@ -346,12 +355,20 @@ fun CashFlowWageHoursCard(
                             )
                             Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = currencyFormat.format(wageEstimate.estimatedNetPay),
+                                text = if (netTravelExtra > 0.01) {
+                                    currencyFormat.format(combinedNetPayout)
+                                } else {
+                                    currencyFormat.format(wageEstimate.estimatedNetPay)
+                                },
                                 style = MaterialTheme.typography.titleLarge.copy(fontWeight = FontWeight.Bold),
                                 color = MaterialTheme.colorScheme.primary
                             )
                             Text(
-                                text = "Wages Gross: ${currencyFormat.format(wageEstimate.grossPay)} • Baseline: ${currencyFormat.format(baselineEstimate.estimatedNetPay)}",
+                                text = if (netTravelExtra > 0.01) {
+                                    "Wages: ${currencyFormat.format(wageEstimate.estimatedNetPay)} • Travel: +${currencyFormat.format(netTravelExtra)} (Per Diem tax-free)"
+                                } else {
+                                    "Wages Gross: ${currencyFormat.format(wageEstimate.grossPay)} • Baseline: ${currencyFormat.format(baselineEstimate.estimatedNetPay)}"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                             )
@@ -468,8 +485,10 @@ fun CashFlowWageHoursCard(
 
             // Active Pay Period Travel Compensation + Combined Anticipated Payout Subtotal
             PayPeriodTravelAndCombinedPayoutPanel(
+                wageConfig = wageConfig,
                 wageEstimate = wageEstimate,
                 travelCompensation = travelCompensation,
+                totalTaxDeductions = totalTaxDeductions,
                 combinedGrossPayout = combinedGrossPayout,
                 combinedNetPayout = combinedNetPayout,
                 currencyFormat = currencyFormat
@@ -757,8 +776,10 @@ private fun WorkShiftClockPanel(
  */
 @Composable
 private fun PayPeriodTravelAndCombinedPayoutPanel(
+    wageConfig: WageConfig,
     wageEstimate: WageEstimate,
     travelCompensation: PayPeriodTravelCompensation,
+    totalTaxDeductions: Double,
     combinedGrossPayout: Double,
     combinedNetPayout: Double,
     currencyFormat: NumberFormat
@@ -831,8 +852,24 @@ private fun PayPeriodTravelAndCombinedPayoutPanel(
                     currencyFormat.format(wageEstimate.holidayPay)
                 )
             }
-            PayoutBreakdownLine("Travel Per Diem", currencyFormat.format(travelCompensation.perDiemTotal))
-            PayoutBreakdownLine("Travel Bonuses", currencyFormat.format(travelCompensation.bonusTotal))
+            PayoutBreakdownLine(
+                label = "Travel Bonuses (Taxable)",
+                value = currencyFormat.format(travelCompensation.bonusTotal)
+            )
+            if (wageConfig.estimatedDeductionPercent > 0.0 && !wageEstimate.isVerified) {
+                val pctLabel = String.format(Locale.US, "%.1f", wageConfig.estimatedDeductionPercent)
+                    .removeSuffix(".0")
+                PayoutBreakdownLine(
+                    label = "Est. Taxes & Deductions ($pctLabel%)",
+                    value = "-${currencyFormat.format(totalTaxDeductions)}",
+                    valueColor = ColorExpense
+                )
+            }
+            PayoutBreakdownLine(
+                label = "Travel Per Diem (Tax-Free)",
+                value = currencyFormat.format(travelCompensation.perDiemTotal),
+                valueColor = if (travelCompensation.perDiemTotal > 0.0) ColorIncome else MaterialTheme.colorScheme.onSurface
+            )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
@@ -842,13 +879,14 @@ private fun PayPeriodTravelAndCombinedPayoutPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Combined Anticipated Payout",
-                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold)
+                    text = "Combined Gross Payout",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
                 Text(
                     text = currencyFormat.format(combinedGrossPayout),
-                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                    color = ColorIncome
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
             Row(
@@ -857,14 +895,18 @@ private fun PayPeriodTravelAndCombinedPayoutPanel(
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Text(
-                    text = "Est. Take-Home + Travel Deposit",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = if (wageEstimate.isVerified) {
+                        "Verified Bank Deposit"
+                    } else {
+                        "Est. Take-Home + Travel Deposit"
+                    },
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onSurface
                 )
                 Text(
                     text = currencyFormat.format(combinedNetPayout),
-                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                    color = MaterialTheme.colorScheme.primary
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                    color = ColorIncome
                 )
             }
         }
@@ -875,7 +917,11 @@ private fun PayPeriodTravelAndCombinedPayoutPanel(
  * Single label-and-amount line inside [PayPeriodTravelAndCombinedPayoutPanel].
  */
 @Composable
-private fun PayoutBreakdownLine(label: String, value: String) {
+private fun PayoutBreakdownLine(
+    label: String,
+    value: String,
+    valueColor: Color = MaterialTheme.colorScheme.onSurface
+) {
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -889,7 +935,7 @@ private fun PayoutBreakdownLine(label: String, value: String) {
         Text(
             text = value,
             style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-            color = MaterialTheme.colorScheme.onSurface
+            color = valueColor
         )
     }
 }

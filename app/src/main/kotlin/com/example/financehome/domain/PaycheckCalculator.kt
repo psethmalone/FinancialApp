@@ -824,9 +824,120 @@ object PaycheckCalculator {
         val fundedPayDate: LocalDate? = null,
         val fundedWorkPeriod: WorkPayPeriod? = null,
         val fundedTakeHomePay: Double? = null,
+        val fundedTravelExtra: Double = 0.0,
         val activeWorkPeriod: WorkPayPeriod,
         val obligationsInSpendingCycle: List<UpcomingObligationItem> = emptyList()
     )
+
+    /**
+     * Single source of truth for estimating one work period's net paycheck deposit:
+     * `net wages + 100% tax-free Per Diem + after-tax Weekly Travel Bonus` (or the locked
+     * `verifiedNetPay` bank deposit when verified, without double-counting travel on top).
+     */
+    fun estimatePaycheckForWorkPeriod(
+        workPeriod: WorkPayPeriod,
+        paycheckConfig: PaycheckConfig,
+        wageConfig: WageConfig,
+        timePunches: List<TimePunchEntity>,
+        travelWeeks: List<TravelWeekEntity>,
+        travelPayConfig: TravelPayConfig,
+        allowVerifiedPay: Boolean,
+        allowManualHolidayOverrides: Boolean,
+        includePaidOutTravel: Boolean,
+        currentDate: LocalDate = LocalDate.now(),
+        computeNetWorkedMillis: (TimePunchEntity) -> Long = { it.netWorkedMillis }
+    ): PaycheckEstimateSummary {
+        val wageEst = WageCalculator.calculateProjectedPeriodEstimate(
+            period = workPeriod,
+            allPunches = timePunches,
+            wageConfig = wageConfig,
+            frequency = paycheckConfig.frequency,
+            allowVerifiedPay = allowVerifiedPay,
+            allowManualHolidayOverrides = allowManualHolidayOverrides,
+            computeNetWorkedMillis = computeNetWorkedMillis
+        )
+        val isVerified = allowVerifiedPay &&
+            wageEst.isVerified &&
+            wageEst.verifiedNetPay != null &&
+            wageEst.verifiedNetPay > 0.0
+        val travelComp = TravelCalculator.calculatePayPeriodCompensation(
+            weeks = travelWeeks,
+            config = travelPayConfig,
+            cycleStartDate = workPeriod.startDate,
+            cycleEndDate = workPeriod.endDate,
+            includePaidOut = includePaidOutTravel,
+            currentDate = currentDate
+        )
+        val netWages = when {
+            isVerified -> wageEst.verifiedNetPay!!
+            wageConfig.autoSyncPaycheckPlanner -> wageEst.effectiveTakeHomePay
+            else -> paycheckConfig.typicalTakeHomePay
+        }
+        val taxFreePerDiem = if (isVerified) 0.0 else travelComp.perDiemTotal
+        val netTravelBonus = if (isVerified) 0.0 else travelComp.netBonusTotal(wageConfig.estimatedDeductionPercent)
+        val totalExpectedDeposit = netWages + taxFreePerDiem + netTravelBonus
+
+        return PaycheckEstimateSummary(
+            workPeriod = workPeriod,
+            wageEstimate = wageEst,
+            travelCompensation = travelComp,
+            isVerified = isVerified,
+            netWages = netWages,
+            taxFreePerDiem = taxFreePerDiem,
+            netTravelBonus = netTravelBonus,
+            totalExpectedDeposit = totalExpectedDeposit
+        )
+    }
+
+    /**
+     * Single source of truth for any specific payday ([nominalPayDate] -> [effectivePayDate]),
+     * applying the exact same period-punches, verified-check, holiday, and travel-tax rules
+     * across Monthly Outlook, Cash Flow Calendar, and Home screens.
+     */
+    fun estimatePaycheckForPayDate(
+        nominalPayDate: LocalDate,
+        effectivePayDate: LocalDate,
+        paycheckConfig: PaycheckConfig,
+        wageConfig: WageConfig,
+        timePunches: List<TimePunchEntity>,
+        travelWeeks: List<TravelWeekEntity>,
+        travelPayConfig: TravelPayConfig,
+        currentDate: LocalDate = LocalDate.now(),
+        computeNetWorkedMillis: (TimePunchEntity) -> Long = { it.netWorkedMillis }
+    ): PaycheckEstimateSummary {
+        val period = getWorkPeriodForPayDate(paycheckConfig, nominalPayDate, effectivePayDate)
+        val activePeriod = getActiveWorkPeriod(paycheckConfig, currentDate)
+        val isActiveCycle = period.startDate == activePeriod.startDate && period.endDate == activePeriod.endDate
+        val dateOnOrBeforeToday = !effectivePayDate.isAfter(currentDate)
+        val startEpoch = period.startDate.toEpochDay()
+        val isArrears = paycheckConfig.anchorWorkPeriodStartEpochDay != null
+        val verifyWindowStart = if (isArrears) {
+            maxOf(startEpoch, effectivePayDate.minusDays(4).toEpochDay())
+        } else {
+            startEpoch
+        }
+        val allowVerified = if (isActiveCycle) {
+            !isArrears || !currentDate.isBefore(period.endDate.minusDays(2))
+        } else {
+            dateOnOrBeforeToday &&
+                wageConfig.lastVerifiedEpochDay != null &&
+                wageConfig.lastVerifiedEpochDay >= verifyWindowStart &&
+                wageConfig.lastVerifiedEpochDay <= effectivePayDate.plusDays(3).toEpochDay()
+        }
+        return estimatePaycheckForWorkPeriod(
+            workPeriod = period,
+            paycheckConfig = paycheckConfig,
+            wageConfig = wageConfig,
+            timePunches = timePunches,
+            travelWeeks = travelWeeks,
+            travelPayConfig = travelPayConfig,
+            allowVerifiedPay = allowVerified,
+            allowManualHolidayOverrides = isActiveCycle,
+            includePaidOutTravel = true,
+            currentDate = currentDate,
+            computeNetWorkedMillis = computeNetWorkedMillis
+        )
+    }
 
     /**
      * Separates the paycheck that funded today's spending window (e.g., Dec 10 payday from
@@ -883,38 +994,25 @@ object PaycheckCalculator {
             verifiedEpoch >= spendingCycle.startDate.minusDays(4).toEpochDay() &&
             verifiedEpoch < spendingCycle.endDate.toEpochDay()
 
-        val fundedTravel = TravelCalculator.calculatePayPeriodCompensation(
-            weeks = travelWeeks,
-            config = travelPayConfig,
-            cycleStartDate = fundedWorkPeriod.startDate,
-            cycleEndDate = fundedWorkPeriod.endDate,
-            includePaidOut = true,
-            currentDate = currentDate
+        val fundedEstimate = estimatePaycheckForWorkPeriod(
+            workPeriod = fundedWorkPeriod,
+            paycheckConfig = paycheckConfig,
+            wageConfig = wageConfig,
+            timePunches = timePunches,
+            travelWeeks = travelWeeks,
+            travelPayConfig = travelPayConfig,
+            allowVerifiedPay = isVerifiedForFundedCheck,
+            allowManualHolidayOverrides = false,
+            includePaidOutTravel = true,
+            currentDate = currentDate,
+            computeNetWorkedMillis = computeNetWorkedMillis
         )
-        val fundedWages = if (isVerifiedForFundedCheck) {
-            wageConfig.verifiedNetPay!!
-        } else if (wageConfig.autoSyncPaycheckPlanner) {
-            WageCalculator.calculateProjectedPeriodEstimate(
-                period = fundedWorkPeriod,
-                allPunches = timePunches,
-                wageConfig = wageConfig,
-                frequency = paycheckConfig.frequency,
-                allowVerifiedPay = false,
-                computeNetWorkedMillis = computeNetWorkedMillis
-            ).effectiveTakeHomePay
-        } else {
-            paycheckConfig.typicalTakeHomePay
-        }
-        val fundedTotal = if (isVerifiedForFundedCheck) {
-            fundedWages
-        } else {
-            fundedWages + fundedTravel.totalExtraIncome
-        }
 
         return FundedCycleCheckResult(
             fundedPayDate = spendingCycle.startDate,
             fundedWorkPeriod = fundedWorkPeriod,
-            fundedTakeHomePay = fundedTotal,
+            fundedTakeHomePay = fundedEstimate.totalExpectedDeposit,
+            fundedTravelExtra = fundedEstimate.netTravelExtra,
             activeWorkPeriod = activeWorkPeriod,
             obligationsInSpendingCycle = obligationsInSpendingCycle
         )
@@ -1705,47 +1803,26 @@ object PaycheckCalculator {
                     it.sickPayAmount > 0.0
             }
 
-            val wageTakeHome = when {
-                !wageConfig.autoSyncPaycheckPlanner -> paycheckConfig.typicalTakeHomePay
-                else -> {
-                    // Every paycheck assumes standard weekly hours (40h/wk = 80h bi-weekly) and ONLY
-                    // increases above 40h/wk when time-clock punches for that period exceed 40h.
-                    val isArrears = paycheckConfig.anchorWorkPeriodStartEpochDay != null
-                    val allowVerified = if (isActiveCycle) {
-                        !isArrears || !currentDate.isBefore(period.endDate.minusDays(2))
-                    } else {
-                        dateBeforeToday &&
-                            wageConfig.lastVerifiedEpochDay != null &&
-                            wageConfig.lastVerifiedEpochDay >= startEpoch &&
-                            wageConfig.lastVerifiedEpochDay <= effectivePayDate.plusDays(3).toEpochDay()
-                    }
-                    WageCalculator.calculateProjectedPeriodEstimate(
-                        period = period,
-                        allPunches = timePunches,
-                        wageConfig = wageConfig,
-                        frequency = paycheckConfig.frequency,
-                        allowVerifiedPay = allowVerified,
-                        allowManualHolidayOverrides = isActiveCycle
-                    ).effectiveTakeHomePay
-                }
-            }
-
-            // Full travel pay for this cycle (for monthly total) vs. unpaid travel pay (for remaining expected inflows).
-            val fullTravel = TravelCalculator.calculatePayPeriodCompensation(
-                weeks = travelWeeks,
-                config = travelPayConfig,
-                cycleStartDate = period.startDate,
-                cycleEndDate = period.endDate,
-                includePaidOut = true,
+            // Route every monthly pay cycle through the unified estimator so wages, clock-stamp OT,
+            // verified deposits, tax-free Per Diem, and taxed Weekly Bonuses stay identical everywhere.
+            val cycleEstimate = estimatePaycheckForPayDate(
+                nominalPayDate = nominalPayDate,
+                effectivePayDate = effectivePayDate,
+                paycheckConfig = paycheckConfig,
+                wageConfig = wageConfig,
+                timePunches = timePunches,
+                travelWeeks = travelWeeks,
+                travelPayConfig = travelPayConfig,
                 currentDate = currentDate
             )
-            val expectedCycleTotal = wageTakeHome + fullTravel.totalExtraIncome
+            val wageTakeHome = cycleEstimate.netWages
+            val expectedCycleTotal = cycleEstimate.totalExpectedDeposit
             // If this check has already landed (via notification or auto payday sync), Balance already
             // reflects it so it should not remain in `remainingInflows`.
             val hasLandedDeposit = !effectivePayDate.isAfter(currentDate.plusDays(2)) &&
                 hasSettledDepositForPayDate(effectivePayDate, expectedCycleTotal, transactions, zoneId)
             val isRemaining = !dateBeforeToday && !hasLandedDeposit
-            val remainingTravel = if (isRemaining) {
+            val remainingTravel = if (isRemaining && !cycleEstimate.isVerified) {
                 TravelCalculator.calculatePayPeriodCompensation(
                     weeks = travelWeeks,
                     config = travelPayConfig,
@@ -1757,16 +1834,21 @@ object PaycheckCalculator {
             } else {
                 PayPeriodTravelCompensation()
             }
+            val remainingNetBonus = if (cycleEstimate.isVerified) {
+                0.0
+            } else {
+                remainingTravel.netBonusTotal(wageConfig.estimatedDeductionPercent)
+            }
 
             MonthlyPayCycleBreakdown(
                 payDate = effectivePayDate,
                 nominalPayDate = nominalPayDate,
                 workPeriod = period,
                 wageTakeHome = wageTakeHome,
-                travelPerDiem = fullTravel.perDiemTotal,
-                travelBonus = fullTravel.bonusTotal,
+                travelPerDiem = cycleEstimate.taxFreePerDiem,
+                travelBonus = cycleEstimate.netTravelBonus,
                 remainingTravelPerDiem = remainingTravel.perDiemTotal,
-                remainingTravelBonus = remainingTravel.bonusTotal,
+                remainingTravelBonus = remainingNetBonus,
                 isRemaining = isRemaining,
                 isActiveCycle = isActiveCycle,
                 hasLoggedShifts = hasMeaningfulPunches

@@ -119,27 +119,20 @@ object PaydayDepositSyncHelper {
             val isActiveWorkPeriod = workPeriod.startDate == activeWorkPeriod.startDate &&
                 workPeriod.endDate == activeWorkPeriod.endDate
 
-            val expectedWages = if (wageConfig.autoSyncPaycheckPlanner) {
-                WageCalculator.calculateProjectedPeriodEstimate(
-                    period = workPeriod,
-                    allPunches = allPunches,
-                    wageConfig = wageConfig,
-                    frequency = paycheckConfig.frequency,
-                    allowVerifiedPay = true,
-                    allowManualHolidayOverrides = isActiveWorkPeriod
-                ).effectiveTakeHomePay
-            } else {
-                paycheckConfig.typicalTakeHomePay
-            }
-            val expectedTravel = TravelCalculator.calculatePayPeriodCompensation(
-                weeks = allTravelWeeks,
-                config = travelPayConfig,
-                cycleStartDate = workPeriod.startDate,
-                cycleEndDate = workPeriod.endDate,
-                includePaidOut = true,
+            // Route expected deposit through the single unified paycheck estimator (no double-counting
+            // travel on verified checks; Per Diem stays 100% tax-free while Travel Bonus is taxed).
+            val expectedDeposit = PaycheckCalculator.estimatePaycheckForWorkPeriod(
+                workPeriod = workPeriod,
+                paycheckConfig = paycheckConfig,
+                wageConfig = wageConfig,
+                timePunches = allPunches,
+                travelWeeks = allTravelWeeks,
+                travelPayConfig = travelPayConfig,
+                allowVerifiedPay = true,
+                allowManualHolidayOverrides = isActiveWorkPeriod,
+                includePaidOutTravel = true,
                 currentDate = effectivePayDate
-            ).totalExtraIncome
-            val expectedDeposit = expectedWages + expectedTravel
+            ).totalExpectedDeposit
             if (expectedDeposit <= 0.01) continue
 
             if (PaycheckCalculator.hasSettledDepositForPayDate(effectivePayDate, expectedDeposit, existingTxs, zoneId)) {
