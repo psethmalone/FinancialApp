@@ -856,10 +856,11 @@ object PaycheckCalculator {
             allowManualHolidayOverrides = allowManualHolidayOverrides,
             computeNetWorkedMillis = computeNetWorkedMillis
         )
+        val verifiedPay = wageEst.verifiedNetPay
         val isVerified = allowVerifiedPay &&
             wageEst.isVerified &&
-            wageEst.verifiedNetPay != null &&
-            wageEst.verifiedNetPay > 0.0
+            verifiedPay != null &&
+            verifiedPay > 0.0
         val travelComp = TravelCalculator.calculatePayPeriodCompensation(
             weeks = travelWeeks,
             config = travelPayConfig,
@@ -869,7 +870,7 @@ object PaycheckCalculator {
             currentDate = currentDate
         )
         val netWages = when {
-            isVerified -> wageEst.verifiedNetPay!!
+            isVerified && verifiedPay != null -> verifiedPay
             wageConfig.autoSyncPaycheckPlanner -> wageEst.effectiveTakeHomePay
             else -> paycheckConfig.typicalTakeHomePay
         }

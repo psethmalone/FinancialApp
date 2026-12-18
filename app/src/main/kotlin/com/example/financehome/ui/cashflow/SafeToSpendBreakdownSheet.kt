@@ -226,13 +226,17 @@ fun SafeToSpendBreakdownSheet(
 
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
 
-                    val cycleCheckDate = breakdown?.fundedFromPayDate
-                    val hasFundedCheck = cycleCheckDate != null && breakdown.fundedFromTakeHomePay != null
-                    val displayTravel = if (hasFundedCheck) breakdown!!.fundedFromTravelExtra else travelExtraIncluded
+                    val fundedDate = breakdown?.fundedFromPayDate
+                    val fundedPay = breakdown?.fundedFromTakeHomePay
+                    val displayTravel = if (fundedDate != null && fundedPay != null) {
+                        breakdown.fundedFromTravelExtra
+                    } else {
+                        travelExtraIncluded
+                    }
                     FormulaStepRow(
                         icon = Icons.Default.Payments,
-                        label = if (hasFundedCheck) {
-                            "Current Cycle Check (${cycleCheckDate!!.format(obligationDtf)})"
+                        label = if (fundedDate != null && fundedPay != null) {
+                            "Current Cycle Check (${fundedDate.format(obligationDtf)})"
                         } else {
                             "Expected Deposit"
                         },

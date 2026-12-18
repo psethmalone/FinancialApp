@@ -45,8 +45,9 @@ jobs:
         env:
           ROBOLECTRIC_REPO_URL: https://maven-central.storage-download.googleapis.com/maven2/
         run: |
+          set -o pipefail
           for attempt in 1 2 3; do
-            if ./gradlew testDebugUnitTest --stacktrace; then
+            if ./gradlew testDebugUnitTest --no-configuration-cache --stacktrace --console=plain 2>&1 | tee /tmp/gradle-test.log; then
               exit 0
             fi
             echo "Attempt $attempt failed; retrying in 10s in case of transient Maven Central failure..."
@@ -58,7 +59,7 @@ jobs:
         if: failure()
         run: |
           python3 - <<'EOF'
-          import glob, xml.etree.ElementTree as ET
+          import glob, os, re, xml.etree.ElementTree as ET
           found_failure = False
           for p in sorted(glob.glob("app/build/test-results/testDebugUnitTest/TEST-*.xml")):
               root = ET.parse(p).getroot()
@@ -72,11 +73,23 @@ jobs:
                           msg = (el.get("message") or el.text or "").replace("\n", " ")[:400]
                           print(f"::error title={cls}.{name}::{msg}")
           if not found_failure:
-              print("::error::Unit test task failed before generating failure XML reports (see Run Unit Tests log).")
+              log_path = "/tmp/gradle-test.log"
+              emitted = False
+              if os.path.exists(log_path):
+                  with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+                      lines = [ln.rstrip() for ln in f if ln.strip()]
+                  pat = re.compile(r"(^e:\s|FAILURE:|\* What went wrong:|> Task :.*FAILED|Caused by:)")
+                  hits = [ln for ln in lines if pat.search(ln)]
+                  to_emit = hits[-15:] if hits else lines[-15:]
+                  for ln in to_emit:
+                      print(f"::error::{ln[:400]}")
+                      emitted = True
+              if not emitted:
+                  print("::error::Unit test task failed before generating failure XML reports (see Run Unit Tests log).")
           EOF
 
       - name: Build Debug APK
-        run: ./gradlew assembleDebug
+        run: ./gradlew assembleDebug --no-configuration-cache --console=plain
 
       - name: Create GitHub Release and Upload APK
         uses: softprops/action-gh-release@v2
