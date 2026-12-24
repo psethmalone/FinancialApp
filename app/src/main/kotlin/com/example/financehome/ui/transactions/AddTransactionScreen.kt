@@ -106,7 +106,8 @@ fun AddTransactionScreen(
         tripName: String,
         yardNumber: String?,
         feeAmount: Double,
-        timestampMillis: Long?
+        timestampMillis: Long?,
+        includeInBalance: Boolean
     ) -> Unit,
     bills: List<Bill> = emptyList(),
     debts: List<Debt> = emptyList(),
@@ -148,6 +149,7 @@ fun AddTransactionScreen(
     val yesterdayEpochDay = todayEpochDay - 1
     var selectedEpochDay by rememberSaveable { mutableStateOf(todayEpochDay) }
     var showDatePicker by remember { mutableStateOf(false) }
+    var includeBackdatedInBalance by rememberSaveable { mutableStateOf(false) }
 
     // Linked Obligation State
     var selectedLinkedType by remember { mutableStateOf<ObligationType?>(null) }
@@ -299,7 +301,8 @@ fun AddTransactionScreen(
             } else {
                 0.0
             },
-            transactionTimestampMillis
+            transactionTimestampMillis,
+            if (selectedEpochDay < todayEpochDay) includeBackdatedInBalance else true
         )
         onDismiss()
     }
@@ -455,6 +458,39 @@ fun AddTransactionScreen(
                             )
                         }
                     )
+                }
+            }
+
+            // Backdated entries default OFF for Bank Balance so past charges don't double-deduct.
+            AnimatedVisibility(visible = selectedEpochDay < todayEpochDay) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                            Text(
+                                text = "Update Bank Balance",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                            )
+                            Text(
+                                text = "Off by default since past charges are usually already reflected in your bank balance",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = includeBackdatedInBalance,
+                            onCheckedChange = { includeBackdatedInBalance = it }
+                        )
+                    }
                 }
             }
 

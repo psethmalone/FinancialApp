@@ -137,9 +137,14 @@ data class Debt(
      * onto unrelated past or future months.
      */
     fun isPaidForDate(date: java.time.LocalDate, currentDate: java.time.LocalDate = java.time.LocalDate.now()): Boolean {
-        // 1) Exact match against the most recently settled due date.
+        // 1) Exact match against the most recently settled due date; also preserve the active current
+        //    month as paid if next month was paid early without cascading to future or unrelated past months.
         if (lastSettledDateEpochDay != null) {
-            return date.toEpochDay() == lastSettledDateEpochDay
+            if (date.toEpochDay() == lastSettledDateEpochDay) return true
+            return isPaidThisMonth &&
+                date.year == currentDate.year &&
+                date.monthValue == currentDate.monthValue &&
+                date.toEpochDay() < lastSettledDateEpochDay
         }
         // 2) If next due date is anchored, the single cycle right before it is treated as paid.
         if (nextDueDateEpochDay > 0L) {

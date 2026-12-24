@@ -76,7 +76,8 @@ data class LiveCashBufferState(
     val minimumThreshold: Double = 250.0,
     val availableAboveThreshold: Double = liveBalance - minimumThreshold,
     val projectedMonthEndBuffer: Double = liveBalance - pendingMonthEndObligations,
-    val bufferHealth: BufferHealthLevel = BufferHealthLevel.HEALTHY
+    val bufferHealth: BufferHealthLevel = BufferHealthLevel.HEALTHY,
+    val postAnchorTransactions: List<Transaction> = emptyList()
 )
 
 /**
@@ -121,17 +122,22 @@ object CashBufferCalculator {
         transactions: List<Transaction>,
         pendingMonthEndObligations: Double = 0.0,
         remainingExpectedIncome: Double = 0.0,
-        minimumThreshold: Double = 250.0
+        minimumThreshold: Double = 250.0,
+        includedBackdatedTxIds: Set<String> = emptySet()
     ): LiveCashBufferState {
         var income = 0.0
         var obligations = 0.0
         var discretionarySpending = 0.0
+        val countedTxs = mutableListOf<Transaction>()
 
         for (tx in transactions) {
-            // Only count transactions that happened AFTER the anchor snapshot was saved.
-            if (tx.timestampMillis <= snapshot.anchorTimestampMillis) continue
+            // Only count transactions that happened AFTER the anchor snapshot was saved,
+            // unless the user explicitly opted a backdated manual entry into Bank Balance.
+            if (tx.timestampMillis <= snapshot.anchorTimestampMillis && tx.id !in includedBackdatedTxIds) continue
             // Skip internal transfers so shuffling money between accounts doesn't distort totals.
             if (tx.isInternalTransfer()) continue
+
+            countedTxs.add(tx)
 
             // Add credits to income, and separate debits into fixed obligations vs. discretionary spending.
             when (tx.type as TransactionType?) {
@@ -164,7 +170,8 @@ object CashBufferCalculator {
                 postAnchorObligations = obligations,
                 postAnchorDiscretionarySpending = discretionarySpending,
                 netDeltaSinceAnchor = netDelta,
-                liveBalance = liveBalance
+                liveBalance = liveBalance,
+                postAnchorTransactions = countedTxs.sortedByDescending { it.timestampMillis }
             ),
             pendingMonthEndObligations = pendingMonthEndObligations,
             remainingExpectedIncome = remainingExpectedIncome,

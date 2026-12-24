@@ -142,4 +142,29 @@ class CashBufferCalculatorTest {
         // 500 + 1600 - 900 - 120 = 1080
         assertEquals(1080.0, state.liveBalance, 0.001)
     }
+
+    @Test
+    fun includedBackdatedTxIds_countsOptedInBackdatedTxAndPopulatesLedger() {
+        val anchorTime = 1_000_000L
+        val snapshot = CashBufferSnapshot(anchorBalance = 1000.0, anchorTimestampMillis = anchorTime)
+        val backdatedIgnored = makeTx("old_skip", 75.0, TransactionType.DEBIT, 500_000L, merchant = "Old Ignored")
+        val backdatedOptIn = makeTx("old_optin", 40.0, TransactionType.DEBIT, 600_000L, merchant = "Opted-In Yesterday")
+        val postAnchorCredit = makeTx("new_inc", 200.0, TransactionType.CREDIT, 1_100_000L, merchant = "Refund")
+
+        val state = CashBufferCalculator.calculateLiveBuffer(
+            snapshot = snapshot,
+            transactions = listOf(backdatedIgnored, backdatedOptIn, postAnchorCredit),
+            includedBackdatedTxIds = setOf("old_optin")
+        )
+        // 1000 + 200 - 40 = 1160 (old_skip excluded)
+        assertEquals(1160.0, state.liveBalance, 0.001)
+        assertEquals(listOf("new_inc", "old_optin"), state.postAnchorTransactions.map { it.id })
+
+        val withThreshold = CashBufferCalculator.withMonthEndThreshold(
+            state = state,
+            pendingMonthEndObligations = 300.0,
+            minimumThreshold = 250.0
+        )
+        assertEquals(listOf("new_inc", "old_optin"), withThreshold.postAnchorTransactions.map { it.id })
+    }
 }

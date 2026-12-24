@@ -6,10 +6,12 @@ import androidx.compose.ui.test.junit4.createEmptyComposeRule
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeUp
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ActivityScenario
@@ -100,8 +102,14 @@ class StartupCrashReproTest {
             // Switch to Bills & Debt tab and verify deleting a debt with confirmation works
             composeRule.onNodeWithText("Bills & Debt").performClick()
             composeRule.waitForIdle()
-            composeRule.onNodeWithContentDescription("Options for Chase Sapphire CC").performClick()
+            composeRule.onNodeWithTag("debts_obligations_list").performTouchInput {
+                swipeUp(startY = bottom * 0.8f, endY = top + 50f)
+            }
             composeRule.waitForIdle()
+            composeRule.onNodeWithContentDescription("Options for Chase Sapphire CC").performScrollTo().performClick()
+            composeRule.waitUntil(timeoutMillis = 5000) {
+                composeRule.onAllNodesWithText("Delete Debt").fetchSemanticsNodes().isNotEmpty()
+            }
             composeRule.onNodeWithText("Delete Debt").performClick()
             composeRule.waitForIdle()
             composeRule.onNodeWithText("Delete Debt?").assertExists()

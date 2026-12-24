@@ -100,6 +100,7 @@ class BillRepository @Inject constructor(
         private const val KEY_EXTRA_PAYOFF_BUDGET = "debt_extra_payoff_budget"
         private const val KEY_EMERGENCY_FUND_GOAL = "emergency_fund_goal"
         private const val KEY_LAST_AUTO_PAYDAY_CHECKED_EPOCH = "last_auto_payday_checked_epoch"
+        private const val KEY_INCLUDED_BACKDATED_TX_IDS = "cash_balance_included_backdated_tx_ids"
     }
 
     // Live StateFlows initialized from SharedPreferences so screens see saved settings immediately.
@@ -116,15 +117,24 @@ class BillRepository @Inject constructor(
     val emergencyFundGoal = _emergencyFundGoal.asStateFlow()
 
     private val _cashBufferSnapshot = MutableStateFlow(loadCashBufferSnapshot())
+    private val _includedBackdatedTxIds = MutableStateFlow(loadIncludedBackdatedTxIds())
 
     /**
      * Live stream of your current cash balance (`LiveCashBufferState`): automatically combines
-     * the last reconciled bank balance (`_cashBufferSnapshot`) with any newer transactions from
-     * `transactionDao` using `CashBufferCalculator.calculateLiveBuffer`.
+     * the last reconciled bank balance (`_cashBufferSnapshot`), opted-in backdated manual entries,
+     * and newer transactions from `transactionDao` using `CashBufferCalculator.calculateLiveBuffer`.
      */
     val cashBufferState: StateFlow<LiveCashBufferState> =
-        combine(_cashBufferSnapshot, transactionDao.getAllTransactions()) { snapshot, txs ->
-            CashBufferCalculator.calculateLiveBuffer(snapshot, txs)
+        combine(
+            _cashBufferSnapshot,
+            _includedBackdatedTxIds,
+            transactionDao.getAllTransactions()
+        ) { snapshot, includedIds, txs ->
+            CashBufferCalculator.calculateLiveBuffer(
+                snapshot = snapshot,
+                transactions = txs,
+                includedBackdatedTxIds = includedIds
+            )
         }.catch {
             val snap = _cashBufferSnapshot.value
             emit(LiveCashBufferState(anchorBalance = snap.anchorBalance, anchorTimestampMillis = snap.anchorTimestampMillis, liveBalance = snap.anchorBalance))
@@ -166,8 +176,13 @@ class BillRepository @Inject constructor(
     /** One-shot (`suspend`) calculation of the current cash buffer for widgets or background workers. */
     suspend fun getLiveCashBufferStateSync(): LiveCashBufferState {
         val snapshot = loadCashBufferSnapshot()
+        val includedIds = loadIncludedBackdatedTxIds()
         val txs = transactionDao.getAllTransactions().first()
-        return CashBufferCalculator.calculateLiveBuffer(snapshot, txs)
+        return CashBufferCalculator.calculateLiveBuffer(
+            snapshot = snapshot,
+            transactions = txs,
+            includedBackdatedTxIds = includedIds
+        )
     }
 
     /** Live stream of all recurring bills from Room. */
@@ -560,12 +575,33 @@ class BillRepository @Inject constructor(
         prefs.edit()
             .putFloat(KEY_CURRENT_CASH_BALANCE, balance.toFloat())
             .putLong(KEY_CASH_BALANCE_ANCHOR_TIMESTAMP, anchorTimestampMillis)
+            .remove(KEY_INCLUDED_BACKDATED_TX_IDS)
             .apply()
+        _includedBackdatedTxIds.value = emptySet()
         _cashBufferSnapshot.value = CashBufferSnapshot(
             anchorBalance = balance,
             anchorTimestampMillis = anchorTimestampMillis
         )
     }
+
+    /** Explicitly includes a backdated manual transaction [txId] inside the live Bank Balance calculation. */
+    fun addBalanceIncludedTransactionId(txId: String) {
+        if (txId.isBlank()) return
+        val updated = _includedBackdatedTxIds.value + txId
+        _includedBackdatedTxIds.value = updated
+        prefs.edit().putStringSet(KEY_INCLUDED_BACKDATED_TX_IDS, updated.toSet()).apply()
+    }
+
+    /** Removes [txId] from the backdated Bank Balance opt-in set (e.g., when that transaction is deleted). */
+    fun removeBalanceIncludedTransactionId(txId: String) {
+        if (txId !in _includedBackdatedTxIds.value) return
+        val updated = _includedBackdatedTxIds.value - txId
+        _includedBackdatedTxIds.value = updated
+        prefs.edit().putStringSet(KEY_INCLUDED_BACKDATED_TX_IDS, updated.toSet()).apply()
+    }
+
+    private fun loadIncludedBackdatedTxIds(): Set<String> =
+        prefs.getStringSet(KEY_INCLUDED_BACKDATED_TX_IDS, emptySet())?.toSet() ?: emptySet()
 
     /** Loads the saved cash balance anchor and timestamp from `SharedPreferences` (default `$0`). */
     private fun loadCashBufferSnapshot(): CashBufferSnapshot {

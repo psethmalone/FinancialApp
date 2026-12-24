@@ -525,15 +525,50 @@ fun CashFlowCalendarCard(
                 }
             }
 
-            // Progressive Disclosure strip for Upcoming Paychecks -> Opens Bottom Sheet on Tap
+            // Collapsible Upcoming Paychecks strip -> Keeps Calendar calm, expands on tap
             if (breakdown.upcomingPayPeriods.size > 1) {
+                var showUpcomingStrip by rememberSaveable { mutableStateOf(false) }
+                val nextDateFmt = remember { DateTimeFormatter.ofPattern("MMM d", Locale.US) }
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
-                ForwardPaycheckStrip(
-                    breakdown = breakdown,
-                    safeToSpendStatus = safeToSpendStatus,
-                    currencyFormat = currencyFormat,
-                    onSelectPeriod = { selectedSchedulePeriodIdx = it }
-                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(8.dp))
+                        .clickable { showUpcomingStrip = !showUpcomingStrip }
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Upcoming ${breakdown.upcomingPayPeriods.size} Paychecks",
+                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Next ${breakdown.currentPayDate.format(nextDateFmt)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                        Icon(
+                            imageVector = if (showUpcomingStrip) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                            contentDescription = if (showUpcomingStrip) "Collapse upcoming paychecks" else "Expand upcoming paychecks",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
+                if (showUpcomingStrip) {
+                    ForwardPaycheckStrip(
+                        breakdown = breakdown,
+                        safeToSpendStatus = safeToSpendStatus,
+                        currencyFormat = currencyFormat,
+                        onSelectPeriod = { selectedSchedulePeriodIdx = it }
+                    )
+                }
             }
         }
     }

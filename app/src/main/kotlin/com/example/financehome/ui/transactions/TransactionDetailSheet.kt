@@ -491,6 +491,101 @@ fun TransactionDetailSheet(
                 )
             }
 
+            // Action-First 3-pill Quick Strip: Receipt | Work Expense | Category
+            var showCategoryQuickPicker by remember(transaction.id) { mutableStateOf(false) }
+            val hasAttachedReceipt = !transaction.receiptImageUri.isNullOrBlank() || receiptItems.isNotEmpty()
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                FilterChip(
+                    selected = hasAttachedReceipt,
+                    onClick = {
+                        if (onCreateCaptureUri != null) {
+                            launchCamera()
+                        } else if (onSavePickedUri != null) {
+                            launchGallery()
+                        }
+                    },
+                    enabled = onCreateCaptureUri != null || onSavePickedUri != null,
+                    leadingIcon = {
+                        Icon(
+                            imageVector = if (hasAttachedReceipt) Icons.Default.CheckCircle else Icons.Default.CameraAlt,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    },
+                    label = { Text(if (hasAttachedReceipt) "Receipt" else "Snap", maxLines = 1, softWrap = false) },
+                    modifier = Modifier.weight(1f)
+                )
+                if (onToggleReimbursable != null && transaction.type == TransactionType.DEBIT) {
+                    FilterChip(
+                        selected = isWorkReimbursable,
+                        onClick = { onToggleReimbursable(!isWorkReimbursable) },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = Icons.Default.FlightTakeoff,
+                                contentDescription = null,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        },
+                        label = { Text("Work", maxLines = 1, softWrap = false) },
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+                FilterChip(
+                    selected = showCategoryQuickPicker,
+                    onClick = { showCategoryQuickPicker = !showCategoryQuickPicker },
+                    leadingIcon = {
+                        Icon(
+                            imageVector = Icons.Default.Category,
+                            contentDescription = null,
+                            modifier = Modifier.size(15.dp)
+                        )
+                    },
+                    label = {
+                        Text(
+                            transaction.category.ifBlank { "Category" },
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    },
+                    modifier = Modifier.weight(1.2f)
+                )
+            }
+            AnimatedVisibility(visible = showCategoryQuickPicker) {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    items(availableCategories) { cat ->
+                        FilterChip(
+                            selected = transaction.category == cat,
+                            onClick = {
+                                onUpdateCategory(cat)
+                                showCategoryQuickPicker = false
+                            },
+                            label = { Text(cat) }
+                        )
+                    }
+                    if (onAddCustomCategory != null) {
+                        item {
+                            AssistChip(
+                                onClick = {
+                                    addCategoryFromEdit = false
+                                    showAddCategoryDialog = true
+                                },
+                                label = { Text("+ Custom") },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Default.Add,
+                                        contentDescription = "Add Custom Category",
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             if (showEditDetails && onUpdateTransaction != null) {
                 val parsedAmount = editAmountText.toDoubleOrNull()
                 val categoryOptions = remember(editCategory, transaction.isReimbursable, availableCategories) {
@@ -810,41 +905,6 @@ fun TransactionDetailSheet(
                 }
             }
 
-            HorizontalDivider()
-
-            Text(
-                text = "Change Category",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-            )
-
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(availableCategories) { cat ->
-                    FilterChip(
-                        selected = transaction.category == cat,
-                        onClick = { onUpdateCategory(cat) },
-                        label = { Text(cat) }
-                    )
-                }
-                if (onAddCustomCategory != null) {
-                    item {
-                        AssistChip(
-                            onClick = {
-                                addCategoryFromEdit = false
-                                showAddCategoryDialog = true
-                            },
-                            label = { Text("+ Custom") },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Default.Add,
-                                    contentDescription = "Add Custom Category",
-                                    modifier = Modifier.size(16.dp)
-                                )
-                            }
-                        )
-                    }
-                }
-            }
-
             if (showAddCategoryDialog && onAddCustomCategory != null) {
                 AddCustomCategoryDialog(
                     existingCategoryNames = availableCategories,
@@ -863,12 +923,33 @@ fun TransactionDetailSheet(
 
             HorizontalDivider()
 
-            Text(
-                text = "Bill / Debt Obligation Link",
-                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
-            )
+            val hasObligationLink = transaction.linkedBillId != null || transaction.linkedDebtId != null
+            var showObligationLinkSection by remember(transaction.id, hasObligationLink) {
+                mutableStateOf(hasObligationLink)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(8.dp))
+                    .clickable { showObligationLinkSection = !showObligationLinkSection }
+                    .padding(vertical = 4.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Bill / Debt Obligation Link",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                )
+                Icon(
+                    imageVector = if (showObligationLinkSection) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+                    contentDescription = if (showObligationLinkSection) "Collapse" else "Expand",
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
 
-            if (transaction.linkedBillId != null) {
+            AnimatedVisibility(visible = showObligationLinkSection) {
+                if (transaction.linkedBillId != null) {
                 val linkedBill = bills.find { it.id == transaction.linkedBillId }
                 Card(
                     shape = RoundedCornerShape(12.dp),
@@ -946,6 +1027,7 @@ fun TransactionDetailSheet(
                     Spacer(modifier = Modifier.width(8.dp))
                     Text("Tag to Bill or Debt", style = MaterialTheme.typography.labelLarge)
                 }
+            }
             }
 
             HorizontalDivider()

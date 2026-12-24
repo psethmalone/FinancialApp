@@ -245,7 +245,8 @@ fun TravelScreen(
                 .fillMaxSize()
                 .padding(innerPadding)
         ) {
-            // Top Travel Summary Strip: side-by-side (`Row`) totals for Active Extra Pay vs Pending Refunds.
+            // Top 3-stat Travel Summary Strip: Per Diem (Tax-Free) | Travel Bonus | Pending Refunds.
+            val pendingRefundTotal = summary.pendingReimbursementTotal + summary.submittedReimbursementTotal
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -258,46 +259,87 @@ fun TravelScreen(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 14.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                        .padding(horizontal = 12.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.weight(1f).padding(end = 6.dp)) {
-                        Text(
-                            text = "ACTIVE EXTRA PAY",
-                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.primary
-                        )
-                        Text(
-                            text = "+${currencyFormat.format(summary.activeExtraIncomeTotal)}",
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = ColorIncome
-                        )
-                        Text(
-                            text = "${summary.activeWeeksCount} wk • ${summary.activeDaysOutTotal} days out",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2
-                        )
-                    }
                     Column(
-                        modifier = Modifier.weight(1f).padding(start = 6.dp),
-                        horizontalAlignment = Alignment.End
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         Text(
-                            text = "PENDING REFUNDS",
+                            text = "PER DIEM",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
-                            color = MaterialTheme.colorScheme.tertiary
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
                         )
                         Text(
-                            text = currencyFormat.format(summary.pendingReimbursementTotal + summary.submittedReimbursementTotal),
-                            style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                            color = if (summary.pendingReimbursementTotal + summary.submittedReimbursementTotal > 0) ColorWarning else MaterialTheme.colorScheme.onSurface
+                            text = "+${currencyFormat.format(summary.activePerDiemIncome)}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = ColorIncome,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
-                            text = "Reimbursed: ${currencyFormat.format(summary.reimbursedTotal)}",
-                            style = MaterialTheme.typography.labelSmall,
+                            text = "Tax-Free",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            maxLines = 2
+                            maxLines = 1
+                        )
+                    }
+                    VerticalDivider(
+                        modifier = Modifier.height(34.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "BONUS",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = "+${currencyFormat.format(summary.activeBonusIncome)}",
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = ColorIncome,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "${summary.activeWeeksCount} wk • ${summary.activeDaysOutTotal}d",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
+                        )
+                    }
+                    VerticalDivider(
+                        modifier = Modifier.height(34.dp),
+                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f)
+                    )
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = "REFUNDS",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp, fontWeight = FontWeight.Bold),
+                            color = MaterialTheme.colorScheme.tertiary,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = currencyFormat.format(pendingRefundTotal),
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = if (pendingRefundTotal > 0.0) ColorWarning else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = "Pending",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 10.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1
                         )
                     }
                 }
@@ -1230,6 +1272,19 @@ private fun TravelWeekCard(
                             )
                         }
                     )
+                    if (item.clampedDaysOut < 7 && !week.isPaidOut) {
+                        AssistChip(
+                            onClick = { onAdjustDays(week, 1) },
+                            label = {
+                                Text(
+                                    "+1d",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            }
+                        )
+                    }
                 }
             }
 

@@ -1730,4 +1730,258 @@ class UiStateEventsTest {
             context.getSharedPreferences("app_update_prefs", Context.MODE_PRIVATE).edit().clear().commit()
         }
     }
+
+    @Test
+    fun balanceLedgerSync_handlesBackdatedOptInDebtToggleVerifyPaydayAndReimbursementCredit() = runBlocking {
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val debtRepo = DebtRepository(db.debtDao())
+        val billRepo = BillRepository(
+            db.billDao(),
+            db.billOccurrenceDao(),
+            db.merchantBillRuleDao(),
+            db.transactionDao(),
+            context
+        )
+        val wageRepo = WageRepository(context, db.wageDao())
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val alertRepo = SpendingAlertRepository(context)
+        val alertManager = SpendingAlertManager(
+            context, alertRepo, billRepo, db.billDao(), db.debtDao(), db.transactionDao(), wageRepo
+        )
+
+        val anchorMs = System.currentTimeMillis() - 10_000L
+        billRepo.updateCurrentCashBalance(1000.0, anchorTimestampMillis = anchorMs)
+
+        // 1. Backdated opt-in adjusts liveBalance, and reconciling clears the opt-in set.
+        val backdatedTx = Transaction(
+            id = "tx-backdated-optin",
+            amount = 50.0,
+            merchant = "Yesterday Cafe",
+            category = "Dining",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = anchorMs - 86_400_000L,
+            rawNotificationText = null,
+            notes = null,
+            isDiscretionary = true
+        )
+        txRepo.insertTransaction(backdatedTx)
+        assertEquals(1000.0, billRepo.getLiveCashBufferStateSync().liveBalance, 0.01)
+        billRepo.addBalanceIncludedTransactionId(backdatedTx.id)
+        assertEquals(950.0, billRepo.getLiveCashBufferStateSync().liveBalance, 0.01)
+        billRepo.updateCurrentCashBalance(1000.0, anchorTimestampMillis = anchorMs)
+        assertEquals(1000.0, billRepo.getLiveCashBufferStateSync().liveBalance, 0.01)
+
+        // 2. Quick-toggling a debt paid deducts from liveBalance; unmarking restores both debt & cash balance.
+        val today = LocalDate.now()
+        debtRepo.addDebt(
+            name = "Auto Loan",
+            balance = 5000.0,
+            apr = 0.05,
+            minimumPayment = 300.0,
+            type = DebtType.LOAN,
+            dueDayOfMonth = today.dayOfMonth
+        )
+        val debt = debtRepo.getAllDebts().first().first { it.name == "Auto Loan" }
+        com.example.financehome.data.repository.ObligationTransactionSyncHelper.toggleDebtPaidWithLedger(
+            debt = debt,
+            targetDate = today,
+            debtRepo = debtRepo,
+            transactionRepo = txRepo,
+            currentDate = today
+        )
+        assertEquals(700.0, billRepo.getLiveCashBufferStateSync().liveBalance, 0.01)
+        val paidDebt = debtRepo.getAllDebts().first().first { it.id == debt.id }
+        assertEquals(4700.0, paidDebt.currentBalance, 0.01)
+
+        com.example.financehome.data.repository.ObligationTransactionSyncHelper.toggleDebtPaidWithLedger(
+            debt = paidDebt,
+            targetDate = today,
+            debtRepo = debtRepo,
+            transactionRepo = txRepo,
+            currentDate = today
+        )
+        assertEquals(1000.0, billRepo.getLiveCashBufferStateSync().liveBalance, 0.01)
+        assertEquals(5000.0, debtRepo.getAllDebts().first().first { it.id == debt.id }.currentBalance, 0.01)
+
+        // 3. Reimbursing a work expense credits liveBalance exactly once (no duplicates).
+        val workTx = Transaction(
+            id = "tx-work-reimb",
+            amount = 125.0,
+            merchant = "Hilton",
+            category = "Hotel",
+            type = TransactionType.DEBIT,
+            source = TransactionSource.MANUAL,
+            timestampMillis = anchorMs + 1_000L,
+            rawNotificationText = null,
+            notes = null,
+            isDiscretionary = false,
+            isReimbursable = true,
+            reimbursementStatus = RefundableStatus.PENDING
+        )
+        txRepo.insertTransaction(workTx)
+        assertEquals(875.0, billRepo.getLiveCashBufferStateSync().liveBalance, 0.01)
+        travelRepo.setTransactionReimbursementStatus(workTx, RefundableStatus.REIMBURSED, alsoLogReimbursementCredit = true)
+        assertEquals(1000.0, billRepo.getLiveCashBufferStateSync().liveBalance, 0.01)
+        val linkedExp = db.travelDao().getRefundableByTransactionId(workTx.id)!!
+        travelRepo.updateRefundableStatus(linkedExp, RefundableStatus.REIMBURSED, alsoLogReimbursementCredit = true)
+        assertEquals(1000.0, billRepo.getLiveCashBufferStateSync().liveBalance, 0.01)
+
+        // 4. VerifyPaycheck posts a verified deposit credit and updates liveBalance.
+        billRepo.updatePaycheckConfig(
+            PaycheckConfig(
+                frequency = PayFrequency.BI_WEEKLY,
+                typicalTakeHomePay = 1600.0,
+                anchorPayDateEpochDay = today.toEpochDay(),
+                anchorWorkPeriodStartEpochDay = today.minusDays(18).toEpochDay()
+            )
+        )
+        val store = ViewModelStore()
+        val debtsVm = store.obtain(DebtsViewModel::class.java) {
+            DebtsViewModel(
+                debtRepo = debtRepo,
+                billRepo = billRepo,
+                wageRepo = wageRepo,
+                transactionRepo = txRepo,
+                spendingAlertRepo = alertRepo,
+                spendingAlertManager = alertManager,
+                unrecognizedNotificationRepo = UnrecognizedNotificationRepository(db.unrecognizedNotificationDao()),
+                travelRepo = travelRepo
+            )
+        }
+        try {
+            debtsVm.onEvent(DebtsCashFlowUiEvent.VerifyPaycheck(1850.0))
+            withTimeout(10000) {
+                txRepo.getAllTransactions().first { list ->
+                    list.any { it.merchant == "Verified Paycheck Deposit" && it.amount == 1850.0 }
+                }
+            }
+            assertEquals(2850.0, billRepo.getLiveCashBufferStateSync().liveBalance, 0.01)
+        } finally {
+            store.clear()
+        }
+    }
+
+    @Test
+    fun linkTransactionToDebt_updatesPaidStatusForLateMonthDueAndUnlinkRevertsIt() = runBlocking {
+        val txRepo = TransactionRepository(db.transactionDao(), db.categoryRuleDao())
+        val receiptRepo = ReceiptRepository(context, db.receiptDao(), db.transactionDao())
+        val billRepo = BillRepository(
+            db.billDao(),
+            db.billOccurrenceDao(),
+            db.merchantBillRuleDao(),
+            db.transactionDao(),
+            context
+        )
+        val debtRepo = DebtRepository(db.debtDao())
+        val travelRepo = TravelRepository(db.travelDao(), db.transactionDao(), context)
+        val wageRepo = WageRepository(context, db.wageDao())
+        val alertRepo = SpendingAlertRepository(context)
+        val alertManager = SpendingAlertManager(context, alertRepo, billRepo, db.billDao(), db.debtDao(), db.transactionDao(), wageRepo)
+        val unrecRepo = UnrecognizedNotificationRepository(db.unrecognizedNotificationDao())
+        val customCategoryRepo = CustomCategoryRepository(context)
+
+        val store = ViewModelStore()
+        val txVm = store.obtain(TransactionsViewModel::class.java) {
+            TransactionsViewModel(txRepo, receiptRepo, billRepo, debtRepo, travelRepo, customCategoryRepo)
+        }
+        val debtsVm = store.obtain(DebtsViewModel::class.java) {
+            DebtsViewModel(debtRepo, billRepo, wageRepo, txRepo, alertRepo, alertManager, unrecRepo, travelRepo)
+        }
+        val txCollector = launch(mainDispatcher) { txVm.uiState.collect {} }
+        val debtsCollector = launch(mainDispatcher) { debtsVm.uiState.collect {} }
+
+        try {
+            // 1. Deterministic check: Dec 24 payment linked to a 1st-of-month debt marks Dec 1 paid, then unlink reverts.
+            debtRepo.addDebt("Card Due 1st", 1500.0, 0.20, 100.0, DebtType.CREDIT_CARD, 1)
+            val debt1st = debtRepo.getAllDebts().first().first { it.name == "Card Due 1st" }
+            val dec24 = LocalDate.of(2026, 12, 24)
+            val dec24Ms = dec24.atTime(12, 0).atZone(java.time.ZoneId.systemDefault()).toInstant().toEpochMilli()
+            val dec24Tx = Transaction(
+                id = "tx-dec24-card",
+                amount = 100.0,
+                merchant = "Card Portal",
+                category = "Shopping",
+                type = TransactionType.DEBIT,
+                source = TransactionSource.MANUAL,
+                timestampMillis = dec24Ms,
+                rawNotificationText = null,
+                notes = null,
+                isDiscretionary = true
+            )
+            txRepo.insertTransaction(dec24Tx)
+
+            com.example.financehome.data.repository.ObligationTransactionSyncHelper.linkTransactionToDebt(
+                transactionId = dec24Tx.id,
+                debtId = debt1st.id,
+                amount = 100.0,
+                transactionRepo = txRepo,
+                billRepo = billRepo,
+                debtRepo = debtRepo,
+                currentDate = dec24
+            )
+            val afterDec24Link = debtRepo.getAllDebts().first().first { it.id == debt1st.id }
+            assertEquals(1400.0, afterDec24Link.currentBalance, 0.01)
+            assertEquals(LocalDate.of(2026, 12, 1).toEpochDay(), afterDec24Link.lastSettledDateEpochDay)
+            assertTrue(
+                com.example.financehome.domain.ObligationInsightsCalculator.evaluateDebtStatus(
+                    debt = afterDec24Link,
+                    priorityRankMap = emptyMap(),
+                    nextPaydayBoundary = LocalDate.of(2027, 1, 8),
+                    currentDate = dec24
+                ).isPaidThisCycle
+            )
+
+            com.example.financehome.data.repository.ObligationTransactionSyncHelper.unlinkTransactionObligation(
+                transactionId = dec24Tx.id,
+                transactionRepo = txRepo,
+                billRepo = billRepo,
+                debtRepo = debtRepo,
+                currentDate = dec24
+            )
+            val afterDec24Unlink = debtRepo.getAllDebts().first().first { it.id == debt1st.id }
+            assertEquals(1500.0, afterDec24Unlink.currentBalance, 0.01)
+            assertFalse(
+                com.example.financehome.domain.ObligationInsightsCalculator.evaluateDebtStatus(
+                    debt = afterDec24Unlink,
+                    priorityRankMap = emptyMap(),
+                    nextPaydayBoundary = LocalDate.of(2027, 1, 8),
+                    currentDate = dec24
+                ).isPaidThisCycle
+            )
+
+            // 2. End-to-end ViewModel flow: LinkTransactionToDebt updates DebtsViewModel debtStatuses.isPaidThisCycle
+            //    and UnlinkTransactionObligation restores balance and flips isPaidThisCycle back to false.
+            val bankTx = txRepo.addManualTransaction(
+                amount = 100.0,
+                merchant = "Card Portal Live",
+                category = "Shopping",
+                type = TransactionType.DEBIT,
+                isDiscretionary = true
+            )
+            txVm.onEvent(TransactionsUiEvent.LinkTransactionToDebt(bankTx.id, debt1st.id, 100.0))
+            val linkedState = withTimeout(20000) {
+                debtsVm.uiState.first { state ->
+                    val status = state.debtStatuses.firstOrNull { it.debt.id == debt1st.id }
+                    status != null && status.isPaidThisCycle && status.debt.currentBalance == 1400.0
+                }
+            }
+            assertTrue(linkedState.debtStatuses.first { it.debt.id == debt1st.id }.isPaidThisCycle)
+            assertEquals(1400.0, linkedState.debtStatuses.first { it.debt.id == debt1st.id }.debt.currentBalance, 0.01)
+
+            txVm.onEvent(TransactionsUiEvent.UnlinkTransactionObligation(bankTx.id))
+            val unlinkedState = withTimeout(20000) {
+                debtsVm.uiState.first { state ->
+                    val status = state.debtStatuses.firstOrNull { it.debt.id == debt1st.id }
+                    status != null && !status.isPaidThisCycle && status.debt.currentBalance == 1500.0
+                }
+            }
+            assertFalse(unlinkedState.debtStatuses.first { it.debt.id == debt1st.id }.isPaidThisCycle)
+            assertEquals(1500.0, unlinkedState.debtStatuses.first { it.debt.id == debt1st.id }.debt.currentBalance, 0.01)
+        } finally {
+            txCollector.cancel()
+            debtsCollector.cancel()
+            store.clear()
+        }
+    }
 }

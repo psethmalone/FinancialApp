@@ -803,12 +803,18 @@ class TravelRepository @Inject constructor(
         return targets.size
     }
 
-    /** Inserts a positive `CREDIT` transaction representing an employer reimbursement payout. */
+    /** Inserts a positive `CREDIT` transaction representing an employer reimbursement payout (deduplicated per expense). */
     private suspend fun insertReimbursementCredit(
         expense: RefundableExpenseEntity,
         reimbursedAmount: Double,
         nowMillis: Long
     ) {
+        val alreadyCredited = transactionDao.getAllTransactions().first().any { tx ->
+            tx.type == TransactionType.CREDIT &&
+                tx.linkedTravelExpenseId == expense.id
+        }
+        if (alreadyCredited) return
+
         transactionDao.insertTransaction(
             Transaction(
                 id = UUID.randomUUID().toString(),

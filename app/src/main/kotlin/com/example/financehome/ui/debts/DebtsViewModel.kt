@@ -602,8 +602,15 @@ class DebtsViewModel @Inject constructor(
             }
             is DebtsCashFlowUiEvent.UpdateDebt -> viewModelScope.launch { debtRepo.updateDebt(event.debt) }
             is DebtsCashFlowUiEvent.DeleteDebt -> viewModelScope.launch { debtRepo.deleteDebt(event.debt) }
-            // Quick-toggle marks/unmarks the cycle status via DebtRepository without changing balance or creating a transaction.
-            is DebtsCashFlowUiEvent.ToggleDebtPaid -> viewModelScope.launch { debtRepo.toggleDebtPaid(event.debt, event.targetDate) }
+            // Quick-toggle marks/unmarks the cycle status AND syncs a linked ledger debit so Bank Balance stays accurate.
+            is DebtsCashFlowUiEvent.ToggleDebtPaid -> viewModelScope.launch {
+                com.example.financehome.data.repository.ObligationTransactionSyncHelper.toggleDebtPaidWithLedger(
+                    debt = event.debt,
+                    targetDate = event.targetDate,
+                    debtRepo = debtRepo,
+                    transactionRepo = transactionRepo
+                )
+            }
             is DebtsCashFlowUiEvent.EditDebt -> editDebtInternal(event)
             is DebtsCashFlowUiEvent.PayDebt -> payDebtInternal(event.debt, event.paymentAmount, event.targetDate, event.feeAmount)
             is DebtsCashFlowUiEvent.AddBill -> viewModelScope.launch {
@@ -729,8 +736,53 @@ class DebtsViewModel @Inject constructor(
             DebtsCashFlowUiEvent.ResetActiveShift -> viewModelScope.launch {
                 wageRepo.resetActiveShift()
             }
-            is DebtsCashFlowUiEvent.VerifyPaycheck -> {
+            is DebtsCashFlowUiEvent.VerifyPaycheck -> viewModelScope.launch {
                 wageRepo.verifyPaycheck(event.actualAmount)
+                if (event.actualAmount > 0.01) {
+                    val pConfig = billRepo.paycheckConfig.value
+                    val anchorPayDate = LocalDate.ofEpochDay(pConfig.anchorPayDateEpochDay)
+                    val payDate = com.example.financehome.domain.DateRangeHelper
+                        .getPayPeriodRange(anchorPayDate, pConfig.frequency, LocalDate.now())
+                        .startDate
+                    val zone = java.time.ZoneId.systemDefault()
+                    val windowStartMs = payDate.minusDays(3).atStartOfDay(zone).toInstant().toEpochMilli()
+                    val windowEndMs = payDate.plusDays(4).atStartOfDay(zone).toInstant().toEpochMilli() - 1L
+                    val nearbyTxs = transactionRepo.getTransactionsByDateRange(windowStartMs, windowEndMs).firstOrNull().orEmpty()
+
+                    // Remove any auto-payday or previous verified placeholder in the payday window so we never double-count.
+                    val placeholders = nearbyTxs.filter { existing ->
+                        existing.id.startsWith(com.example.financehome.data.repository.PaydayDepositSyncHelper.AUTO_PAYDAY_TX_PREFIX) ||
+                            existing.notes?.contains(com.example.financehome.data.repository.PaydayDepositSyncHelper.PAYDAY_EPOCH_NOTE_TAG) == true
+                    }
+                    placeholders.forEach { transactionRepo.deleteTransaction(it) }
+
+                    val hasMatchingBankDeposit = nearbyTxs.any { existing ->
+                        existing !in placeholders &&
+                            existing.type == TransactionType.CREDIT &&
+                            kotlin.math.abs(existing.amount - event.actualAmount) <= 1.0 &&
+                            (existing.source == TransactionSource.NOTIFICATION || existing.category.equals("Income", ignoreCase = true))
+                    }
+                    if (!hasMatchingBankDeposit) {
+                        val anchorMs = billRepo.cashBufferState.value.anchorTimestampMillis
+                        val depositTs = maxOf(System.currentTimeMillis(), anchorMs + 1_000L)
+                        transactionRepo.insertTransaction(
+                            Transaction(
+                                id = com.example.financehome.data.repository.PaydayDepositSyncHelper.autoPaydayTxId(payDate),
+                                amount = event.actualAmount,
+                                merchant = "Verified Paycheck Deposit",
+                                category = "Income",
+                                type = TransactionType.CREDIT,
+                                source = TransactionSource.MANUAL,
+                                timestampMillis = depositTs,
+                                rawNotificationText = null,
+                                notes = "Verified payday deposit (${com.example.financehome.data.repository.PaydayDepositSyncHelper.PAYDAY_EPOCH_NOTE_TAG}${payDate.toEpochDay()})",
+                                isDiscretionary = false,
+                                isSynced = false,
+                                noReceiptNeeded = true
+                            )
+                        )
+                    }
+                }
             }
             DebtsCashFlowUiEvent.ResetPayPeriodHours -> wageRepo.resetForNextPayPeriod()
             is DebtsCashFlowUiEvent.SetCycleFilterMode -> {

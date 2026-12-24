@@ -779,7 +779,12 @@ class DashboardViewModel @Inject constructor(
                 )
             }
             is DashboardUiEvent.ToggleDebtPaid -> viewModelScope.launch {
-                debtRepo.toggleDebtPaid(event.debt, event.targetDate)
+                com.example.financehome.data.repository.ObligationTransactionSyncHelper.toggleDebtPaidWithLedger(
+                    debt = event.debt,
+                    targetDate = event.targetDate,
+                    debtRepo = debtRepo,
+                    transactionRepo = transactionRepo
+                )
             }
             is DashboardUiEvent.PayDebt -> viewModelScope.launch {
                 val cleanAmt = event.paymentAmount.coerceAtLeast(0.0)
@@ -888,7 +893,11 @@ class DashboardViewModel @Inject constructor(
                 travelRepo.syncTransactionReimbursableFlag(event.transaction, event.isReimbursable)
             }
             is DashboardUiEvent.SetReimbursementStatus -> viewModelScope.launch {
-                travelRepo.setTransactionReimbursementStatus(event.transaction, event.newStatus)
+                travelRepo.setTransactionReimbursementStatus(
+                    transaction = event.transaction,
+                    newStatus = event.newStatus,
+                    alsoLogReimbursementCredit = (event.newStatus == com.example.financehome.domain.RefundableStatus.REIMBURSED)
+                )
             }
             is DashboardUiEvent.UpdateTransactionTravelMetadata -> viewModelScope.launch {
                 travelRepo.updateTransactionTravelMetadata(

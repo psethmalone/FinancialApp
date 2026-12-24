@@ -218,101 +218,91 @@ fun UnifiedMonthlyHeroCard(
                 outlook.safeToSpendAlertLevel == SafeToSpendAlertLevel.LOW_WARNING -> ColorWarning
                 else -> ColorIncome
             }
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(
-                    text = if (outlook.monthOffset == 0) {
-                        "Buffer per Paycheck"
-                    } else {
-                        "Est. Buffer / Paycheck • ${outlook.selectedYearMonth.format(DateTimeFormatter.ofPattern("MMM yyyy", Locale.US))}"
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                )
-
-                Text(
-                    text = currencyFormat.format(primaryBufferValue),
-                    style = MaterialTheme.typography.headlineLarge.copy(
-                        fontWeight = FontWeight.ExtraBold,
-                        fontFeatureSettings = "tnum",
-                        color = primaryBufferColor
-                    ),
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
-                )
-
-                if (outlook.monthOffset == 0) {
+            // Focus Hero Row: Safe-to-Spend (left) + clickable Bank Balance pill (right)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Column(
+                    modifier = Modifier.weight(1f).padding(end = 10.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
                     Text(
-                        text = "Base ${compactHeroFmt.format(outlook.basePaycheckBuffer)}/check • ${outlook.daysUntilPay}d until payday",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = if (outlook.monthOffset == 0) {
+                            "Safe-to-Spend"
+                        } else {
+                            "Est. Buffer / Check"
+                        },
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Text(
+                        text = currencyFormat.format(primaryBufferValue),
+                        style = MaterialTheme.typography.headlineLarge.copy(
+                            fontWeight = FontWeight.ExtraBold,
+                            fontFeatureSettings = "tnum",
+                            color = primaryBufferColor
+                        ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-
-                // Active Balance (Income - Obligations - Spending) left + End-of-Month Buffer pill right
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .clip(RoundedCornerShape(8.dp))
-                            .clickable {
-                                if (outlook.monthOffset == 0) onReconcileCashBalance() else onNavigateToCashFlow()
-                            }
-                            .padding(vertical = 2.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.AccountBalanceWallet,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp)
-                        )
-                        val bufferLabel = if (outlook.monthOffset == 0) "Balance" else "Prior Rollover"
+                    if (outlook.monthOffset == 0) {
                         Text(
-                            text = "$bufferLabel: ${currencyFormat.format(outlook.currentAvailableBalance)}",
-                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                            text = "${outlook.daysUntilPay}d to payday • Base ${compactHeroFmt.format(outlook.basePaycheckBuffer)}",
+                            style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
-                        if (outlook.monthOffset == 0) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Edit balance",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(13.dp)
-                            )
-                        }
                     }
+                }
 
-                    Spacer(modifier = Modifier.width(8.dp))
-
-                    Surface(
-                        color = if (outlook.projectedEndOfMonthBalance >= 0.0) {
-                            MaterialTheme.colorScheme.surface.copy(alpha = 0.85f)
-                        } else {
-                            ColorExpense.copy(alpha = 0.14f)
-                        },
-                        shape = RoundedCornerShape(10.dp),
-                        modifier = Modifier
-                            .clip(RoundedCornerShape(10.dp))
-                            .clickable { showScheduleSheet = true }
+                // Tappable Bank Balance card — opens the Balance Breakdown & Reconcile sheet.
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surface.copy(alpha = 0.9f),
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .clickable {
+                            if (outlook.monthOffset == 0) onReconcileCashBalance() else onNavigateToCashFlow()
+                        }
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalAlignment = Alignment.End,
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = if (outlook.monthOffset == 0) "Balance" else "Rollover",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            if (outlook.monthOffset == 0) {
+                                Icon(
+                                    imageVector = Icons.Default.Edit,
+                                    contentDescription = "Balance ledger & reconcile",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(12.dp)
+                                )
+                            }
+                        }
                         Text(
-                            text = "End Mo: ${compactHeroFmt.format(outlook.projectedEndOfMonthBalance)}",
-                            style = MaterialTheme.typography.labelSmall.copy(
+                            text = currencyFormat.format(outlook.currentAvailableBalance),
+                            style = MaterialTheme.typography.titleMedium.copy(
                                 fontWeight = FontWeight.Bold,
                                 fontFeatureSettings = "tnum"
                             ),
-                            color = if (outlook.projectedEndOfMonthBalance >= 0.0) ColorIncome else ColorExpense,
-                            maxLines = 1,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            color = if (outlook.currentAvailableBalance >= 0.0) {
+                                MaterialTheme.colorScheme.onSurface
+                            } else {
+                                ColorExpense
+                            },
+                            maxLines = 1
                         )
                     }
                 }
@@ -636,83 +626,6 @@ private fun MonthlySummaryMetricsRow(
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            // Optional highlight banner when the month includes travel per diem, bonuses, or refunds.
-            if (travelExtraTotal > 0.01 || refundsTotal > 0.01) {
-                val parts = buildList {
-                    if (outlook.estimatedPerDiemIncome > 0.01) {
-                        add("${compactFormat.format(outlook.estimatedPerDiemIncome)} per diem")
-                    }
-                    if (outlook.estimatedTravelBonusIncome > 0.01) {
-                        add("${compactFormat.format(outlook.estimatedTravelBonusIncome)} bonus")
-                    }
-                    if (refundsTotal > 0.01) {
-                        add("${compactFormat.format(refundsTotal)} refunds")
-                    }
-                }
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(ColorIncome.copy(alpha = 0.09f))
-                        .clickable(onClick = onOpenBreakdown)
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Inc. ${parts.joinToString(" • ")}",
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontWeight = FontWeight.Medium,
-                            fontFeatureSettings = "tnum"
-                        ),
-                        color = ColorIncome,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f)
-                    )
-                    Text(
-                        text = "Details ›",
-                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                }
-            }
-
-            // Settlement progress bar showing how much of this month's bills & debt minimums are paid.
-            if (totalObligations > 0.0) {
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = "Bills & Debt Settled",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                        val pctSettled = (settlementProgress * 100f).toInt()
-                        Text(
-                            text = "${compactFormat.format(settledObligations)} / ${compactFormat.format(totalObligations)} ($pctSettled%)",
-                            style = MaterialTheme.typography.labelSmall.copy(
-                                fontWeight = FontWeight.SemiBold,
-                                fontFeatureSettings = "tnum"
-                            ),
-                            color = if (settlementProgress >= 1f) ColorIncome else MaterialTheme.colorScheme.onSurface
-                        )
-                    }
-                    LinearProgressIndicator(
-                        progress = { settlementProgress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(5.dp)
-                            .clip(RoundedCornerShape(3.dp)),
-                        color = if (settlementProgress >= 1f) ColorIncome else MaterialTheme.colorScheme.primary,
-                        trackColor = MaterialTheme.colorScheme.surfaceVariant
                     )
                 }
             }

@@ -954,6 +954,7 @@ fun formatTimestamp(millis: Long): String {
  * anchor for the Live Cash Buffer. Shows the last reconciled amount and post-anchor income/spending
  * so you can verify why the live buffer differs before saving.
  */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ReconcileCashBalanceDialog(
     currentBalance: Double,
@@ -961,81 +962,197 @@ fun ReconcileCashBalanceDialog(
     onDismiss: () -> Unit,
     onSave: (Double) -> Unit
 ) {
-    // Keeps whatever digits the user types in the text field while the dialog is open.
+    // Keeps whatever digits the user types in the text field while the sheet is open.
     var balanceText by remember { mutableStateOf(if (currentBalance == 0.0) "" else "%.2f".format(Locale.US, currentBalance)) }
     val currencyFormat = remember { NumberFormat.getCurrencyInstance(Locale.US) }
+    val timestampFmt = remember { java.time.format.DateTimeFormatter.ofPattern("MMM d, h:mm a", Locale.US) }
+    val shortDateFmt = remember { java.time.format.DateTimeFormatter.ofPattern("MMM d", Locale.US) }
+    val zoneId = remember { ZoneId.systemDefault() }
+    val recentChanges = remember(bufferState?.postAnchorTransactions) {
+        bufferState?.postAnchorTransactions?.take(25).orEmpty()
+    }
 
-    AlertDialog(
+    ModalBottomSheet(
         onDismissRequest = onDismiss,
-        title = {
-            Text(
-                text = "Reconcile Cash Balance",
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
-            )
-        },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp)
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp)
+                .padding(bottom = 28.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            // Header: Live Bank Balance + last reconcile timestamp
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Your buffer automatically decreases as you spend money and increases when you receive income or refunds. Enter your actual checking balance below to set a fresh baseline.",
-                    style = MaterialTheme.typography.bodyMedium,
+                    text = "Bank Balance & Ledger",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold)
+                )
+                Text(
+                    text = currencyFormat.format(currentBalance),
+                    style = MaterialTheme.typography.headlineMedium.copy(
+                        fontWeight = FontWeight.ExtraBold,
+                        fontFeatureSettings = "tnum"
+                    ),
+                    color = if (currentBalance >= 0.0) MaterialTheme.colorScheme.onSurface else ColorExpense
+                )
+                Text(
+                    text = if (bufferState != null && bufferState.anchorTimestampMillis > 0L) {
+                        val whenStr = Instant.ofEpochMilli(bufferState.anchorTimestampMillis)
+                            .atZone(zoneId)
+                            .format(timestampFmt)
+                        "Last reconciled ${currencyFormat.format(bufferState.anchorBalance)} on $whenStr"
+                    } else {
+                        "Not reconciled yet — enter your current checking balance below."
+                    },
+                    style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
-                if (bufferState != null && bufferState.anchorTimestampMillis > 0L) {
-                    Surface(
-                        shape = RoundedCornerShape(10.dp),
-                        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
-                        modifier = Modifier.fillMaxWidth()
+            }
+
+            // 3-line summary card since last reconcile
+            if (bufferState != null && bufferState.anchorTimestampMillis > 0L) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(
-                            modifier = Modifier.padding(10.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
+                            Text("Deposits & Credits", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                text = "Last Reconciled: ${currencyFormat.format(bufferState.anchorBalance)}",
-                                style = MaterialTheme.typography.labelSmall
+                                "+${currencyFormat.format(bufferState.postAnchorIncome)}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                                color = ColorIncome
                             )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Bills & Debts Paid", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                text = "Income: +${currencyFormat.format(bufferState.postAnchorIncome)}",
-                                style = MaterialTheme.typography.labelSmall
+                                "-${currencyFormat.format(bufferState.postAnchorObligations)}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurface
                             )
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text("Everyday Spending", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                             Text(
-                                text = "Bills/Debts: -${currencyFormat.format(bufferState.postAnchorObligations)} • Spend: -${currencyFormat.format(bufferState.postAnchorDiscretionarySpending)}",
-                                style = MaterialTheme.typography.labelSmall
-                            )
-                            Text(
-                                text = "Live Buffer: ${currencyFormat.format(bufferState.liveBalance)}",
-                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.primary
+                                "-${currencyFormat.format(bufferState.postAnchorDiscretionarySpending)}",
+                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold, fontFeatureSettings = "tnum"),
+                                color = MaterialTheme.colorScheme.onSurface
                             )
                         }
                     }
                 }
-                OutlinedTextField(
-                    value = balanceText,
-                    onValueChange = { balanceText = it },
-                    label = { Text("Available Cash Balance") },
-                    placeholder = { Text("0.00") },
-                    prefix = { Text("$") },
-                    singleLine = true,
-                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
-                    modifier = Modifier.fillMaxWidth()
+
+                // Itemized ledger of transactions affecting Live Balance since anchor
+                Text(
+                    text = "Changes Since Reconcile (${bufferState.postAnchorTransactions.size})",
+                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
                 )
-            }
-        },
-        confirmButton = {
-            Button(
-                onClick = {
-                    val parsed = balanceText.toDoubleOrNull() ?: 0.0
-                    onSave(parsed)
+                if (recentChanges.isEmpty()) {
+                    Text(
+                        text = "No balance changes since last reconcile.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 4.dp)
+                    )
+                } else {
+                    androidx.compose.foundation.lazy.LazyColumn(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(max = 180.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        items(recentChanges, key = { it.id }) { tx ->
+                            val isCredit = tx.type == TransactionType.CREDIT
+                            val dateStr = Instant.ofEpochMilli(tx.timestampMillis)
+                                .atZone(zoneId)
+                                .format(shortDateFmt)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.35f))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                    Text(
+                                        text = tx.merchant,
+                                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "$dateStr • ${tx.category}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                Text(
+                                    text = if (isCredit) "+${currencyFormat.format(tx.amount)}" else "-${currencyFormat.format(tx.amount)}",
+                                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Bold, fontFeatureSettings = "tnum"),
+                                    color = if (isCredit) ColorIncome else MaterialTheme.colorScheme.onSurface
+                                )
+                            }
+                        }
+                    }
                 }
-            ) {
-                Text("Save Balance")
             }
-        },
-        dismissButton = {
-            TextButton(onClick = onDismiss) {
-                Text("Cancel")
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+
+            // Bottom reconcile input + 1-tap save button
+            OutlinedTextField(
+                value = balanceText,
+                onValueChange = { balanceText = it },
+                label = { Text("Actual Checking Balance") },
+                placeholder = { Text("0.00") },
+                prefix = { Text("$") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                shape = RoundedCornerShape(12.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Text("Close")
+                }
+                Button(
+                    onClick = {
+                        val parsed = balanceText.toDoubleOrNull() ?: 0.0
+                        onSave(parsed)
+                    },
+                    shape = RoundedCornerShape(12.dp),
+                    modifier = Modifier.weight(1.6f)
+                ) {
+                    Text("Reconcile Balance")
+                }
             }
         }
-    )
+    }
 }

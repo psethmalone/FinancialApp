@@ -59,6 +59,7 @@ import com.example.financehome.data.model.TransactionSource
 import com.example.financehome.data.model.TransactionType
 import com.example.financehome.data.repository.NotificationFilterRepository
 import com.example.financehome.data.repository.NotificationLogRepository
+import com.example.financehome.data.repository.ObligationTransactionSyncHelper
 import com.example.financehome.data.repository.PaydayDepositSyncHelper
 import com.example.financehome.domain.AutoCategorizer
 import com.example.financehome.domain.isPayrollOrIncomeDeposit
@@ -579,33 +580,38 @@ class FinanceNotificationListenerService : NotificationListenerService() {
                     }
                 }
             } else {
-                // Rule points to a Debt (like a credit card or loan payment): reduce its balance
+                // Rule points to a Debt (like a credit card or loan payment): reduce its balance and settle target cycle
                 val debt = debtRepo?.getDebtById(matchedRule.billId) ?: db.debtDao().getDebtById(matchedRule.billId)
                 if (debt != null) {
-                    // Check last month, this month, and next month to find the closest due date
-                    val candidateMonths = listOf(
-                        YearMonth.from(txDate).minusMonths(1),
-                        YearMonth.from(txDate),
-                        YearMonth.from(txDate).plusMonths(1)
-                    )
-                    val nearestDue = candidateMonths.map { ym ->
-                        ym.atDay(minOf(debt.dueDayOfMonth, ym.lengthOfMonth()))
-                    }.minByOrNull { abs(ChronoUnit.DAYS.between(txDate, it)) } ?: txDate
-                    val isWithin10Days = abs(ChronoUnit.DAYS.between(txDate, nearestDue)) <= 10
-                    if (debtRepo != null && isWithin10Days) {
-                        debtRepo.payDebt(debt.id, parsed.amount, targetDate = nearestDue, currentDate = txDate)
-                    } else if (debtRepo != null) {
-                        debtRepo.payDebt(debt.id, parsed.amount, currentDate = txDate)
+                    val targetDue = ObligationTransactionSyncHelper.resolveDebtTargetDueDate(debt, txDate, txDate)
+                    if (debtRepo != null) {
+                        debtRepo.payDebt(debt.id, parsed.amount, targetDate = targetDue, currentDate = txDate)
                     } else {
-                        // Direct DAO fallback to reduce debt balance and advance due date if within 10 days
+                        // Direct DAO fallback mirroring DebtRepository.payDebt
                         val newBalance = maxOf(0.0, debt.currentBalance - parsed.amount)
-                        val advancedDue = if (isWithin10Days) debt.advanceDueDate(nearestDue) else LocalDate.ofEpochDay(debt.nextDueDateEpochDay)
-                        val isPaidThisMonth = (nearestDue.year == txDate.year && nearestDue.monthValue == txDate.monthValue) || debt.isPaidThisMonth
+                        val existingLastSettled = debt.lastSettledDateEpochDay?.let { LocalDate.ofEpochDay(it) }
+                        val updatedLastSettled = if (existingLastSettled != null && existingLastSettled.isAfter(targetDue)) {
+                            existingLastSettled
+                        } else {
+                            targetDue
+                        }
+                        val currentNextDue = debt.getEffectiveNextDueDate(txDate)
+                        val advancedFromSettled = debt.advanceDueDate(updatedLastSettled)
+                        val updatedNextDue = if (debt.nextDueDateEpochDay <= 0L) {
+                            advancedFromSettled
+                        } else {
+                            maxOf(currentNextDue, advancedFromSettled)
+                        }
+                        val safeDay = debt.dueDayOfMonth.coerceIn(1, 31)
+                        val thisMonthDue = txDate.withDayOfMonth(minOf(safeDay, txDate.lengthOfMonth()))
+                        val isPaidThisMonth = (targetDue == thisMonthDue) ||
+                            (updatedLastSettled == thisMonthDue) ||
+                            (debt.isPaidThisMonth && updatedLastSettled.isAfter(thisMonthDue))
                         db.debtDao().updateDebt(
                             debt.copy(
                                 currentBalance = newBalance,
-                                nextDueDateEpochDay = if (isWithin10Days) advancedDue.toEpochDay() else debt.nextDueDateEpochDay,
-                                lastSettledDateEpochDay = if (isWithin10Days) nearestDue.toEpochDay() else debt.lastSettledDateEpochDay,
+                                nextDueDateEpochDay = updatedNextDue.toEpochDay(),
+                                lastSettledDateEpochDay = updatedLastSettled.toEpochDay(),
                                 isPaidThisMonth = isPaidThisMonth,
                                 lastPaidTimestampMillis = System.currentTimeMillis()
                             )

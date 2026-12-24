@@ -187,22 +187,34 @@ class DebtRepository @Inject constructor(
         val debt = debtDao.getDebtById(debtId) ?: return
         // Never let a payment push the remaining balance below zero.
         val newBalance = maxOf(0.0, debt.currentBalance - amount)
-        val currentNextDue = debt.getEffectiveNextDueDate(currentDate)
-        val dueToSettle = targetDate ?: currentNextDue
-        val advancedDue = if (debt.nextDueDateEpochDay <= 0L || !dueToSettle.isAfter(currentNextDue)) {
-            debt.advanceDueDate(dueToSettle)
+        val safeDay = debt.dueDayOfMonth.coerceIn(1, 31)
+        val rawDueToSettle = targetDate
+            ?: ObligationTransactionSyncHelper.resolveDebtTargetDueDate(debt, currentDate, currentDate)
+        val dueToSettle = rawDueToSettle.withDayOfMonth(minOf(safeDay, rawDueToSettle.lengthOfMonth()))
+        val existingLastSettled = debt.lastSettledDateEpochDay?.let { java.time.LocalDate.ofEpochDay(it) }
+        val updatedLastSettled = if (existingLastSettled != null && existingLastSettled.isAfter(dueToSettle)) {
+            existingLastSettled
         } else {
-            currentNextDue
+            dueToSettle
         }
-        val isPaidThisMonth = (dueToSettle.year == currentDate.year && dueToSettle.monthValue == currentDate.monthValue) ||
-            debt.isPaidThisMonth
+        val currentNextDue = debt.getEffectiveNextDueDate(currentDate)
+        val advancedFromSettled = debt.advanceDueDate(updatedLastSettled)
+        val updatedNextDue = if (debt.nextDueDateEpochDay <= 0L) {
+            advancedFromSettled
+        } else {
+            maxOf(currentNextDue, advancedFromSettled)
+        }
+        val thisMonthDue = currentDate.withDayOfMonth(minOf(safeDay, currentDate.lengthOfMonth()))
+        val isPaidThisMonth = (dueToSettle == thisMonthDue) ||
+            (updatedLastSettled == thisMonthDue) ||
+            (debt.isPaidThisMonth && updatedLastSettled.isAfter(thisMonthDue))
         val timestamp = System.currentTimeMillis()
 
         debtDao.updateDebt(
             debt.copy(
                 currentBalance = newBalance,
-                nextDueDateEpochDay = advancedDue.toEpochDay(),
-                lastSettledDateEpochDay = dueToSettle.toEpochDay(),
+                nextDueDateEpochDay = updatedNextDue.toEpochDay(),
+                lastSettledDateEpochDay = updatedLastSettled.toEpochDay(),
                 isPaidThisMonth = isPaidThisMonth,
                 lastPaidTimestampMillis = timestamp
             )
@@ -235,9 +247,18 @@ class DebtRepository @Inject constructor(
             debt.currentBalance + maxOf(0.0, amount)
         }
         val zone = java.time.ZoneId.systemDefault()
+        val safeDay = debt.dueDayOfMonth.coerceIn(1, 31)
         val revertedDate = java.time.Instant.ofEpochMilli(revertedTimestampMillis).atZone(zone).toLocalDate()
+        val revertedMonthDue = revertedDate.withDayOfMonth(minOf(safeDay, revertedDate.lengthOfMonth()))
         // Ask ObligationTransactionSyncHelper which due date this reverted transaction originally settled.
-        val revertedNearestDue = ObligationTransactionSyncHelper.findNearestDueDate(revertedDate, debt.dueDayOfMonth)
+        val revertedNearestDue = ObligationTransactionSyncHelper.findNearestDueDate(revertedDate, safeDay)
+
+        val lastSettledDate = debt.lastSettledDateEpochDay?.let { java.time.LocalDate.ofEpochDay(it) }
+        val revertedDue = when (lastSettledDate) {
+            revertedMonthDue -> revertedMonthDue
+            revertedNearestDue -> revertedNearestDue
+            else -> revertedMonthDue
+        }
 
         val remainingLatestDate = remainingOthers.maxOfOrNull { it.timestampMillis }?.let { ms ->
             java.time.Instant.ofEpochMilli(ms).atZone(zone).toLocalDate()
@@ -245,12 +266,13 @@ class DebtRepository @Inject constructor(
         // Check whether a second linked payment already covers that same due cycle.
         val stillPaidSameDue = remainingOthers.any { other ->
             val d = java.time.Instant.ofEpochMilli(other.timestampMillis).atZone(zone).toLocalDate()
-            ObligationTransactionSyncHelper.findNearestDueDate(d, debt.dueDayOfMonth) == revertedNearestDue
+            val otherMonthDue = d.withDayOfMonth(minOf(safeDay, d.lengthOfMonth()))
+            otherMonthDue == revertedDue ||
+                ObligationTransactionSyncHelper.findNearestDueDate(d, safeDay) == revertedDue
         }
 
-        val lastSettledDate = debt.lastSettledDateEpochDay?.let { java.time.LocalDate.ofEpochDay(it) }
         val nextDueDate = debt.getEffectiveNextDueDate(currentDate)
-        val thisMonthDue = currentDate.withDayOfMonth(minOf(debt.dueDayOfMonth.coerceIn(1, 31), currentDate.lengthOfMonth()))
+        val thisMonthDue = currentDate.withDayOfMonth(minOf(safeDay, currentDate.lengthOfMonth()))
 
         val updatedLastSettled: Long?
         val updatedNextDue: Long
@@ -258,15 +280,15 @@ class DebtRepository @Inject constructor(
         val updatedTimestamp: Long?
 
         // Choose the right due-date rollback depending on whether another payment still settles this cycle.
-        if (!stillPaidSameDue && lastSettledDate != null && lastSettledDate == revertedNearestDue) {
+        if (!stillPaidSameDue && lastSettledDate != null && lastSettledDate == revertedDue) {
             val fallbackSettled = remainingLatestDate?.let {
-                ObligationTransactionSyncHelper.findNearestDueDate(it, debt.dueDayOfMonth)
+                it.withDayOfMonth(minOf(safeDay, it.lengthOfMonth()))
             }
             updatedLastSettled = fallbackSettled?.toEpochDay()
-            updatedNextDue = minOf(revertedNearestDue, nextDueDate).toEpochDay()
+            updatedNextDue = minOf(revertedDue, nextDueDate).toEpochDay()
             updatedIsPaidThisMonth = fallbackSettled == thisMonthDue
             updatedTimestamp = remainingOthers.maxOfOrNull { it.timestampMillis }
-        } else if (!stillPaidSameDue && lastSettledDate == null && debt.isPaidThisMonth && revertedNearestDue == thisMonthDue) {
+        } else if (!stillPaidSameDue && lastSettledDate == null && debt.isPaidThisMonth && revertedDue == thisMonthDue) {
             updatedLastSettled = null
             updatedNextDue = debt.nextDueDateEpochDay
             updatedIsPaidThisMonth = false

@@ -189,8 +189,8 @@ object ObligationTransactionSyncHelper {
                 )
             }
             if (debt != null) {
-                val nearestDue = findNearestDueDate(txDate, debt.dueDayOfMonth)
-                debtRepo.payDebt(debtId, principalAmount, targetDate = nearestDue, currentDate = txDate)
+                val targetDue = resolveDebtTargetDueDate(debt, txDate, currentDate)
+                debtRepo.payDebt(debtId, principalAmount, targetDate = targetDue, currentDate = currentDate)
             } else {
                 debtRepo.payDebt(debtId, principalAmount, currentDate = currentDate)
             }
@@ -275,6 +275,75 @@ object ObligationTransactionSyncHelper {
      *   restores the active Balance, while leaving real bank notification transactions intact.
      */
     private const val QUICK_MARK_NOTE = "Quick-marked paid"
+    private const val QUICK_MARK_DEBT_NOTE = "Quick-marked debt paid"
+
+    /**
+     * Toggles a debt's paid state for [targetDate] while keeping live Bank Balance in sync:
+     * - Marking PAID reduces the debt balance via `debtRepo.payDebt` and inserts a linked
+     *   `MANUAL` `DEBIT` transaction so Bank Balance deducts the minimum payment.
+     * - Unmarking PAID removes a quick-marked manual transaction (`notes == QUICK_MARK_DEBT_NOTE`)
+     *   and reverts the debt balance/cycle cleanly, or falls back to `debtRepo.toggleDebtPaid`.
+     */
+    suspend fun toggleDebtPaidWithLedger(
+        debt: com.example.financehome.data.model.Debt,
+        targetDate: LocalDate?,
+        debtRepo: DebtRepository,
+        transactionRepo: TransactionRepository,
+        currentDate: LocalDate = LocalDate.now()
+    ) {
+        val dueDate = targetDate ?: debt.getEffectiveNextDueDate(currentDate)
+        val wasPaid = debt.isPaidForDate(dueDate, currentDate)
+
+        if (!wasPaid) {
+            val paymentAmt = debt.minimumPayment.coerceAtLeast(0.0)
+            debtRepo.payDebt(
+                debtId = debt.id,
+                amount = paymentAmt,
+                targetDate = dueDate,
+                currentDate = currentDate
+            )
+            if (paymentAmt > 0.0) {
+                transactionRepo.insertTransaction(
+                    Transaction(
+                        id = UUID.randomUUID().toString(),
+                        amount = paymentAmt,
+                        merchant = "${debt.name} Payment",
+                        category = "Debts",
+                        type = TransactionType.DEBIT,
+                        source = TransactionSource.MANUAL,
+                        timestampMillis = System.currentTimeMillis(),
+                        rawNotificationText = null,
+                        notes = QUICK_MARK_DEBT_NOTE,
+                        isDiscretionary = false,
+                        isSynced = false,
+                        noReceiptNeeded = true,
+                        linkedDebtId = debt.id
+                    )
+                )
+            }
+        } else {
+            val linkedDebits = transactionRepo.getTransactionsForDebt(debt.id)
+                .filter { it.type == TransactionType.DEBIT }
+                .sortedByDescending { it.timestampMillis }
+            val quickMarkedTx = linkedDebits.firstOrNull {
+                it.source == TransactionSource.MANUAL && it.notes == QUICK_MARK_DEBT_NOTE
+            }
+            if (quickMarkedTx != null) {
+                transactionRepo.deleteTransaction(quickMarkedTx)
+                val remainingDebits = transactionRepo.getTransactionsForDebt(debt.id)
+                debtRepo.revertDebtPayment(
+                    debtId = debt.id,
+                    amount = quickMarkedTx.amount,
+                    revertedTxId = quickMarkedTx.id,
+                    revertedTimestampMillis = quickMarkedTx.timestampMillis,
+                    remainingLinkedDebits = remainingDebits,
+                    currentDate = currentDate
+                )
+            } else {
+                debtRepo.toggleDebtPaid(debt, dueDate)
+            }
+        }
+    }
 
     suspend fun toggleBillPaidWithLedger(
         bill: Bill,
@@ -330,6 +399,34 @@ object ObligationTransactionSyncHelper {
             ) {
                 transactionRepo.deleteTransaction(linkedTx)
             }
+        }
+    }
+
+    /**
+     * Resolves which scheduled monthly due date a debt payment made on [txDate] should settle:
+     * 1. If the payment's own calendar-month due date (`txMonthDue`) is still unpaid, settle `txMonthDue`
+     *    (fixes late-month payments like Dec 24 for a 1st-of-month debt, and early-month payments like
+     *    Dec 4 for a 28th-of-month debt).
+     * 2. If `txMonthDue` is already paid and the nearest due date is next month (still unpaid), settle
+     *    that early next-month cycle.
+     * 3. Otherwise return `txMonthDue` so extra payments in an already-paid month reduce principal
+     *    without jumping cycles.
+     */
+    fun resolveDebtTargetDueDate(
+        debt: com.example.financehome.data.model.Debt,
+        txDate: LocalDate,
+        currentDate: LocalDate = LocalDate.now()
+    ): LocalDate {
+        val safeDay = debt.dueDayOfMonth.coerceIn(1, 31)
+        val txMonthDue = txDate.withDayOfMonth(minOf(safeDay, txDate.lengthOfMonth()))
+        if (!debt.isPaidForDate(txMonthDue, currentDate)) {
+            return txMonthDue
+        }
+        val nearestDue = findNearestDueDate(txDate, safeDay)
+        return if (nearestDue.isAfter(txMonthDue) && !debt.isPaidForDate(nearestDue, currentDate)) {
+            nearestDue
+        } else {
+            txMonthDue
         }
     }
 

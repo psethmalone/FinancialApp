@@ -148,7 +148,8 @@ sealed interface TransactionsUiEvent {
         val tripName: String = "Work Trip",
         val yardNumber: String? = null,
         val feeAmount: Double = 0.0,
-        val timestampMillis: Long? = null
+        val timestampMillis: Long? = null,
+        val includeInBalance: Boolean = true
     ) : TransactionsUiEvent
     /** User attached a new receipt photo to an existing transaction; triggers OCR scanning. */
     data class AttachReceipt(

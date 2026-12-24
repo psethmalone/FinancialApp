@@ -277,8 +277,13 @@ class TransactionsViewModel @Inject constructor(
                 travelRepo.syncTransactionReimbursableFlag(event.transaction, event.isReimbursable)
             }
             is TransactionsUiEvent.SetReimbursementStatus -> viewModelScope.launch {
-                // Updates PENDING / SUBMITTED / REIMBURSED on both the transaction and its linked TravelExpense.
-                travelRepo.setTransactionReimbursementStatus(event.transaction, event.newStatus)
+                // Updates PENDING / SUBMITTED / REIMBURSED on both the transaction and its linked TravelExpense,
+                // crediting Bank Balance automatically (deduplicated) when marked REIMBURSED.
+                travelRepo.setTransactionReimbursementStatus(
+                    transaction = event.transaction,
+                    newStatus = event.newStatus,
+                    alsoLogReimbursementCredit = (event.newStatus == com.example.financehome.domain.RefundableStatus.REIMBURSED)
+                )
             }
             is TransactionsUiEvent.UpdateTransactionTravelMetadata -> viewModelScope.launch {
                 // Updates Deployment / Trip Name and Yard Number on both Transaction and TravelExpense.
@@ -291,6 +296,7 @@ class TransactionsViewModel @Inject constructor(
             is TransactionsUiEvent.DeleteTransaction -> viewModelScope.launch {
                 // Uses ObligationTransactionSyncHelper so deleting a transaction also rolls back any linked
                 // bill payment occurrence or restores the linked debt balance before removing the row.
+                billRepo.removeBalanceIncludedTransactionId(event.transaction.id)
                 ObligationTransactionSyncHelper.deleteTransactionAndRollback(
                     transaction = event.transaction,
                     transactionRepo = transactionRepo,
@@ -454,6 +460,9 @@ class TransactionsViewModel @Inject constructor(
                 yardNumber = cleanYard
             )
             transactionRepo.insertTransaction(transaction)
+            if (event.includeInBalance && transaction.timestampMillis <= billRepo.cashBufferState.value.anchorTimestampMillis) {
+                billRepo.addBalanceIncludedTransactionId(transactionId)
+            }
             if (effectiveReimbursable) {
                 travelRepo.syncTransactionReimbursableFlag(
                     transaction = transaction,
@@ -473,7 +482,9 @@ class TransactionsViewModel @Inject constructor(
                 receiptRepo.insertReceiptItems(itemsWithId)
             }
 
-            val txDate = LocalDate.now()
+            val txDate = java.time.Instant.ofEpochMilli(transaction.timestampMillis)
+                .atZone(java.time.ZoneId.systemDefault())
+                .toLocalDate()
             if (event.linkedBillId != null) {
                 // Teach the app that future transactions from this normalized merchant belong to this bill.
                 val normalized = MerchantNormalizer.normalize(event.merchant)
@@ -512,8 +523,8 @@ class TransactionsViewModel @Inject constructor(
                 }
                 val debt = debtRepo.getDebtById(event.linkedDebtId)
                 if (debt != null) {
-                    val nearestDue = ObligationTransactionSyncHelper.findNearestDueDate(txDate, debt.dueDayOfMonth)
-                    debtRepo.payDebt(event.linkedDebtId, event.amount, targetDate = nearestDue, currentDate = txDate)
+                    val targetDue = ObligationTransactionSyncHelper.resolveDebtTargetDueDate(debt, txDate)
+                    debtRepo.payDebt(event.linkedDebtId, event.amount, targetDate = targetDue, currentDate = LocalDate.now())
                 } else {
                     debtRepo.payDebt(event.linkedDebtId, event.amount)
                 }

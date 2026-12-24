@@ -848,34 +848,99 @@ private fun DashboardOverviewModulesList(
                 when (row) {
                     is HomeBentoRow.FullRow -> {
                         // Full-width module (e.g., Monthly Outlook Hero card or Recent Activity feed).
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .detectModuleLongPress(enabled = true, onLongPress = onLongPressReorder)
-                        ) {
-                            DashboardModuleCardContent(
-                                moduleType = row.module,
-                                uiState = uiState,
-                                currencyFormat = currencyFormat,
-                                isWide = true,
-                                onOpenBillsSheet = { showBillsSheet = true },
-                                onOpenReconcileDialog = onOpenReconcileDialog,
-                                onSelectAnalyticsTab = onSelectAnalyticsTab,
-                                onSelectTransaction = onSelectTransaction,
-                                onScanTransactionReceipt = onScanTransactionReceipt,
-                                onRequestToggleBillPaid = onRequestToggleBillPaid,
-                                onRequestPayDebt = onRequestPayDebt,
-                                onRequestUnmarkDebt = onRequestUnmarkDebt,
-                                onRequestDismissAllMissingReceipts = onRequestDismissAllMissingReceipts,
-                                onEvent = onEvent,
-                                onNavigateToAddTransaction = onNavigateToAddTransaction,
-                                onNavigateToDebts = onNavigateToDebts,
-                                onNavigateToSwipeCategorize = onNavigateToSwipeCategorize,
-                                onNavigateToCashFlow = onNavigateToCashFlow,
-                                onNavigateToInvest = onNavigateToInvest,
-                                onNavigateToTravel = onNavigateToTravel,
-                                onNavigateToSnapTravelReceipt = onNavigateToSnapTravelReceipt
-                            )
+                        Column(modifier = Modifier.fillMaxWidth()) {
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .detectModuleLongPress(enabled = true, onLongPress = onLongPressReorder)
+                            ) {
+                                DashboardModuleCardContent(
+                                    moduleType = row.module,
+                                    uiState = uiState,
+                                    currencyFormat = currencyFormat,
+                                    isWide = true,
+                                    onOpenBillsSheet = { showBillsSheet = true },
+                                    onOpenReconcileDialog = onOpenReconcileDialog,
+                                    onSelectAnalyticsTab = onSelectAnalyticsTab,
+                                    onSelectTransaction = onSelectTransaction,
+                                    onScanTransactionReceipt = onScanTransactionReceipt,
+                                    onRequestToggleBillPaid = onRequestToggleBillPaid,
+                                    onRequestPayDebt = onRequestPayDebt,
+                                    onRequestUnmarkDebt = onRequestUnmarkDebt,
+                                    onRequestDismissAllMissingReceipts = onRequestDismissAllMissingReceipts,
+                                    onEvent = onEvent,
+                                    onNavigateToAddTransaction = onNavigateToAddTransaction,
+                                    onNavigateToDebts = onNavigateToDebts,
+                                    onNavigateToSwipeCategorize = onNavigateToSwipeCategorize,
+                                    onNavigateToCashFlow = onNavigateToCashFlow,
+                                    onNavigateToInvest = onNavigateToInvest,
+                                    onNavigateToTravel = onNavigateToTravel,
+                                    onNavigateToSnapTravelReceipt = onNavigateToSnapTravelReceipt
+                                )
+                            }
+                            // 1-tap Quick-Action Bar right under the Home Focus Hero (Punch In/Out, Snap Receipt, + Expense)
+                            if (row.module == HomeModuleType.MONTHLY_OUTLOOK_HERO && !isReorderMode) {
+                                val shiftStatus = com.example.financehome.data.model.ShiftStatus.fromString(
+                                    uiState.timeClockState.activeShift?.status
+                                )
+                                val (punchLabel, punchIcon) = when (shiftStatus) {
+                                    com.example.financehome.data.model.ShiftStatus.CLOCKED_OUT -> "Punch In" to Icons.Default.PlayArrow
+                                    com.example.financehome.data.model.ShiftStatus.WORKING -> "Lunch" to Icons.Default.Pause
+                                    com.example.financehome.data.model.ShiftStatus.ON_LUNCH -> "End Lunch" to Icons.Default.PlayArrow
+                                    com.example.financehome.data.model.ShiftStatus.POST_LUNCH -> "Clock Out" to Icons.Default.Stop
+                                }
+                                Spacer(modifier = Modifier.height(10.dp))
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    FilledTonalButton(
+                                        onClick = { onEvent(DashboardUiEvent.AdvanceShiftPunch) },
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier.weight(1f).height(42.dp)
+                                    ) {
+                                        Icon(punchIcon, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = punchLabel,
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    FilledTonalButton(
+                                        onClick = onNavigateToSnapTravelReceipt,
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier.weight(1f).height(42.dp)
+                                    ) {
+                                        Icon(Icons.Default.CameraAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Receipt",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                    Button(
+                                        onClick = onNavigateToAddTransaction,
+                                        shape = RoundedCornerShape(12.dp),
+                                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                                        modifier = Modifier.weight(1f).height(42.dp)
+                                    ) {
+                                        Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(16.dp))
+                                        Spacer(modifier = Modifier.width(4.dp))
+                                        Text(
+                                            text = "Expense",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            maxLines = 1,
+                                            softWrap = false
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 

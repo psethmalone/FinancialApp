@@ -39,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -196,7 +197,7 @@ fun DebtsScreen(
     var itemToEditScenario by remember { mutableStateOf<ProjectedScenarioItem?>(null) }
 
     var debtToEdit by remember { mutableStateOf<Debt?>(null) }
-    var debtToPay by remember { mutableStateOf<Debt?>(null) }
+    var debtStatusToPay by remember { mutableStateOf<DebtCycleStatus?>(null) }
     var debtToDelete by remember { mutableStateOf<Debt?>(null) }
 
     var billStatusToPay by remember { mutableStateOf<BillCycleStatus?>(null) }
@@ -309,6 +310,7 @@ fun DebtsScreen(
         LazyColumn(
             modifier = Modifier
                 .fillMaxSize()
+                .testTag("debts_obligations_list")
                 .padding(innerPadding)
                 .padding(horizontal = 16.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -477,7 +479,7 @@ fun DebtsScreen(
                             currencyFormat = currencyFormat,
                             onClick = { onDebtSelected(item.status.debt) },
                             onEdit = { debtToEdit = item.status.debt },
-                            onPay = { debtToPay = item.status.debt },
+                            onPay = { debtStatusToPay = item.status },
                             onTogglePaid = {
                                 if (item.status.isPaidThisCycle) {
                                     pendingUnmarkDebtStatus = item.status
@@ -602,11 +604,78 @@ fun DebtsScreen(
                         }
                     }
 
-                    // Split visible items into unpaid active obligations and already-settled items, sorted by sortOption.
+                    // Split visible items into unpaid active obligations (grouped into Due This Cycle vs Upcoming Later)
+                    // and already-settled items, sorted by sortOption.
                     val keyPrefix = activeFilter.name.lowercase(Locale.US)
-
-                    items(activeItems, key = { "${keyPrefix}_${it.id}" }) { item ->
-                        ObligationRow(item)
+                    if (activeFilter != ObligationFilter.BEFORE_PAYDAY) {
+                        val dueThisCycle = activeItems.filter { it.isDueBeforeNextPaycheck }
+                        val upcomingLater = activeItems.filter { !it.isDueBeforeNextPaycheck }
+                        if (dueThisCycle.isNotEmpty()) {
+                            val dueSum = dueThisCycle.sumOf {
+                                when (it) {
+                                    is UnifiedObligation.BillObligation -> it.status.bill.amount
+                                    is UnifiedObligation.DebtObligation -> it.status.debt.minimumPayment
+                                }
+                            }
+                            item(key = "section_due_this_cycle_$keyPrefix") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 6.dp, bottom = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Due This Cycle (${dueThisCycle.size})",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = ColorWarning
+                                    )
+                                    Text(
+                                        text = currencyFormat.format(dueSum),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            items(dueThisCycle, key = { "${keyPrefix}_due_${it.id}" }) { item ->
+                                ObligationRow(item)
+                            }
+                        }
+                        if (upcomingLater.isNotEmpty()) {
+                            val laterSum = upcomingLater.sumOf {
+                                when (it) {
+                                    is UnifiedObligation.BillObligation -> it.status.bill.amount
+                                    is UnifiedObligation.DebtObligation -> it.status.debt.minimumPayment
+                                }
+                            }
+                            item(key = "section_upcoming_later_$keyPrefix") {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(top = 8.dp, bottom = 2.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Upcoming Later (${upcomingLater.size})",
+                                        style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    Text(
+                                        text = currencyFormat.format(laterSum),
+                                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                            items(upcomingLater, key = { "${keyPrefix}_later_${it.id}" }) { item ->
+                                ObligationRow(item)
+                            }
+                        }
+                    } else {
+                        items(activeItems, key = { "${keyPrefix}_${it.id}" }) { item ->
+                            ObligationRow(item)
+                        }
                     }
 
                     if (settledItems.isNotEmpty()) {
@@ -690,7 +759,7 @@ fun DebtsScreen(
                 }
             }
 
-            item { Spacer(modifier = Modifier.height(80.dp)) }
+            item { Spacer(modifier = Modifier.height(96.dp)) }
         }
     }
 
@@ -880,14 +949,21 @@ fun DebtsScreen(
         )
     }
 
-    debtToPay?.let { debt ->
+    debtStatusToPay?.let { status ->
         PayDebtDialog(
-            debt = debt,
+            debt = status.debt,
             currencyFormat = currencyFormat,
-            onDismiss = { debtToPay = null },
+            onDismiss = { debtStatusToPay = null },
             onConfirmPayment = { amount, feeAmount ->
-                viewModel.onEvent(DebtsCashFlowUiEvent.PayDebt(debt, amount, feeAmount = feeAmount))
-                debtToPay = null
+                viewModel.onEvent(
+                    DebtsCashFlowUiEvent.PayDebt(
+                        debt = status.debt,
+                        paymentAmount = amount,
+                        targetDate = status.actionTargetDate,
+                        feeAmount = feeAmount
+                    )
+                )
+                debtStatusToPay = null
             }
         )
     }

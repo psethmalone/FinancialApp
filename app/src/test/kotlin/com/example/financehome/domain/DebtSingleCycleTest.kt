@@ -306,4 +306,103 @@ class DebtSingleCycleTest {
 
         assertEquals("January unpaid debts MUST be 512.0", 512.0, janGlimpse.unpaidDebts, 0.01)
     }
+
+    @Test
+    fun resolveDebtTargetDueDate_lateMonthPaymentFor1stDue_settlesCurrentMonth() {
+        val dec1 = LocalDate.of(2026, 12, 1)
+        val dec24 = LocalDate.of(2026, 12, 24)
+        val jan1 = LocalDate.of(2027, 1, 1)
+        val debt = Debt(
+            id = "debt_1st",
+            name = "Rent Loan",
+            originalBalance = 2000.0,
+            currentBalance = 1800.0,
+            apr = 0.08,
+            minimumPayment = 300.0,
+            type = DebtType.LOAN,
+            createdAtMillis = 0L,
+            dueDayOfMonth = 1
+        )
+
+        val target = com.example.financehome.data.repository.ObligationTransactionSyncHelper
+            .resolveDebtTargetDueDate(debt, txDate = dec24, currentDate = dec24)
+        assertEquals("Late-month payment on Dec 24 for a 1st-of-month debt must settle Dec 1, not Jan 1", dec1, target)
+
+        val settled = debt.copy(
+            currentBalance = 1500.0,
+            lastSettledDateEpochDay = target.toEpochDay(),
+            nextDueDateEpochDay = debt.advanceDueDate(target).toEpochDay(),
+            isPaidThisMonth = true
+        )
+        val status = ObligationInsightsCalculator.evaluateDebtStatus(
+            debt = settled,
+            priorityRankMap = emptyMap(),
+            nextPaydayBoundary = LocalDate.of(2027, 1, 8),
+            currentDate = dec24
+        )
+        assertTrue("December cycle must show as paid", status.isPaidThisCycle)
+        assertFalse("January cycle must remain unpaid", settled.isPaidForDate(jan1, dec24))
+    }
+
+    @Test
+    fun resolveDebtTargetDueDate_earlyMonthPaymentFor28thDue_settlesCurrentMonth() {
+        val dec4 = LocalDate.of(2026, 12, 4)
+        val dec28 = LocalDate.of(2026, 12, 28)
+        val jan28 = LocalDate.of(2027, 1, 28)
+        val debt = Debt(
+            id = "debt_28th",
+            name = "Car Note",
+            originalBalance = 10000.0,
+            currentBalance = 7000.0,
+            apr = 0.05,
+            minimumPayment = 400.0,
+            type = DebtType.LOAN,
+            createdAtMillis = 0L,
+            dueDayOfMonth = 28
+        )
+
+        val target = com.example.financehome.data.repository.ObligationTransactionSyncHelper
+            .resolveDebtTargetDueDate(debt, txDate = dec4, currentDate = dec4)
+        assertEquals("Early-month payment on Dec 4 for a 28th-of-month debt must settle Dec 28, not Nov 28", dec28, target)
+        assertEquals("Next due date after settling Dec 28 must be Jan 28", jan28, debt.advanceDueDate(target))
+    }
+
+    @Test
+    fun isPaidForDate_payingNextMonthEarly_keepsCurrentMonthPaidWithoutCascading() {
+        val dec1 = LocalDate.of(2026, 12, 1)
+        val dec24 = LocalDate.of(2026, 12, 24)
+        val jan1 = LocalDate.of(2027, 1, 1)
+        val feb1 = LocalDate.of(2027, 2, 1)
+
+        // Dec 1 is already paid
+        val decPaid = Debt(
+            id = "debt_early_next",
+            name = "Visa",
+            originalBalance = 3000.0,
+            currentBalance = 1000.0,
+            apr = 0.19,
+            minimumPayment = 100.0,
+            type = DebtType.CREDIT_CARD,
+            createdAtMillis = 0L,
+            dueDayOfMonth = 1,
+            isPaidThisMonth = true,
+            lastSettledDateEpochDay = dec1.toEpochDay(),
+            nextDueDateEpochDay = jan1.toEpochDay()
+        )
+
+        // Paying again on Dec 24 should target Jan 1
+        val secondTarget = com.example.financehome.data.repository.ObligationTransactionSyncHelper
+            .resolveDebtTargetDueDate(decPaid, txDate = dec24, currentDate = dec24)
+        assertEquals("Second payment on Dec 24 after Dec 1 is paid should advance to Jan 1", jan1, secondTarget)
+
+        val bothPaid = decPaid.copy(
+            currentBalance = 900.0,
+            lastSettledDateEpochDay = secondTarget.toEpochDay(),
+            nextDueDateEpochDay = decPaid.advanceDueDate(secondTarget).toEpochDay(),
+            isPaidThisMonth = true
+        )
+        assertTrue("December must remain paid after paying January early", bothPaid.isPaidForDate(dec1, dec24))
+        assertTrue("January must be marked paid", bothPaid.isPaidForDate(jan1, dec24))
+        assertFalse("February must remain unpaid", bothPaid.isPaidForDate(feb1, dec24))
+    }
 }
